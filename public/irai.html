@@ -433,6 +433,10 @@ details.help p{margin:6px 0 0;padding:8px 10px;background:var(--surface);border:
 </div>
 <div class="toast" id="toast"><span id="toastMsg"></span><button id="toastUndo" hidden>元に戻す</button></div>
 
+<!-- 送り状の照合キー（共通部品）：同じフォルダに ship-keys.js を置いてください -->
+<script src="ship-keys.js"></script>
+<!-- 梱包くんの検品書QR（共通部品）：同じフォルダに pack-qr.js を置いてください -->
+<script src="pack-qr.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -1173,49 +1177,12 @@ function bindHokanPanel(r) {
   };
 }
 
-/* ===== 梱包チェック（梱包くん pack.html）用のQRつき検品シートを印刷 =====
-   QRの中身： pack.html#o=受注番号&s=元の在庫&i=コード*数量,…&t=商品名,…
-   コードがない商品は「!~番号」にして、梱包くんで目視確認の行にする */
+// 梱包チェック（梱包くん）用の検品シート：中身は pack-qr.js（依頼くん・ラザダくんで共通。QRの決まりもそこに書いてあります）
 const PACK_URL = new URL('pack.html', location.href).href.split('#')[0];
-const PACK_NAME_MAX = 20;   // QRに入れる商品名の文字数（長いとQRの模様が細かくなるため）
-function packHash(s){
-  const enc = v => encodeURIComponent(String(v == null ? '' : v));
-  const build = n => 'o=' + enc(s.orderId) + '&s=' + enc(s.src) +
-    '&i=' + s.items.map((x, k) => (x.unknown ? '!~' + (k + 1) : enc(x.code)) + '*' + x.qty).join(',') +
-    (n ? '&t=' + s.items.map(x => enc([...String(x.name || '').replace(/\s+/g, ' ').trim()].slice(0, n).join(''))).join(',') : '');
-  // 長くなりすぎたら商品名を短く → それでも長ければ商品名なし（検品シートの一覧で確認）
-  for (const n of [PACK_NAME_MAX, 12, 6]){ const h = build(n); if ((PACK_URL + '#' + h).length <= 900) return h; }
-  return build(0);
-}
+function packHash(s){ return PackQr.sheetHash(s, PACK_URL); }
 function printPackSheets(sheets, heading){
-  if (!window.qrcode){ alert('QRを作る部品を読み込めませんでした。ページを開き直してください'); return; }
-  const e = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const now = new Date();
-  const stamp = now.getFullYear()+'/'+(now.getMonth()+1)+'/'+now.getDate()+' '+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');
-  const blocks = sheets.map(s => {
-    const q = qrcode(0, 'M'); q.addData(PACK_URL + '#' + packHash(s)); q.make();
-    const total = s.items.reduce((a, x) => a + x.qty, 0);
-    return '<div class="blk"><div class="txt"><div class="oid">' + e(s.orderId) + '</div>' +
-      (s.sub ? '<div class="sub">' + e(s.sub) + '</div>' : '') +
-      '<table><thead><tr><th>コード</th><th>商品名</th><th class="n">数量</th></tr></thead><tbody>' +
-      s.items.map(x => '<tr><td class="c">' + (x.unknown ? '<b>目視</b>' : e(x.code)) + '</td><td>' + e(x.name) + '</td><td class="n"><b>' + x.qty + '</b></td></tr>').join('') +
-      '</tbody></table><div class="sum">' + s.items.length + '品目・合計 ' + total + '点</div></div>' +
-      '<div class="qr"><img src="' + q.createDataURL(4, 2) + '" alt=""><div>梱包くんで読む</div></div></div>';
-  }).join('');
-  const html = '<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>梱包チェック 検品シート</title><style>' +
-    "@page{size:A4;margin:10mm}body{font-family:'BIZ UDPGothic','Hiragino Sans','Yu Gothic',Meiryo,sans-serif;color:#000;font-size:12px;margin:0}" +
-    'h1{font-size:16px;margin:0 0 2px}.meta{margin:0 0 8px;font-size:11px}' +
-    '.blk{display:flex;gap:10px;border:1.5px solid #000;border-radius:6px;padding:8px;margin-bottom:8px;page-break-inside:avoid}' +
-    '.txt{flex:1;min-width:0}.oid{font-size:17px;font-weight:700;word-break:break-all}.sub{font-size:11px;margin:1px 0 4px}' +
-    'table{width:100%;border-collapse:collapse}th,td{border:1px solid #666;padding:3px 5px;text-align:left;vertical-align:top}th{background:#eee;font-size:10px}' +
-    'td.c{white-space:nowrap;font-variant-numeric:tabular-nums}td.n,th.n{text-align:right;white-space:nowrap}td.n b{font-size:14px}.sum{text-align:right;font-size:11px;margin-top:3px}' +
-    '.qr{flex:none;text-align:center;font-size:10px}.qr img{width:38mm;height:38mm;image-rendering:pixelated;display:block}' +
-    '</style></head><body><h1>梱包チェック 検品シート</h1><p class="meta">' + e(heading || '') + '　｜　' + sheets.length + '件　｜　作成 ' + stamp + '</p>' + blocks + '</body></html>';
-  const fr = document.createElement('iframe');
-  fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
-  document.body.appendChild(fr);
-  fr.contentDocument.open(); fr.contentDocument.write(html); fr.contentDocument.close();
-  setTimeout(() => { fr.contentWindow.focus(); fr.contentWindow.print(); setTimeout(() => fr.remove(), 1000); }, 400);
+  if (!window.PackQr){ alert('pack-qr.js を読み込めませんでした（同じフォルダに置いてください）'); return; }
+  return PackQr.printSheets(sheets, heading, PACK_URL);
 }
 
 // 保管品出荷依頼（出庫済み）→ 梱包チェック用の検品シート。JANがある在庫はスキャンで照合、ない在庫は目視の行
@@ -1238,7 +1205,8 @@ function printHkPack(r){
 // 受注番号で探して「取り消し済み」の印を付ける（消すのではなく印にするのは、同じ発行済みCSVをもう一度取り込んでも
 // 生き返らないようにするため）。印が付いた送り状は、出荷後の取り込み・出荷通知・梱包くんの照合で使われない。
 // ※ B2クラウド・e飛伝の送り状そのものの削除は、それぞれの画面で行ってください
-const shipNormK = s => half(s).replace(/[\s　\-‐－−ー―]/g, '').toUpperCase();
+// 送り状の照合キー：中身は ship-keys.js（まとまるくん・USくん・梱包くん・依頼くんで共通）
+const shipNormK = s => ShipKeys.norm(s);
 function shipCancelPanel(r) {
   const isCx = /キャンセル|取消|取り消/.test(r.type || '') || r.canceled;
   const oid = reqOrderId(r);

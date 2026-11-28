@@ -4,7 +4,20 @@
     <meta charset="UTF-8">
     <title>クラウドファンディング見積＆送り状データ出力ツール（Firestore連携版）</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/encoding-japanese/2.1.0/encoding.min.js"></script>
+    <!-- 住所チェック（共通部品）：このHTMLと同じフォルダに address-check.js を置いてください -->
+    <script src="address-check.js"></script>
+    <!-- 発行済みCSVの読み取り（共通部品）：同じフォルダに issued-csv.js を置いてください -->
+    <script src="issued-csv.js"></script>
     <style>
+        /* 住所チェック */
+        .addr-chk { font-size: 11px; line-height: 1.4; margin-top: 3px; max-width: 220px; }
+        .addr-chk.warn { color: #9a5b00; }
+        .addr-chk.error { color: #a61b1b; font-weight: bold; }
+        .addr-chk.ok { color: #2e7d32; }
+        .addr-chk button { font-size: 11px; padding: 1px 6px; margin-top: 2px; cursor: pointer; }
+        tr.addr-ng td { background: #fff8e1; }
         body { font-family: sans-serif; margin: 20px; background-color: #f9f9f9; color: #333; }
         h1 { font-size: 20px; margin-bottom: 10px; }
         h3 { font-size: 16px; margin: 18px 0 6px; }
@@ -90,6 +103,13 @@
             </label>
             <button class="btn" id="sheetLoadBtn" onclick="loadFromSheetUrl()" style="padding:6px 14px;">シートから読み込む</button>
         </div>
+        <div class="import-row">
+            <label>新しい案件のシートを作る:
+                <input type="text" id="newSheetName" placeholder="例：【山田様】クラファン商品管理シート バッグ" style="width:360px;">
+            </label>
+            <button class="btn btn-success" id="sheetCreateBtn" onclick="createProjectSheet()" style="padding:6px 14px;">シートを作る</button>
+            <span id="sheetCreateMsg" style="font-size:12px;"></span>
+        </div>
         <input type="file" id="importFile" accept=".xlsx,.xls,.csv,.tsv,.txt" style="display:none" onchange="handleImportFile(this.files[0]); this.value='';">
 
         <div id="mappingArea" style="display:none;">
@@ -112,6 +132,7 @@
             <div class="import-row">
                 <label>品名の先頭に付ける文字: <input type="text" id="itemFixedInput" placeholder="例: 腕時計" style="width:120px;" oninput="previewImport()"></label>
                 <label><input type="checkbox" id="mergeCheck" checked onchange="previewImport()"> 同じ人の行を1件にまとめる（同梱）</label>
+                <label title="ダブル割など、1件で複数セットの注文を、セットごとに別の送り状（個口）にします。受注番号は「-1」「-2」を付けて分けます"><input type="checkbox" id="splitQtyCheck" onchange="previewImport()"> 数量の分だけ個口に分ける（ダブル割など）</label>
                 <label>商品点数の入れ方:
                     <select id="qtyModeSelect" onchange="previewImport()">
                         <option value="default">一括設定の値（従来どおり）</option>
@@ -151,6 +172,46 @@
         <button class="btn btn-warning" onclick="exportYamato()">ヤマト(B2) 送り状CSVを出力</button>
         <span style="font-size:12px; color:#666;">※それぞれ「配送会社」が一致する行だけを出力します（沖縄県は自動でヤマト）。</span>
     </div>
+
+    <!-- 検品書（梱包くん）・送り状の照合 -->
+    <div class="export-panel">
+        <span style="font-weight: bold; color: #333;">検品書（梱包くん）:</span>
+        <label><input type="checkbox" id="labelNoCheck" checked> 送り状の品名の先頭に「No.行番号」を付ける</label>
+        <label>資材名: <input type="text" id="packMaterial" placeholder="資材マスタの名前（例: k120）" style="width:150px;"></label>
+        <label>出荷件数の名前: <input type="text" id="packCountName" placeholder="例: クラファン ○○様" style="width:170px;"></label>
+        <button class="btn" onclick="printPackSheets()">🖨 検品書を印刷（100×150）</button>
+        <span style="font-size:12px; color:#666; width:100%;">※QRを梱包くんで読むと、目で確認→送り状のバーコードで照合できます。資材名を入れると資材指定・使用枚数のカウント、出荷件数の名前を入れると梱包OKでチェックリストの出荷件数に自動で入ります。</span>
+    </div>
+
+    <!-- 発送後：追跡番号の取り込み -->
+    <div class="export-panel">
+        <span style="font-weight: bold; color: #333;">追跡番号:</span>
+        <button class="btn btn-gray" onclick="document.getElementById('issuedFile').click()">発行済みCSV（B2・e飛伝）を取り込む</button>
+        <input type="file" id="issuedFile" accept=".csv,.txt" multiple style="display:none" onchange="importIssued(this.files); this.value='';">
+        <button class="btn btn-gray" onclick="exportTracking()">追跡番号一覧CSVを出力</button>
+        <button class="btn btn-gray" id="writeTrkBtn" onclick="writeTrackingToSheet()">シートに追跡番号を書き込む</button>
+        <span id="issuedMsg" style="font-size:12px; color:#155724;"></span>
+    </div>
+
+    <!-- 請求書（マネーフォワード） -->
+    <details class="export-panel" style="display:block;">
+        <summary style="font-weight: bold; color: #333; cursor:pointer;">請求書CSV（マネーフォワード クラウド請求書）</summary>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:10px; align-items:center;">
+            <label>請求先: <input type="text" id="billName" placeholder="○○合同会社" style="width:150px;"></label>
+            <label>敬称: <select id="billHonor"><option>御中</option><option>様</option></select></label>
+            <label>担当者: <input type="text" id="billPerson" placeholder="氏名" style="width:100px;"></label>
+            <label>郵便番号: <input type="text" id="billPostal" placeholder="000-0000" style="width:80px;"></label>
+            <label>住所: <input type="text" id="billAddress" placeholder="東京都新宿区..." style="width:220px;"></label>
+            <label>建物名: <input type="text" id="billBuilding" placeholder="○○ビル6階" style="width:140px;"></label>
+            <label>件名: <input type="text" id="billSubject" placeholder="クラウドファンディング リターン発送代行費用" style="width:280px;"></label>
+            <label>請求日: <input type="date" id="billDate"></label>
+            <label>お支払期限: <input type="date" id="billDue"></label>
+            <label>資材の品名: <input type="text" id="billMatName" value="段ボール資材費" style="width:120px;"></label>
+            <label>備考: <input type="text" id="billNote" placeholder="入荷受付・保管料は今回いただいておりません など" style="width:360px;"></label>
+            <button class="btn btn-warning" onclick="exportInvoice()">請求書CSVを出力（Shift-JIS）</button>
+            <span style="font-size:12px; color:#666; width:100%;">※出荷作業料（300円×件）・資材費・同梱費・配送料（1式）の行で作ります。金額は上の集計と同じです（表示中の行だけ）。</span>
+        </div>
+    </details>
 
     <div class="controls">
         <div>
@@ -193,6 +254,8 @@
         </div>
         <button class="btn" onclick="initRows()">入力データ反映</button>
         <button class="btn btn-gray" onclick="addEmptyRow()">行を追加</button>
+        <button class="btn btn-gray" onclick="checkAllAddresses()" title="郵便番号と住所の市区町村・区が合っているかを調べます（浜松市の旧区名なども）">住所チェック</button>
+        <label><input type="checkbox" id="addrNgOnly" onchange="filterTable()"> 要確認の住所だけ表示</label>
     </div>
 
     <div>
@@ -202,6 +265,7 @@
     </div>
 
     <div class="pref-warning" id="prefWarning"></div>
+    <div id="addrSummary" style="display:none; background:#fff8e1; color:#7a5b00; border:1px solid #f0d58a; padding:10px 14px; border-radius:4px; margin-bottom:15px; font-size:14px; font-weight:bold;"></div>
 
     <div class="summary">
         <div class="summary-box">
@@ -231,11 +295,11 @@
         <thead>
             <tr>
                 <th>No.</th><th>注文ID</th><th>名前</th><th>品名</th><th>郵便番号</th><th>電話番号</th><th>住所</th>
-                <th>都道府県</th><th>配送会社</th><th>サイズ</th><th>送料</th><th>出荷手数料</th><th>資材費</th><th>点数</th><th>同梱費</th><th>行合計</th><th>操作</th>
+                <th>都道府県</th><th>配送会社</th><th>サイズ</th><th>送料</th><th>出荷手数料</th><th>資材費</th><th>点数</th><th>同梱費</th><th>行合計</th><th>追跡番号</th><th>操作</th>
             </tr>
         </thead>
         <tbody id="resultBody">
-            <tr><td colspan="17" style="text-align:center; color:#888;">データがありません</td></tr>
+            <tr><td colspan="18" style="text-align:center; color:#888;">データがありません</td></tr>
         </tbody>
     </table>
 </div>
@@ -327,6 +391,7 @@ const prefectures = Object.keys(rateTable);
 window.onload = function() {
     initPrefectureFilter();
     document.getElementById('shippingDate').value = todayLocal();
+    document.getElementById('billDate').value = todayLocal();
     initDropZone();
 };
 
@@ -393,9 +458,9 @@ function createRow(data, index) {
         <td><input type="text" class="orderid-input" value="${escAttr(data.orderId)}" placeholder="注文ID" style="width: 80px; padding: 4px;"></td>
         <td><input type="text" class="name-input" value="${escAttr(data.name)}" placeholder="名前" style="width: 80px; padding: 4px;"></td>
         <td><input type="text" class="itemname-input" value="${escAttr(data.itemName)}" placeholder="品名" style="width: 110px; padding: 4px;"></td>
-        <td><input type="text" class="postal-input" value="${escAttr(data.postal)}" placeholder="郵便番号" style="width: 80px; padding: 4px;"></td>
+        <td><input type="text" class="postal-input" value="${escAttr(data.postal)}" placeholder="郵便番号" style="width: 80px; padding: 4px;" oninput="scheduleAddrCheck(this.closest('tr'))"></td>
         <td><input type="text" class="phone-input" value="${escAttr(data.phone)}" placeholder="電話番号" style="width: 95px; padding: 4px;"></td>
-        <td><input type="text" class="address-input" value="${escAttr(address)}" placeholder="住所" style="width: 170px; padding: 4px;" oninput="updateRowAddress(this)"></td>
+        <td><input type="text" class="address-input" value="${escAttr(address)}" placeholder="住所" style="width: 170px; padding: 4px;" oninput="updateRowAddress(this)"><div class="addr-chk"></div></td>
         <td class="pref-cell" data-pref="${pref || ''}">${prefDisplay}</td>
         <td><select class="carrier-select" onchange="this.dataset.manual='1'; calculate()">
             <option value="sagawa" ${carrier === 'sagawa' ? 'selected' : ''}>佐川</option>
@@ -408,6 +473,7 @@ function createRow(data, index) {
         <td><input type="number" class="number-input itemcount-input" value="${escAttr(itemCount)}" min="0" oninput="calculate()"></td>
         <td class="bundle-cell">0 円</td>
         <td class="rowtotal-cell">0 円</td>
+        <td><input type="text" class="tracking-input" value="${escAttr(data.tracking)}" placeholder="" style="width: 105px; padding: 4px;"></td>
         <td><button class="btn btn-danger" onclick="deleteRow(this)">削除</button></td>
     `;
     return tr;
@@ -421,7 +487,7 @@ function initRows() {
     tbody.innerHTML = '';
 
     if (lines.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="17" style="text-align:center; color:#888;">データがありません</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="18" style="text-align:center; color:#888;">データがありません</td></tr>';
         calculate();
         return;
     }
@@ -447,6 +513,7 @@ function initRows() {
     });
 
     filterTable();
+    checkAllAddresses();
 }
 
 function addEmptyRow() {
@@ -493,13 +560,92 @@ function updateRowAddress(input) {
     // 手動で変更していない行は、住所に合わせて配送会社も切り替え
     const carrierSel = tr.querySelector('.carrier-select');
     if (carrierSel && !carrierSel.dataset.manual) carrierSel.value = autoCarrier(pref);
+    scheduleAddrCheck(tr);
     calculate();
+}
+
+// =============================================================
+// 住所チェック（address-check.js を使う）
+// =============================================================
+const addrTimers = new WeakMap();
+function scheduleAddrCheck(tr) {
+    if (!tr) return;
+    clearTimeout(addrTimers.get(tr));
+    addrTimers.set(tr, setTimeout(() => checkRowAddress(tr), 600));   // 入力が止まってからチェック
+}
+
+async function checkRowAddress(tr) {
+    const box = tr.querySelector('.addr-chk');
+    if (!box || !window.AddressCheck) return;
+    const postal = tr.querySelector('.postal-input').value;
+    const address = tr.querySelector('.address-input').value;
+    const r = await AddressCheck.check(postal, address);
+    // チェック中に書き換えられていたら、古い結果は捨てる
+    if (tr.querySelector('.postal-input').value !== postal || tr.querySelector('.address-input').value !== address) return;
+
+    const ng = r.status === 'warn' || r.status === 'error';
+    tr.dataset.addrNg = ng ? '1' : '';
+    tr.classList.toggle('addr-ng', ng);
+    if (ng) {
+        box.className = 'addr-chk ' + r.status;
+        box.innerHTML = '⚠ ' + r.messages.map(htmlEsc).join('<br>') +
+            (r.zipAddress ? `<br>郵便番号の住所：${htmlEsc(r.zipAddress)}` : '') +
+            (r.suggest ? `<br><button type="button">「${htmlEsc(r.suggest)}」に直す</button>` : '');
+        const b = box.querySelector('button');
+        if (b) b.onclick = () => {
+            const inp = tr.querySelector('.address-input');
+            inp.value = r.suggest;
+            updateRowAddress(inp);
+        };
+    } else if (r.status === 'skip' && r.messages.length && address) {
+        box.className = 'addr-chk';
+        box.textContent = r.messages.join(' ');
+    } else {
+        box.className = 'addr-chk';
+        box.textContent = '';
+    }
+    updateAddrSummary();
+}
+
+async function checkAllAddresses() {
+    if (!window.AddressCheck) { alert('住所チェックの部品（address-check.js）を読み込めませんでした。同じフォルダに置いてあるか確認してください。'); return; }
+    const rows = [...document.querySelectorAll('#resultBody tr')].filter(r => r.querySelector('.address-input'));
+    if (!rows.length) return;
+    const msg = document.getElementById('addrSummary');
+    msg.style.display = 'block'; msg.textContent = `住所をチェックしています… 0 / ${rows.length}`;
+    let done = 0;
+    // 3件ずつ並べて問い合わせる（同じ郵便番号は1回だけ）
+    const queue = rows.slice();
+    const worker = async () => {
+        while (queue.length) {
+            await checkRowAddress(queue.shift());
+            done++;
+            msg.textContent = `住所をチェックしています… ${done} / ${rows.length}`;
+        }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    updateAddrSummary(true);
+}
+
+function updateAddrSummary(finished) {
+    const msg = document.getElementById('addrSummary');
+    if (!msg) return;
+    const ng = document.querySelectorAll('#resultBody tr[data-addr-ng="1"]').length;
+    if (ng) {
+        msg.style.display = 'block';
+        msg.textContent = `⚠ 住所の要確認が ${ng} 件あります（黄色の行）。郵便番号と市区町村・区が合っているか確認してください。`;
+    } else if (finished || msg.textContent.startsWith('⚠')) {
+        // チェックが終わったとき、または要確認を直し終えたとき
+        msg.style.display = 'block';
+        msg.textContent = '✓ 住所チェック：要確認はありません。';
+    }
 }
 
 function deleteRow(btn) {
     btn.closest('tr').remove();
     renumberRows();
     calculate();
+    updateAddrSummary();
 }
 
 function applyDefaultSize() {
@@ -522,9 +668,11 @@ function applyDefaultItemCount() {
 
 function filterTable() {
     const selectedPref = document.getElementById('filterPref').value;
+    const ngOnly = document.getElementById('addrNgOnly') && document.getElementById('addrNgOnly').checked;
     document.querySelectorAll('#resultBody tr').forEach(row => {
         const pref = row.dataset.pref;
-        row.style.display = (!selectedPref || pref === selectedPref) ? '' : 'none';
+        const show = (!selectedPref || pref === selectedPref) && (!ngOnly || row.dataset.addrNg === '1');
+        row.style.display = show ? '' : 'none';
     });
     calculate();
 }
@@ -641,7 +789,8 @@ function collectRowData() {
             size: row.querySelector('.size-select').value,
             material: row.querySelector('.material-input').value,
             itemCount: row.querySelector('.itemcount-input').value,
-            carrier: row.querySelector('.carrier-select').value
+            carrier: row.querySelector('.carrier-select').value,
+            tracking: row.querySelector('.tracking-input') ? row.querySelector('.tracking-input').value : ''
         });
     });
     return list;
@@ -651,7 +800,7 @@ function renderRowsFromData(list) {
     const tbody = document.getElementById('resultBody');
     tbody.innerHTML = '';
     if (list.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="17" style="text-align:center; color:#888;">データがありません</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="18" style="text-align:center; color:#888;">データがありません</td></tr>';
     } else {
         list.forEach((d, i) => tbody.appendChild(createRow(d, i)));
     }
@@ -660,6 +809,7 @@ function renderRowsFromData(list) {
         [d.orderId, d.name, d.itemName, d.postal, d.phone, d.address].map(v => String(v ?? '').replace(/[\t\r\n]/g, ' ')).join('\t')
     ).join('\n');
     filterTable();
+    if (list.length) checkAllAddresses();
 }
 
 async function saveHistory() {
@@ -680,6 +830,7 @@ async function saveHistory() {
     try {
         await window.setDoc(window.doc(window.db, "shipping_histories", title), {
             sender: senderInfo,
+            extra: collectExtra(),
             rows: collectRowData(),
             updatedAt: new Date().toISOString()
         });
@@ -725,6 +876,7 @@ async function loadHistory() {
             document.getElementById('senderPhone').value = h.sender.phone || "";
             if (h.sender.date) document.getElementById('shippingDate').value = h.sender.date;
         }
+        applyExtra(h.extra || {});
         renderRowsFromData(h.rows || []);
     } catch (e) {
         console.error("読み込みエラー: ", e);
@@ -758,13 +910,13 @@ const MAP_FIELDS = [
     { key: 'phone',   label: '電話番号',      note: '', slots: 1 },
     { key: 'address', label: '住所',          note: '都道府県→市区町村→番地→建物の順に', slots: 4 },
     { key: 'item',    label: '品名に使う列',  note: '右の欄は値の前に付ける文字（例: ストラップ）', slots: 3, prefix: true },
-    { key: 'qty',     label: '数量',          note: '', slots: 1 }
+    { key: 'qty',     label: '数量',          note: '数量の列がなければ、リターン名の列でもOK（「×2」「2セット」を数量として読みます）', slots: 1 }
 ];
 
 const EXCLUDE_RE = /ご依頼主|依頼人|送り主|発送元|差出人|請求|メール|mail/i;
 
 // ▼ GAS（シート読み取り用）の設定 ― デプロイ後にURLと合言葉を入れてください
-const GAS_URL   = 'ここにGASのウェブアプリURL（https://script.google.com/macros/s/.../exec）';
+const GAS_URL   = 'https://script.google.com/macros/s/AKfycbx_u0T0Ecz1hYhDTa_eRWYPgOfDQQcygl-cicR7T19gOX5-gYNjxBYSSukPYgqcp51u/exec';
 const GAS_TOKEN = 'ここにGASと同じ合言葉';
 
 let importSource = 'file';  // 'file' = Excel/CSV, 'gsheet' = スプレッドシート
@@ -877,6 +1029,70 @@ async function gasGet(params) {
     return json;
 }
 
+async function gasPost(body) {
+    if (!/^https:\/\/script\.google\.com\//.test(GAS_URL)) throw new Error('GAS_URL が設定されていません');
+    let res;
+    try {
+        // text/plain にして、ブラウザの事前確認（CORS）なしで送る
+        res = await fetch(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, token: GAS_TOKEN }) });
+    } catch (e) { throw new Error('GASにつながりませんでした'); }
+    let json;
+    try { json = await res.json(); } catch (e) { throw new Error('GASの返事を読めませんでした（GASを新しいバージョンでデプロイし直したか確認してください）'); }
+    if (!json.ok) throw new Error(json.error || '不明なエラー');
+    return json;
+}
+
+// テンプレートをコピーして、案件のシートを作る（依頼主の設定を「②入庫リスト」の送り状用依頼人情報に入れる）
+async function createProjectSheet() {
+    const name = document.getElementById('newSheetName').value.trim();
+    if (!name) { alert('シートの名前を入れてください。'); return; }
+    const sender = {
+        name: document.getElementById('senderName').value.trim(),
+        postal: document.getElementById('senderPostal').value.trim(),
+        address: document.getElementById('senderAddress').value.trim(),
+        building: document.getElementById('senderBuilding').value.trim(),
+        phone: document.getElementById('senderPhone').value.trim()
+    };
+    sender.hidePhone = !sender.phone;
+    if (!sender.name && !confirm('ご依頼主（出荷人）の名前が空です。送り状用の依頼人情報は空のまま作りますか？')) return;
+    if (!confirm(`「${name}」をテンプレートから作ります。よろしいですか？`)) return;
+    const btn = document.getElementById('sheetCreateBtn'), msg = document.getElementById('sheetCreateMsg');
+    btn.disabled = true; btn.textContent = '作成中…'; msg.textContent = '';
+    try {
+        const r = await gasPost({ action: 'create', name, sender });
+        document.getElementById('sheetUrlInput').value = r.url;
+        msg.innerHTML = `✓ 作りました：<a href="${escAttr(r.url)}" target="_blank" rel="noopener">${escAttr(r.name)}</a>（お届け先は「①データ貼付け」のB3から貼り付けて、「シートから読み込む」を押してください）`;
+        msg.style.color = '#155724';
+    } catch (e) {
+        msg.textContent = '作れませんでした：' + e.message; msg.style.color = '#a61b1b';
+    } finally { btn.disabled = false; btn.textContent = 'シートを作る'; }
+}
+
+// 追跡番号を、案件のシート（①データ貼付け）の「配送方法・出荷日・配送番号」に書き込む
+async function writeTrackingToSheet() {
+    const { id } = parseSheetUrl(document.getElementById('sheetUrlInput').value);
+    if (!id) { alert('上の「Googleスプレッドシートから」の欄に、案件のシートのURLを入れてください。'); return; }
+    const date = (document.getElementById('shippingDate').value || '').replace(/-/g, '/');
+    const rows = visibleRows().map(r => ({
+        orderId: r.querySelector('.orderid-input').value.trim(),
+        tracking: r.querySelector('.tracking-input').value.trim(),
+        carrier: r.querySelector('.carrier-select').value === 'yamato' ? 'ヤマト運輸' : '佐川急便',
+        date
+    })).filter(x => x.orderId && x.tracking);
+    if (!rows.length) { alert('追跡番号が入っている行がありません（先に発行済みCSVを取り込んでください）。'); return; }
+    if (!confirm(`${rows.length} 件の追跡番号を、シートの「①データ貼付け」に書き込みます（出荷日：${date || '空'}）。よろしいですか？`)) return;
+    const btn = document.getElementById('writeTrkBtn');
+    btn.disabled = true; btn.textContent = '書き込み中…';
+    try {
+        const r = await gasPost({ action: 'writeTracking', id, rows });
+        const m = `シートに ${r.written} 行書き込みました` + (r.missing && r.missing.length ? `（シートに見つからない注文：${r.missing.join('、')}）` : '');
+        document.getElementById('issuedMsg').textContent = m;
+        alert(m);
+    } catch (e) {
+        alert('書き込めませんでした：' + e.message);
+    } finally { btn.disabled = false; btn.textContent = 'シートに追跡番号を書き込む'; }
+}
+
 async function loadFromSheetUrl() {
     const { id, gid } = parseSheetUrl(document.getElementById('sheetUrlInput').value);
     if (!id) { alert('スプレッドシートのURLを貼り付けてください。'); return; }
@@ -908,7 +1124,8 @@ async function loadFromSheetUrl() {
 }
 
 function cleanCell(v) {
-    return String(v ?? '').replace(/_x000D_/g, '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return String(v ?? '').replace(/^'/, '')   // Makuakeなどの「'」（先頭の0を残すための記号）を外す
+.replace(/_x000D_/g, '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function renderMappingGrid() {
@@ -986,7 +1203,8 @@ function applyAutoDetect() {
         }
     });
 
-    const qty = findFirst([/^数量$|個数|数量/]);
+    let qty = findFirst([/^数量$|個数|数量/]);
+    if (qty < 0) qty = findFirst([/^リターン(タイトル|名)$|リターン名|リターンタイトル|コース名|プラン名/]);   // 数量の列がないとき（ダブル割の「×2」を読む）
 
     setSlot('group', 0, group);
     setSlot('orderId', 0, orderId);
@@ -1057,12 +1275,22 @@ function normPhone(s) {
     return t;
 }
 
+// 数量：数字だけの列ならその数。リターン名などの文字なら「×2」「x2」「2セット」「2個」を数量として読む（なければ1）
+function qtyOf(v) {
+    const t = toHalf(String(v || '')).trim();
+    if (/^\d+$/.test(t)) return parseInt(t) || 1;
+    const m = t.match(/[×xX✕＊*]\s*(\d{1,2})(?!\d)/) || t.match(/(\d{1,2})\s*(?:セット|個|点|組)/);
+    return m ? (parseInt(m[1]) || 1) : 1;
+}
+
 function previewImport() {
     if (!importRows.length) return;
     const m = readMapping();
     const merge = document.getElementById('mergeCheck').checked;
     const fixed = document.getElementById('itemFixedInput').value.trim();
     const qtyMode = document.getElementById('qtyModeSelect').value;
+    const splitQty = document.getElementById('splitQtyCheck').checked;
+    const splitWarn = [];
     const getVals = (r, idxs) => idxs.map(i => cleanCell(r[i])).filter(v => v && v !== '-');
 
     const recs = importRows.map((r, i) => {
@@ -1081,7 +1309,7 @@ function previewImport() {
             phone: normPhone(getVals(r, m.phone).join('')),
             address: joinAddress(m.address.map(ci => cleanCell(r[ci])).filter(v => v && v !== '-')),
             items,
-            qty: parseInt(toHalf(getVals(r, m.qty)[0] || '')) || 1
+            qty: qtyOf(getVals(r, m.qty)[0])
         };
     }).filter(r => r.name || r.address || r.orderId || r.items.length);
 
@@ -1120,7 +1348,7 @@ function previewImport() {
         if (qtyMode === 'qty') itemCount = totalQty;
         else if (qtyMode === 'qtyMinus1') itemCount = Math.max(0, totalQty - 1);
 
-        shipments.push({
+        const ship = {
             orderId: [...new Set(list.map(r => r.orderId).filter(Boolean))].join('/'),
             name: base.name || (list.find(r => r.name) || {}).name || '',
             itemName,
@@ -1129,7 +1357,20 @@ function previewImport() {
             address: base.address,
             itemCount,
             lines: list.length
-        });
+        };
+        if (splitQty && totalQty > 1) {
+            // 数量の分だけ個口にする：中身（品名）が数量と同じ数だけあれば1つずつ、なければ同じ品名を入れて要確認にする
+            // 1セット分の中身＝品名の列を1つずつ（本体・オプションなど）。セットごとの色はデータにないことが多いので、要確認に出す
+            const oneSet = [];
+            allItems.forEach(it => { if (!oneSet.some(x => x.slot === it.slot && x.text === it.text)) oneSet.push(it); });
+            splitWarn.push(ship);
+            for (let k = 0; k < totalQty; k++) {
+                shipments.push({ ...ship,
+                    orderId: (ship.orderId || 'No' + (shipments.length + 1)) + '-' + (k + 1),
+                    itemName: [fixed, oneSet.map(x => x.text).join('・')].filter(Boolean).join(' '),
+                    itemCount: 0, split: true });
+            }
+        } else shipments.push(ship);
     });
 
     importResult = { shipments, orphans };
@@ -1145,6 +1386,7 @@ function previewImport() {
         w.push(`住所がなく、まとめ先も見つからない行：注文ID ${escAttr(r.orderId || '-')} ／ キー ${escAttr(r.group || '-')} ／ ${escAttr(r.items.map(x => x.text).join('・') || '-')}（「行を追加」で手入力してください）`);
     });
     addrConflicts.forEach(r => w.push(`同じキーで住所が異なる行があります：${escAttr(r.name)}（1件目の住所を使っています）`));
+    splitWarn.forEach(s => w.push(`数量の分だけ個口に分けました：${escAttr(s.name)}（注文ID ${escAttr(s.orderId)}）。データには1セット分の中身（色など）しかないので、2個目以降の中身を確認して品名を直してください`));
     const missing = shipments.filter(s => !s.name || !s.postal || !s.phone);
     missing.forEach(s => w.push(`名前・郵便番号・電話番号のどれかが空です：${escAttr(s.name || s.orderId)}`));
     const wb = document.getElementById('importWarnings');
@@ -1285,6 +1527,8 @@ function exportableRows(carrier) {
     const rows = [...document.querySelectorAll('#resultBody tr')].filter(r =>
         r.style.display !== 'none' && r.querySelector('.carrier-select') && r.querySelector('.carrier-select').value === carrier);
     if (rows.length === 0) { alert(`配送会社が「${label}」の行がありません。`); return null; }
+    const ng = rows.filter(r => r.dataset.addrNg === '1');
+    if (ng.length && !confirm(`住所の要確認が ${ng.length} 件あります（No. ${ng.slice(0, 10).map(rowNo).join('、')}${ng.length > 10 ? ' ほか' : ''}）。\nこのまま${label}の送り状データを出力しますか？`)) return null;
     return rows;
 }
 
@@ -1307,7 +1551,7 @@ function exportSagawa() {
     const sPostal = document.getElementById('senderPostal').value;
     const sAddress = document.getElementById('senderAddress').value;
     const sBuilding = document.getElementById('senderBuilding').value;
-    const sPhone = document.getElementById('senderPhone').value;
+    const sPhone = senderPhoneOrZero();
     const sDate = document.getElementById('shippingDate').value.replace(/-/g, '');
 
     const header = [
@@ -1340,13 +1584,14 @@ function exportSagawa() {
         const [a1, a2, a3] = splitByLength(address, 16, 3);   // 住所１〜３に16文字ずつ
         line[4] = a1; line[5] = a2; line[6] = a3;
         line[7] = name;
+        line[9] = orderId;                      // お客様管理番号（まとまるくんの発行済みデータ・梱包くんの送り状照合で使う）
         line[14] = sPhone;
         line[17] = sPhone;
         line[18] = sPostal;
         line[19] = sAddress;
         line[20] = sBuilding;
         line[21] = sName;
-        const [i1, i2, i3, i4] = splitByLength(itemName, 16, 4); // 品名１〜４に16文字ずつ
+        const [i1, i2, i3, i4] = splitByLength(labelItemName(row, itemName), 16, 4); // 品名１〜４に16文字ずつ
         line[24] = i1; line[25] = i2; line[26] = i3; line[27] = i4;
         line[28] = orderId;
         line[41] = "1";
@@ -1366,7 +1611,7 @@ function exportYamato() {
     const sPostal = document.getElementById('senderPostal').value;
     const sAddress = document.getElementById('senderAddress').value;
     const sBuilding = document.getElementById('senderBuilding').value;
-    const sPhone = document.getElementById('senderPhone').value;
+    const sPhone = senderPhoneOrZero();
     const rawDate = document.getElementById('shippingDate').value;
     const sDateYamato = rawDate ? rawDate.replace(/-/g, '/') : "";
 
@@ -1401,18 +1646,22 @@ function exportYamato() {
         const phone = row.querySelector('.phone-input').value;
         const address = row.querySelector('.address-input').value;
 
-        let addr1 = address, company1 = "";
+        let addr1 = address, apart = "", company1 = "";
         if (address.length >= 26) {
-            addr1 = address.substring(0, 26);
-            company1 = address.substring(26);
+            // 番地のあとの建物名は「アパートマンション名」へ。分けられないときは26文字で区切る（従来どおり）
+            const m = address.match(/^(.*?[0-9０-９]+(?:[\-－ー−][0-9０-９]+)+)\s*(\S.*)$/);
+            if (m && m[1].length <= 32 && m[2].length <= 16) { addr1 = m[1]; apart = m[2]; }
+            else { addr1 = address.substring(0, 26); company1 = address.substring(26); }
         }
 
         const line = new Array(header.length).fill("");
+        line[0] = orderId;                      // お客様管理番号（梱包くんの送り状照合で使う）
         line[1] = "0";
         line[4] = sDateYamato;
         line[8] = phone;
         line[10] = postal;
         line[11] = addr1;
+        line[12] = apart;
         line[13] = company1;
         line[15] = name;
         line[19] = sPhone;
@@ -1421,15 +1670,191 @@ function exportYamato() {
         line[23] = sBuilding;
         line[24] = sName;
         line[26] = orderId;
-        const [i1, i2] = splitByLength(itemName, 25, 2);   // 品名１・品名２に25文字ずつ
+        const [i1, i2] = splitByLength(labelItemName(row, itemName), 25, 2);   // 品名１・品名２に25文字ずつ
         line[27] = i1;
         line[29] = i2;
+        line[32] = orderId ? 'No:' + orderId : '';   // 記事（Robot-inの送り状と同じ形。梱包くんの照合で使う）
         line[39] = "09050540672";
         line[41] = "01";
         csv += csvLine(line);
     });
 
     downloadFile(csv, "yamato_b2_okurijo_data.csv", "text/csv;charset=utf-8;");
+}
+
+
+// =============================================================
+// 追加機能：検品No.・依頼主電話・検品書（梱包くん）・追跡番号・請求書CSV
+// =============================================================
+function senderPhoneOrZero() {
+    const v = document.getElementById('senderPhone').value.trim();
+    return v || '0000000000';   // 依頼主の電話番号を載せないとき（B2では必須なので0を入れる）
+}
+function rowNo(row) {
+    const all = [...document.querySelectorAll('#resultBody tr')].filter(r => r.querySelector('.size-select'));
+    return all.indexOf(row) + 1;
+}
+function noLabel(row) { return 'No.' + String(rowNo(row)).padStart(2, '0'); }
+function labelItemName(row, itemName) {
+    return document.getElementById('labelNoCheck').checked ? (noLabel(row) + ' ' + (itemName || '')).trim() : itemName;
+}
+function collectExtra() {
+    const ids = ['sheetUrlInput', 'packMaterial', 'packCountName', 'billName', 'billHonor', 'billPerson', 'billPostal', 'billAddress', 'billBuilding', 'billSubject', 'billDate', 'billDue', 'billMatName', 'billNote'];
+    const o = {}; ids.forEach(id => { const el = document.getElementById(id); if (el) o[id] = el.value; });
+    o.labelNo = document.getElementById('labelNoCheck').checked;
+    return o;
+}
+function applyExtra(o) {
+    Object.keys(o || {}).forEach(id => { const el = document.getElementById(id); if (el && typeof o[id] === 'string') el.value = o[id]; });
+    if (o && typeof o.labelNo === 'boolean') document.getElementById('labelNoCheck').checked = o.labelNo;
+}
+function visibleRows() {
+    return [...document.querySelectorAll('#resultBody tr')].filter(r => r.style.display !== 'none' && r.querySelector('.size-select'));
+}
+const htmlEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ---- 検品書（梱包くん用QR・100×150mm・1件1枚） ----
+const PACK_URL = 'https://souko-2de57.web.app/pack.html';
+function countIdOf(name) {   // 出荷件数のデータID（名前から作る。同じ名前なら同じID）
+    let h = 5381; for (const ch of name) h = ((h << 5) + h + ch.codePointAt(0)) >>> 0;
+    return 'cf_' + h.toString(36);
+}
+function printPackSheets() {
+    if (isEmptyTable()) { alert('検品書にする行がありません。'); return; }
+    if (typeof qrcode !== 'function') { alert('QRを作る部品を読み込めませんでした。ページを開き直してください。'); return; }
+    const rows = visibleRows();
+    const missing = rows.filter(r => !r.querySelector('.orderid-input').value.trim());
+    if (missing.length && !confirm(`注文IDが空の行が ${missing.length} 件あります（送り状の照合ができません）。このまま作りますか？`)) return;
+    const enc = encodeURIComponent;
+    const mat = document.getElementById('packMaterial').value.trim();
+    const cnt = document.getElementById('packCountName').value.trim();
+    const title = document.getElementById('historyTitleInput').value.trim() || document.getElementById('senderName').value.trim();
+    const pages = rows.map(row => {
+        const oid = row.querySelector('.orderid-input').value.trim();
+        const name = row.querySelector('.name-input').value.trim();
+        const item = row.querySelector('.itemname-input').value.trim();
+        const no = noLabel(row);
+        const label = [...`${no} ${item}／${name}様`].slice(0, 40).join('');
+        const hash = 'o=' + enc(oid) + (cnt ? '&c=' + enc(countIdOf(cnt)) + '&cn=' + enc(cnt) : '') + (mat ? '&m=' + enc(mat) : '') + '&i=?CF:' + enc(label) + '*1';
+        const q = qrcode(0, 'M'); q.addData(PACK_URL + '#' + hash, 'Byte'); q.make();
+        return `<div class="pg"><div class="t">${htmlEsc(title)} 検品シート</div><div class="no">${htmlEsc(no)}</div>
+            <div class="it">${htmlEsc(item || '（品名なし）')}</div>
+            <div class="to">お届け先：${htmlEsc(name)} 様<br>受注番号：${htmlEsc(oid || '（なし）')}${mat ? '<br>資材：' + htmlEsc(mat) : ''}</div>
+            <img src="${q.createDataURL(6, 2)}" alt=""><div class="h">商品を目で確認 →「入れた」→ 送り状のバーコードを読む</div></div>`;
+    }).join('');
+    const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>検品シート</title><style>
+        @page{size:100mm 150mm;margin:0} html,body{margin:0;font-family:'BIZ UDPGothic','Hiragino Sans','Yu Gothic',Meiryo,sans-serif;color:#000}
+        .pg{width:100mm;height:150mm;box-sizing:border-box;padding:7mm 5mm 5mm;text-align:center;page-break-after:always;overflow:hidden}
+        .pg:last-child{page-break-after:auto} .t{font-size:9pt} .no{font-size:44pt;font-weight:900;line-height:1.05;margin-top:2mm}
+        .it{font-size:15pt;font-weight:700;line-height:1.3;max-height:2.6em;overflow:hidden} .to{font-size:10.5pt;margin:2mm 0;line-height:1.5}
+        img{width:62mm;height:62mm;image-rendering:pixelated} .h{font-size:8pt;margin-top:1mm}
+        </style></head><body>${pages}</body></html>`;
+    const fr = document.createElement('iframe');
+    fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+    document.body.appendChild(fr);
+    fr.contentDocument.open(); fr.contentDocument.write(html); fr.contentDocument.close();
+    setTimeout(() => { fr.contentWindow.focus(); fr.contentWindow.print(); setTimeout(() => fr.remove(), 1500); }, 500);
+}
+
+// ---- 発行済みCSV（B2・e飛伝）→ 注文IDで追跡番号を入れる ----
+const keyNorm = v => toHalf(String(v || '')).replace(/^No[:：.]?\s*/i, '').replace(/[\s\-‐－−ー―_]/g, '').toUpperCase();
+async function importIssued(files) {
+    const found = new Map();   // 注文ID（詰めたもの）→ { trk, carrier }
+    const errs = [];
+    for (const f of Array.from(files || [])) {
+        // 読み取りは issued-csv.js（まとまるくん・コックピットと同じ読み方。e飛伝で削除した送り状は使わない）
+        let r;
+        try { r = await IssuedCsv.readFile(f); } catch (e) { errs.push(f.name + '：' + e.message); continue; }
+        if (r.error) { errs.push(r.error); continue; }
+        if (!r.rows.length) { errs.push(f.name + '：送り状の行が見つかりません'); continue; }
+        r.rows.forEach(x => {
+            const keys = new Set([keyNorm(x.orderNo)]);
+            x.texts.forEach(t => { if (/^No[:：]/i.test(t) || /^[0-9A-Za-z][0-9A-Za-z\-]{5,}$/.test(t)) keys.add(keyNorm(t)); });
+            keys.forEach(k => { if (k) found.set(k, { trk: x.tracking, carrier: x.carrier }); });
+        });
+    }
+    let hit = 0, miss = [];
+    document.querySelectorAll('#resultBody tr').forEach(row => {
+        const oi = row.querySelector('.orderid-input'); if (!oi) return;
+        const f = found.get(keyNorm(oi.value));
+        if (f) { row.querySelector('.tracking-input').value = f.trk; hit++; }
+        else miss.push(oi.value || '(注文IDなし)');
+    });
+    const msg = `追跡番号を ${hit} 件入れました` + (miss.length ? `（見つからない行 ${miss.length} 件：${miss.slice(0, 5).join('、')}${miss.length > 5 ? ' ほか' : ''}）` : '') + (errs.length ? '／' + errs.join('／') : '');
+    document.getElementById('issuedMsg').textContent = msg;
+    if (hit) alert(msg + '\n\n「クラウドに保存」を押すと、追跡番号も一緒に保存されます。');
+}
+function exportTracking() {
+    const rows = visibleRows();
+    if (!rows.length) { alert('出力する行がありません。'); return; }
+    const date = document.getElementById('shippingDate').value;
+    let csv = '﻿' + csvLine(['No.', '注文ID', '名前', '品名', '配送会社', '追跡番号', '出荷日']);
+    rows.forEach(r => csv += csvLine([noLabel(r), r.querySelector('.orderid-input').value, r.querySelector('.name-input').value, r.querySelector('.itemname-input').value,
+        r.querySelector('.carrier-select').value === 'yamato' ? 'ヤマト運輸' : '佐川急便', r.querySelector('.tracking-input').value, date]));
+    const empty = rows.filter(r => !r.querySelector('.tracking-input').value.trim()).length;
+    if (empty && !confirm(`追跡番号が空の行が ${empty} 件あります。このまま出力しますか？`)) return;
+    downloadFile(csv, `追跡番号一覧_${(document.getElementById('historyTitleInput').value || 'クラファン').trim()}.csv`, 'text/csv;charset=utf-8;');
+}
+
+// ---- 請求書CSV（マネーフォワード クラウド請求書・縦並び・Shift-JIS） ----
+const MF_HEADER = ["csv_type(変更不可)","行形式","取引先名称","件名","請求日","お支払期限","請求書番号","売上計上日","メモ","タグ","小計","消費税","合計金額","取引先敬称","取引先郵便番号","取引先都道府県","取引先住所1","取引先住所2","取引先部署","取引先担当者役職","取引先担当者氏名","自社担当者氏名","備考","振込先","入金ステータス","メール送信ステータス","郵送ステータス","ダウンロードステータス","納品日","品名","品目コード","単価","数量","単位","納品書番号","詳細","金額","品目消費税率"];
+function exportInvoice() {
+    const rows = visibleRows();
+    if (!rows.length) { alert('請求する行がありません。'); return; }
+    const name = document.getElementById('billName').value.trim();
+    if (!name) { alert('請求先を入れてください。'); return; }
+    const num = v => parseInt(v) || 0;
+    let n = 0, ship = 0, items = 0, unknown = 0;
+    const mats = new Map();   // 資材の単価 → 枚数
+    rows.forEach(r => {
+        n++;
+        const pref = r.querySelector('.pref-cell').dataset.pref, size = r.querySelector('.size-select').value;
+        if (pref && rateTable[pref] && rateTable[pref][size] !== undefined) ship += rateTable[pref][size]; else unknown++;
+        const m = num(r.querySelector('.material-input').value); if (m > 0) mats.set(m, (mats.get(m) || 0) + 1);
+        items += num(r.querySelector('.itemcount-input').value);
+    });
+    if (unknown && !confirm(`都道府県が分からず送料0円の行が ${unknown} 件あります。このまま作りますか？`)) return;
+    const matName = document.getElementById('billMatName').value.trim() || '資材費';
+    const lines = [['出荷作業料', 300, n, '件', '']];
+    [...mats.entries()].sort((a, b) => a[0] - b[0]).forEach(([price, q]) => lines.push([matName, price, q, '枚', '']));
+    if (items > 0) lines.push(['同梱費', 30, items, '点', '']);
+    const carriers = [...new Set(rows.map(r => r.querySelector('.carrier-select').value === 'yamato' ? 'ヤマト運輸' : '佐川急便'))].join('・');
+    const sizes = [...new Set(rows.map(r => r.querySelector('.size-select').value))].map(s => /^\d+$/.test(s) ? s + 'サイズ' : s).join('・');
+    lines.push([`配送料（${carriers}・${sizes} ${n}個口）`, ship, 1, '式', '']);
+    const subtotal = lines.reduce((a, l) => a + l[1] * l[2], 0);
+    const tax = Math.floor(subtotal * 0.1);
+    const ymd = id => (document.getElementById(id).value || todayLocal()).replace(/-/g, '/');
+    const addr = document.getElementById('billAddress').value.trim();
+    const pref = extractPrefecture(addr) || '';
+    const head = new Array(MF_HEADER.length).fill('');
+    const H = k => MF_HEADER.indexOf(k);
+    head[H('csv_type(変更不可)')] = '40101'; head[H('行形式')] = '請求書';
+    head[H('取引先名称')] = name; head[H('件名')] = document.getElementById('billSubject').value.trim() || 'クラウドファンディング リターン発送代行費用';
+    head[H('請求日')] = ymd('billDate'); head[H('売上計上日')] = ymd('billDate');
+    if (document.getElementById('billDue').value) head[H('お支払期限')] = ymd('billDue');
+    head[H('小計')] = subtotal; head[H('消費税')] = tax; head[H('合計金額')] = subtotal + tax;
+    head[H('取引先敬称')] = document.getElementById('billHonor').value;
+    head[H('取引先郵便番号')] = document.getElementById('billPostal').value.trim();
+    head[H('取引先都道府県')] = pref; head[H('取引先住所1')] = pref ? addr.replace(pref, '') : addr;
+    head[H('取引先住所2')] = document.getElementById('billBuilding').value.trim();
+    head[H('取引先担当者氏名')] = document.getElementById('billPerson').value.trim();
+    head[H('備考')] = document.getElementById('billNote').value.trim();
+    const out = [MF_HEADER, head];
+    lines.forEach(([item, price, q, unit, detail]) => {
+        const r = new Array(MF_HEADER.length).fill('');
+        r[H('csv_type(変更不可)')] = '40101'; r[H('行形式')] = '品目'; r[H('品名')] = item; r[H('単価')] = price; r[H('数量')] = q;
+        r[H('単位')] = unit; r[H('詳細')] = detail; r[H('金額')] = price * q; r[H('品目消費税率')] = '10%';
+        out.push(r);
+    });
+    if (!confirm(`請求書CSVを作ります。\n\n` + lines.map(l => `・${l[0]}：${l[1].toLocaleString()}円 × ${l[2]}${l[3]} ＝ ${(l[1] * l[2]).toLocaleString()}円`).join('\n')
+        + `\n\n小計 ${subtotal.toLocaleString()}円＋消費税 ${tax.toLocaleString()}円＝合計 ${(subtotal + tax).toLocaleString()}円`)) return;
+    // マネーフォワードのサンプルと同じ書き方（空欄は""を付けない・改行はCRLF）で Shift-JIS にする
+    const csv = out.map(r => r.map(v => (v === '' || v == null) ? '' : '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\r\n') + '\r\n';
+    if (!window.Encoding) { alert('Shift-JISに変える部品を読み込めませんでした。ページを開き直してください。'); return; }
+    const sj = Encoding.convert(Encoding.stringToCode(csv), { to: 'SJIS', from: 'UNICODE' });
+    const blob = new Blob([new Uint8Array(sj)], { type: 'text/csv' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `請求書_${name}.csv`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
 function downloadFile(content, filename, mimeType) {

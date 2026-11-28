@@ -599,6 +599,12 @@ dialog{border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,.25)}
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <!-- 住所チェック（共通部品）：このHTMLと同じフォルダに address-check.js を置いてください -->
 <script src="address-check.js"></script>
+<!-- 出荷件数の自動加算（共通部品）：同じフォルダに shukka-auto.js を置いてください -->
+<script src="shukka-auto.js"></script>
+<!-- 送り状の照合キー（共通部品）：同じフォルダに ship-keys.js を置いてください -->
+<script src="ship-keys.js"></script>
+<!-- zaicoの在庫の写し（共通部品）：同じフォルダに zaico-cache.js を置いてください -->
+<script src="zaico-cache.js"></script>
 <script>
 /* ===== Firebase ===== */
 const firebaseConfig = {
@@ -1778,23 +1784,10 @@ $('#labList').addEventListener('input', e => {
   const box = e.target.closest('.lab-edit'); if (box) updateEditCounts(box);
 });
 // ===== 郵便番号から住所を調べる（GASを使わず、zipcloudをブラウザから直接呼ぶ） =====
+// 郵便番号から町名まで調べる：中身は address-check.js（zipcloud。見つからない:null／通信エラー:undefined）
 function zipcloudLookup(z7){
-  return new Promise(resolve => {
-    const cb = '__zipcloud_' + z7 + '_' + Date.now();
-    const sc = document.createElement('script');
-    const done = v => { clearTimeout(timer); try { delete window[cb]; } catch(e){} sc.remove(); resolve(v); };
-    const timer = setTimeout(() => done(undefined), 8000);
-    window[cb] = j => {
-      const r = j && j.results;
-      if (!r || !r.length) { done(null); return; }   // 見つからない郵便番号
-      const towns = r.filter(x => x.address2 === r[0].address2).map(x => ({ town: x.address3, townKana: x.kana3 }));
-      done({ pref: r[0].address1, prefKana: r[0].kana1, city: r[0].address2, cityKana: r[0].kana2,
-             town: towns[0].town, townKana: towns[0].townKana, towns });
-    };
-    sc.onerror = () => done(undefined);               // 通信できなかった
-    sc.src = 'https://zipcloud.ibsnet.co.jp/api/search?zipcode=' + z7 + '&callback=' + cb;
-    document.head.appendChild(sc);
-  });
+  if (!window.AddressCheck || !AddressCheck.zipcloudLookup) return Promise.resolve(undefined);
+  return AddressCheck.zipcloudLookup(z7);
 }
 // まとめて調べて L.zipInfo に入れる。調べられなかった番号は、念のため連携GASでもう一度調べる
 async function lookupZips(zips){
@@ -2492,21 +2485,10 @@ function carrierRows(){
    どのアプリで発行済みCSVを読み込んでも、ここにたまる（同じ伝票番号は上書き）。住所・電話番号は保存しない */
 const SHIP_CODE = { 'ヤマト運輸':'yamato', '佐川急便':'sagawa' };
 const SHIP_NAME = { yamato:'ヤマト運輸', sagawa:'佐川急便' };
-const shipNormK = s => String(s || '').replace(/[Ａ-Ｚａ-ｚ０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s　\-‐－−ー―]/g, '').toUpperCase();
-const shipNormNameK = s => String(s || '').replace(/[\s　]/g, '').replace(/(様|殿|御中)$/, '');
-function shipKeysK(r){   // コックピットのサーバー（shipKeys）と同じ作り方
-  const keys = new Set(), add = k => { k = String(k || ''); if (k.length >= 4 && k.length <= 60) keys.add(k); };
-  add(shipNormK(r.tracking)); add(shipNormK(r.orderNo)); add(shipNormNameK(r.name));
-  // 欄まるごとが受注番号のもの（Robot-inの送り状：ヤマトの記事・佐川の品名2「No:受注番号」）を先に入れる（30個までで切れないように）
-  (r.texts || []).forEach(t => { const s = String(t || '').trim(); const m = s.match(/^No[:：]\s*(\S.{0,60})$/i); if (m) add(shipNormK(m[1])); else if (/^(No\.?\s*)?[0-9A-Za-z][0-9A-Za-z\-]{5,}$/i.test(s)) add(shipNormK(s.replace(/^No[:：.]?\s*/i, ''))); });
-  (r.texts || []).forEach(t => {
-    const s = String(t || ''), m = s.match(/No\.?\s*([\d,，、\s]+)/i);
-    if (m) m[1].split(/[,，、\s]+/).filter(Boolean).forEach(n => add(String(Number(n))));
-    (s.match(/[A-Za-z0-9Ａ-Ｚａ-ｚ０-９][A-Za-z0-9Ａ-Ｚａ-ｚ０-９\-‐－_]{4,}/g) || []).forEach(x => add(shipNormK(x)));
-  });
-  (r.nos || []).forEach(n => add(String(n)));
-  return Array.from(keys).slice(0, 30);
-}
+// 送り状の照合キー：中身は ship-keys.js（まとまるくん・USくん・梱包くん・依頼くんで共通）
+const shipNormK = s => ShipKeys.norm(s);
+const shipNormNameK = s => ShipKeys.normName(s);
+function shipKeysK(r){ return ShipKeys.keys(r); }   // コックピットのサーバー（shipKeys）と同じ作り方
 async function saveSharedShipments(list, deleted){
   const items = [];
   deleted = deleted || [];
@@ -2797,61 +2779,26 @@ $('#btnLinkWrite').onclick = async () => {
    出荷日ごとに「このお客様の出荷日が入っている注文（No.）の数」を数えて、
    shukka_records/{日付} の _meta.auto.{お客様ID} に保存する。
    チェックリストでこのお客様IDを選んだサービスには「手入力＋自動」の合計が入る。 */
-function shukkaHashId(str){ let h = 5381; for (const ch of str) h = ((h << 5) + h + ch.codePointAt(0)) >>> 0; return 'n_' + h.toString(36); }
-function shukkaServices(d){
-  const items = Array.isArray(d && d.items) ? d.items.filter(x => x && x.id && typeof x.name === 'string') : null;
-  const names = Array.isArray(d && d.services) ? d.services.filter(x => typeof x === 'string' && x.trim()) : null;
-  if (items && (!names || items.map(x=>x.name).join('\u0000') === names.join('\u0000'))) return items.map(x => ({ id:x.id, name:x.name, auto:x.auto||'' }));
-  if (!names || !names.length) return items ? items.map(x => ({ id:x.id, name:x.name, auto:x.auto||'' })) : [];
-  const used = new Set();
-  return names.map(name => {
-    const hit = items && items.find(x => x.name === name && !used.has(x.id));
-    const id = hit ? hit.id : shukkaHashId(name);
-    used.add(id); return { id, name, auto: hit ? (hit.auto||'') : '' };
-  });
-}
-function shukkaNum(v){ if (v === '' || v == null) return ''; const n = parseInt(v, 10); return isNaN(n) ? '' : n; }
-function shukkaRebuild(d, services, auto){
-  const meta = d._meta || {};
-  const top = {}, counts = {}, names = {}, man = {};
-  services.forEach(s => {
-    let v;
-    if (meta.manual && Object.prototype.hasOwnProperty.call(meta.manual, s.id)) v = meta.manual[s.id];
-    else if (meta.counts) v = meta.counts[s.id]; // 旧形式：保存済みの件数はすべて手入力
-    else v = d[s.name];
-    const mv = shukkaNum(v);
-    const a = s.auto && auto[s.auto] != null ? (parseInt(auto[s.auto], 10) || 0) : 0;
-    names[s.id] = s.name; man[s.id] = mv;
-    if (mv === '' && !a) { top[s.name] = ''; return; }
-    counts[s.id] = (mv === '' ? 0 : mv) + a; top[s.name] = counts[s.id];
-  });
-  return Object.assign(top, { _meta: { counts, manual: man, auto, names, updatedAt: new Date().toISOString(), updatedBy: 'USyoshida' } });
-}
+// 出荷件数の自動加算：中身は shukka-auto.js（まとまるくん・梱包くん・ラザダくん・分割くんと共通）
+//   以前はUSくんだけ古い作り方で、チェックリストの「足す先」の新しい設定（autoMap）を見ていなかった
+let shukkaAuto = null;
 async function pushShukkaCounts(dates){
   dates = dates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
   if (!dates.length) return;
   const cid = String(state.clientId);
   try{
-    // チェックリストの選択肢に出すため、このお客様を登録しておく
-    await db.collection('settings').doc('shukka_auto_sources').set({ [cid]: { name: $('#sheetTitle').textContent.trim(), updatedAt: new Date().toISOString() } }, { merge:true });
-    const svSnap = await db.collection('settings').doc('shukka_services').get();
-    const services = shukkaServices(svSnap.exists ? svSnap.data() : null);
-    const mapped = services.find(x => x.auto === cid);
-    const done = [];
+    if (!window.ShukkaAuto) throw new Error('shukka-auto.js を読み込めませんでした（同じフォルダに置いてください）');
+    if (!shukkaAuto) shukkaAuto = ShukkaAuto.create({ compatDb: db, by: 'USyoshida' });
+    const name = $('#sheetTitle').textContent.trim();
+    const entries = [];
     for (const date of dates) {
       const n = (await ordersCol().where('shippedAt','==',date).get()).size;
-      const ref = db.collection('shukka_records').doc(date);
-      await db.runTransaction(async tx => {
-        const snap = await tx.get(ref);
-        const d = snap.exists ? snap.data() : {};
-        const auto = Object.assign({}, (d._meta && d._meta.auto) || {}, { [cid]: n });
-        if (mapped) tx.set(ref, shukkaRebuild(d, services, auto));
-        else tx.set(ref, { _meta: { auto: { [cid]: n } } }, { merge:true }); // まだどのサービスにも割り当てていない
-      });
-      done.push(md(date)+' '+n+'件');
+      entries.push({ date, src: cid, name, n });
     }
-    linkLog('📊 チェックリストの出荷件数（注文数）：'+done.join('、')
-      + (mapped ? '（「'+mapped.name+'」に足しています）' : '\n　※チェックリストの「サービスを編集」で、足す先のサービスを選ぶと件数に反映されます'));
+    const res = await shukkaAuto.setCounts(entries);
+    const to = (res.find(r => r.to) || {}).to;
+    linkLog('📊 チェックリストの出荷件数（注文数）：'+res.map(r => md(r.date)+' '+r.n+'件').join('、')
+      + (to ? '（「'+to+'」に足しています）' : '\n　※チェックリストの「サービスを編集」で、足す先のサービスを選ぶと件数に反映されます'));
   }catch(e){
     console.warn(e);
     linkLog('⚠️ チェックリストの出荷件数を更新できませんでした：'+e.message);
@@ -3249,112 +3196,10 @@ $('#btnReportSend').onclick = async () => {
   finally{ btn.disabled = false; }
 };
 
-/* ===== 英語住所 → 日本語（郵便番号の読みとローマ字を突き合わせて、重なる英語を外す） ===== */
-const EN_KANA_ROMA = {ア:'a',イ:'i',ウ:'u',エ:'e',オ:'o',カ:'ka',キ:'ki',ク:'ku',ケ:'ke',コ:'ko',サ:'sa',シ:'si',ス:'su',セ:'se',ソ:'so',タ:'ta',チ:'ti',ツ:'tu',テ:'te',ト:'to',ナ:'na',ニ:'ni',ヌ:'nu',ネ:'ne',ノ:'no',ハ:'ha',ヒ:'hi',フ:'hu',ヘ:'he',ホ:'ho',マ:'ma',ミ:'mi',ム:'mu',メ:'me',モ:'mo',ヤ:'ya',ユ:'yu',ヨ:'yo',ラ:'ra',リ:'ri',ル:'ru',レ:'re',ロ:'ro',ワ:'wa',ヲ:'o',ン:'n',ガ:'ga',ギ:'gi',グ:'gu',ゲ:'ge',ゴ:'go',ザ:'za',ジ:'zi',ズ:'zu',ゼ:'ze',ゾ:'zo',ダ:'da',ヂ:'zi',ヅ:'zu',デ:'de',ド:'do',バ:'ba',ビ:'bi',ブ:'bu',ベ:'be',ボ:'bo',パ:'pa',ピ:'pi',プ:'pu',ペ:'pe',ポ:'po',ヴ:'bu',ァ:'a',ィ:'i',ゥ:'u',ェ:'e',ォ:'o'};
-function normRoma(s){
-  return String(s||'').toLowerCase().replace(/[^a-z]/g,'')
-    .replace(/tch/g,'tt').replace(/sh/g,'sy').replace(/ch/g,'ty').replace(/ts/g,'t').replace(/j/g,'zy').replace(/f/g,'h')
-    .replace(/(sy|ty|zy)i/g,(m,p)=>p[0]+'i').replace(/m(?=[bp])/g,'n').replace(/oh(?![aiueo])/g,'o').replace(/ou/g,'o')
-    .replace(/([aiueo])\1/g,'$1');
-}
-function kanaToRoma(kana){
-  const s = String(kana||'').normalize('NFKC');
-  let out = '';
-  for (let i=0; i<s.length; i++) {
-    const c = s[i], n = s[i+1];
-    if (c === 'ッ') { out += (EN_KANA_ROMA[n]||'').charAt(0); continue; }
-    let r = EN_KANA_ROMA[c];
-    if (r === undefined) continue;
-    if (n && 'ャュョ'.includes(n)) { r = r.replace(/i$/,'') + 'y' + ({ャ:'a',ュ:'u',ョ:'o'})[n]; i++; }
-    out += r;
-  }
-  return normRoma(out);
-}
-function romaTargets(z){
-  const pref = new Set(), city = new Set(), town = new Set();
-  const add = (set, r) => { if (r && r.length >= 2) set.add(r); };
-  const p = kanaToRoma(z.prefKana); add(pref, p); add(pref, p.replace(/(ken|hu|to|do)$/,''));
-  const c = kanaToRoma(z.cityKana); add(city, c);
-  const pieces = [];
-  c.split('gun').forEach((x, i, arr) => { if (i < arr.length-1) { pieces.push(x, x+'gun'); } else pieces.push(x); });
-  pieces.slice().forEach(x => { const m = x.match(/^(.+si)(.+ku)$/); if (m) pieces.push(m[1], m[2]); });
-  pieces.forEach(x => { add(city, x); add(city, x.replace(/(si|ku|tyo|mati|son|mura)$/,'')); });
-  // 町名：郵便番号に町名が複数あるときは、住所に書かれているものを使う
-  const townOf = {};
-  const towns = (z.towns && z.towns.length) ? z.towns : [{ town: z.town, townKana: z.townKana }];
-  towns.forEach(x => {
-    if (!x.town || /[（(]|以下/.test(x.town)) return;
-    const t = kanaToRoma(x.townKana);
-    [t, t.replace(/(tyo|mati)$/,'')].forEach(r => { if (r && r.length >= 2) { town.add(r); townOf[r] = x.town; } });
-  });
-  return { pref, city, town, townOf };
-}
-// 英語住所によく付く語：国名は消す。市・区・県などの英語は、地名のすぐ後ろにあるときだけ消す
-const EN_COUNTRY = /^(japan|jpn|jp|nippon)\.?$/i;
-const EN_SUFFIX  = /^(city|ward|town|village|prefecture|pref|ken|shi|ku|cho|chou|machi|mura|son|gun|county|district|to|fu|do)\.?$/i;
-const EN_ROOM    = /^(apt|apartment|room|rm|unit|no|#)\.?$/i;
-// 戻り値：{ addr:日本語にした住所, notes:[確認してほしい点] }
+/* ===== 英語住所 → 日本語：中身は address-check.js（まとまるくん・USくんで共通） ===== */
 function convertEnglishAddressEx(en, z, zip7){
-  const base = z.pref + z.city, notes = [];
-  let s = String(en||'').normalize('NFKC');
-  // 住所の中に書かれた郵便番号は消す
-  s = s.replace(/〒?\s*\d{3}\s*-?\s*\d{4}(?!\d)/g, m => (!zip7 || m.replace(/\D/g,'')===zip7) ? ' ' : m);
-  // 「2 Chome-8-1」「2-chome 8-1」「8-ban 1-go」→「2-8-1」の形に
-  s = s.replace(/(\d+)\s*-?\s*chome\b\s*-?\s*/gi, '$1-')
-       .replace(/(\d+)\s*-?\s*banchi\b\s*-?\s*/gi, '$1-')
-       .replace(/(\d+)\s*-?\s*ban\b\s*-?\s*/gi, '$1-')
-       .replace(/(\d+)\s*-?\s*go\b/gi, '$1')
-       .replace(/(\d)\s*-\s*(?=\d)/g, '$1-').replace(/(\d)-(?=[\s,]|$)/g, '$1');
-  if (!z.prefKana) return { addr: base + ' ' + s.replace(/\s+/g,' ').trim(), notes:['読みが取れないため前に付けただけ'] };
-  const T = romaTargets(z);
-  const tk = s.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/([A-Za-z])(\d)/g,'$1 $2').replace(/#\s*/g,'# ')
-              .split(/[\s,]+/).filter(Boolean);
-  const keep = []; let removed = 0, townHit = false, townJa = '';
-  for (let i = 0; i < tk.length; ) {
-    if (EN_COUNTRY.test(tk[i])) { i++; continue; }
-    let hit = 0;
-    for (const n of [3,2,1]) {
-      if (i+n > tk.length) continue;
-      const seg = tk.slice(i, i+n);
-      if (seg.some(x => /\d/.test(x))) continue;
-      const r = normRoma(seg.join(''));
-      if (r.length < 2) continue;
-      if (T.pref.has(r) || T.city.has(r)) { hit = n; break; }
-      if (T.town.has(r)) { hit = n; townHit = true; townJa = T.townOf[r]; break; }
-    }
-    if (hit) {
-      i += hit; removed += hit;
-      while (i < tk.length && EN_SUFFIX.test(tk[i])) i++;   // 「Shinjuku City」の City など
-    } else { keep.push(tk[i]); i++; }
-  }
-  if (!removed) return { addr: base + ' ' + s.replace(/\s+/g,' ').trim(), notes:['地名が読み取れず、前に付けただけ'] };
-  if (!townHit) {
-    const ts = ((z.towns && z.towns.length) ? z.towns.map(x => x.town) : [z.town]).filter(t => t && !/[（(]|以下/.test(t));
-    if (ts.length) notes.push('町名（'+ts.slice(0,3).join('・')+(ts.length>3?'など':'')+'）が見つからない');
-  }
-
-  // 残った語を「番地」「建物名」「部屋番号」に分けて、日本の順番に並べ直す
-  const isBan = x => /^\d+(-\d+)+$/.test(x);
-  let ban = '', room = '', bld = [];
-  const banIdx = keep.findIndex(isBan);
-  if (banIdx < 0) {
-    // ハイフン付きの番地が無いときは並べ替えない
-    if (keep.some(x => /^\d+$/.test(x))) notes.push('番地の区切りが分からない');
-    const jp = base + townJa;
-    return { addr: keep.length ? jp + (/^\d/.test(keep[0]) ? '' : ' ') + keep.join(' ') : jp, notes };
-  }
-  ban = keep[banIdx];
-  const rest = keep.filter((_, i) => i !== banIdx);
-  for (let i = 0; i < rest.length; i++) {
-    const x = rest[i];
-    if (EN_ROOM.test(x) && rest[i+1] && /^\d+[A-Za-z]?$/.test(rest[i+1])) { room = rest[i+1]; i++; continue; }
-    if (/^\d+[A-Za-z]?$/.test(x) && !room) { room = x; continue; }
-    bld.push(x);
-  }
-  if (bld.length && bld.every(x => EN_SUFFIX.test(x))) bld = [];
-  const tail = [bld.join(' '), room].filter(Boolean).join(' ');
-  const jp = base + townJa + ban;
-  return { addr: tail ? jp + ' ' + tail : jp, notes };
+  if (!window.AddressCheck || !AddressCheck.convertEnglishAddressEx) throw new Error('address-check.js を読み込めませんでした（同じフォルダに置いてください）');
+  return AddressCheck.convertEnglishAddressEx(en, z, zip7);
 }
 function convertEnglishAddress(en, z, zip7){ return convertEnglishAddressEx(en, z, zip7).addr; }
 
@@ -3399,9 +3244,9 @@ function zinvStart(){
     ZINV.meta = m;
     if (ZINV.baseV !== m.v) {
       const ps = await ref.collection('parts').get();
-      const parts = ps.docs.map(d => d.data()).filter(p => p.v === m.v).sort((a,b) => a.i - b.i);
-      if (parts.length !== m.parts || ZINV.meta.v !== m.v) return;   // 書き込みの途中
-      ZINV.base = JSON.parse(parts.map(p => p.s).join('')); ZINV.baseV = m.v;
+      const base = ZaicoCache.join(m, ps.docs.map(d => d.data()));   // 組み立て方は zaico-cache.js（共通）
+      if (!base || ZINV.meta.v !== m.v) return;   // 書き込みの途中
+      ZINV.base = base; ZINV.baseV = m.v;
     }
     zinvApply();
   }, fail));
@@ -3412,9 +3257,7 @@ function zinvStart(){
 }
 function zinvApply(){
   if (!ZINV.base || !ZINV.meta) return;
-  const map = new Map(ZINV.base.map(x => [String(x.id), x]));
-  ZINV.patches.forEach((p, id) => { if (!(Number(p.at) > Number(ZINV.meta.v))) return; if (p.item) map.set(id, p.item); else map.delete(id); });
-  ZC.items = [...map.values()].map(x => ({ id:String(x.id), title:String(x.title || ''), code:zcHalf(x.code || '').trim(), place:String(x.place || '').trim(),
+  ZC.items = ZaicoCache.applyPatches(ZINV.base, ZINV.patches, ZINV.meta).map(x => ({ id:String(x.id), title:String(x.title || ''), code:zcHalf(x.code || '').trim(), place:String(x.place || '').trim(),
     quantity:x.quantity ?? '', unit:x.unit || '', shop:String(x.shop || '').trim() }));
   ZC.at = new Date(ZINV.meta.at || Number(ZINV.meta.v)); ZC.err = '';
   zcSaveCache(); zcRender();

@@ -104,6 +104,8 @@
         @media (any-pointer: fine) { #layoutBtn { display: block; } }
         html.pc #layoutBtn, html.layout-manual #layoutBtn { display: block; }
     </style>
+    <!-- 住所チェック（共通部品）：同じフォルダに address-check.js を置いてください -->
+    <script src="address-check.js"></script>
     <script>
         // PC表示かスマホ表示かを決める（ページが描かれる前に判定して、表示のちらつきを防ぐ）
         //   自動：画面（モニター）の幅が1024px以上の端末はPC表示。ウィンドウを狭めても、PCならPC表示のまま
@@ -2851,85 +2853,8 @@
             yamato: n => `https://toi.kuronekoyamato.co.jp/cgi-bin/tneko?number01=${encodeURIComponent(n)}`,
             sagawa: n => `https://k2k.sagawa-exp.co.jp/p/web/okurijosearch.do?okurijoNo=${encodeURIComponent(n)}`
         };
-        let shipParsed = [];
-
         function fmtTrk(t) { const s = String(t || ''); return s.length === 12 ? `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}` : s; }
         function shipDateStr(d) { const m = String(d || '').match(/^\d{4}-(\d{2})-(\d{2})$/); return m ? `${Number(m[1])}/${Number(m[2])}` : ''; }
-
-        // CSVを読む（UTF-8でなければShift_JIS）
-        function readCsvText(file) {
-            return new Promise((resolve, reject) => {
-                const fr = new FileReader();
-                fr.onerror = () => reject(new Error('ファイルを読み込めませんでした：' + file.name));
-                fr.onload = e => {
-                    let s;
-                    try { s = new TextDecoder('utf-8', { fatal: true }).decode(e.target.result); }
-                    catch (_) { s = new TextDecoder('shift_jis').decode(e.target.result); }
-                    resolve(s.replace(/^\uFEFF/, ''));
-                };
-                fr.readAsArrayBuffer(file);
-            });
-        }
-        function parseCsv(text) {
-            const rows = []; let row = [], cell = '', q = false;
-            for (let i = 0; i < text.length; i++) {
-                const c = text[i];
-                if (q) {
-                    if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
-                    else cell += c;
-                } else if (c === '"') q = true;
-                else if (c === ',') { row.push(cell); cell = ''; }
-                else if (c === '\n' || c === '\r') {
-                    if (c === '\r' && text[i + 1] === '\n') i++;
-                    row.push(cell); rows.push(row); row = []; cell = '';
-                } else cell += c;
-            }
-            if (cell || row.length) { row.push(cell); rows.push(row); }
-            return rows;
-        }
-        function normShipDate(s) {
-            const t = String(s || '').trim();
-            let m = t.match(/(\d{4})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/); if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
-            m = t.match(/^(\d{4})(\d{2})(\d{2})$/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
-            return '';
-        }
-        // 1ファイル → 送り状の行
-        //   見出しあり（佐川e飛伝など）：見出しの名前で列を探す
-        //   見出しなし（ヤマトB2の発行済み）：A列=お客様管理番号、D列=伝票番号、E列=出荷予定日、P列=お届け先名、AA〜AF列=品名
-        function shipRowsFromCsv(rows, fileName) {
-            const out = [];
-            const head = (rows[0] || []).map(h => String(h || '').trim());
-            const hasHead = head.some(h => /伝票番号|送り状|出荷日|お届け先/.test(h));
-            const clean = v => String(v == null ? '' : v).trim();
-            if (hasHead) {
-                const find = re => head.findIndex(h => re.test(h));
-                const sagawa = head.some(h => /お問い?合せ送り状|お問合せ送り状/.test(h)) || /佐川|e飛伝|sagawa/i.test(fileName);
-                const cTrk = find(/伝票番号|お問い?合せ送り状|送り状(No|番号|NO)/);
-                const cDate = find(/出荷(予定)?日/);
-                const cName = head.findIndex(h => /^お届け先名(称)?[1１]?$/.test(h) || /^お届け先名称[1１]/.test(h));
-                const cOrder = find(/お客様管理番号/);
-                const cTexts = head.map((h, i) => /品名|記事/.test(h) ? i : -1).filter(i => i >= 0);
-                const cType = find(/送り状種類/);
-                const cDel = find(/^削除区分$/);   // e飛伝で削除した送り状は記録しない
-                if (cTrk < 0) return { rows: [], error: `${fileName}：追跡番号の列が見つかりません` };
-                rows.slice(1).forEach(r => {
-                    const trk = clean(r[cTrk]).replace(/[^0-9]/g, '');
-                    if (trk.length < 10) return;
-                    if (cDel >= 0 && clean(r[cDel]) && clean(r[cDel]) !== '0') return;
-                    out.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking: trk, date: cDate >= 0 ? normShipDate(r[cDate]) : '',
-                        name: cName >= 0 ? clean(r[cName]) : '', orderNo: cOrder >= 0 ? clean(r[cOrder]) : '',
-                        texts: cTexts.map(i => clean(r[i])).filter(Boolean), type: cType >= 0 ? clean(r[cType]) : '', file: fileName });
-                });
-            } else {
-                rows.forEach(r => {
-                    const trk = clean(r[3]).replace(/[^0-9]/g, '');
-                    if (!/^\d{10,12}$/.test(trk)) return;
-                    out.push({ carrier: 'yamato', tracking: trk, date: normShipDate(r[4]), name: clean(r[15]), orderNo: clean(r[0]),
-                        texts: [26, 27, 28, 29, 30, 31, 32].map(i => clean(r[i])).filter(Boolean), type: clean(r[1]), file: fileName });
-                });
-            }
-            return { rows: out };
-        }
 
         function shipViewHtml() {
             return `
@@ -2950,56 +2875,8 @@
             box.innerHTML = shipViewHtml();
         }
 
-        window.loadShipFiles = async function(files) {
-            const box = document.getElementById('shipPreview');
-            box.innerHTML = '<div class="text-sm text-slate-500">読み込み中…</div>';
-            const errors = [];
-            const all = {};
-            for (const f of Array.from(files || [])) {
-                try {
-                    const r = shipRowsFromCsv(parseCsv(await readCsvText(f)), f.name);
-                    if (r.error) errors.push(r.error);
-                    else if (!r.rows.length) errors.push(`${f.name}：送り状の行が見つかりませんでした`);
-                    r.rows.forEach(x => { all[x.carrier + '_' + x.tracking] = x; });
-                } catch (e) { errors.push(e.message); }
-            }
-            shipParsed = Object.values(all);
-            const fileInput = document.getElementById('shipFile');
-            if (fileInput) fileInput.value = '';
-            const cnt = { yamato: 0, sagawa: 0 };
-            shipParsed.forEach(x => cnt[x.carrier]++);
-            const dates = shipParsed.map(x => x.date).filter(Boolean).sort();
-            const sample = shipParsed.slice(0, 8).map(x => `
-                <tr class="border-t border-slate-100"><td class="py-1 pr-2">${x.carrier === 'yamato' ? 'ヤマト' : '佐川'}</td><td class="py-1 pr-2 font-mono">${esc(fmtTrk(x.tracking))}</td>
-                <td class="py-1 pr-2">${esc(shipDateStr(x.date))}</td><td class="py-1 pr-2">${esc(x.name)}</td><td class="py-1 font-mono">${esc(x.orderNo)}</td></tr>`).join('');
-            box.innerHTML = (errors.length ? `<div class="text-sm text-red-600 bg-red-50 rounded-xl p-3 mb-2">${errors.map(esc).join('<br>')}</div>` : '')
-                + (shipParsed.length ? `
-                    <div class="text-sm font-bold">${shipParsed.length}件（ヤマト ${cnt.yamato}・佐川 ${cnt.sagawa}）${dates.length ? `　${esc(shipDateStr(dates[0]))}〜${esc(shipDateStr(dates[dates.length - 1]))}` : ''}</div>
-                    <div class="text-xs text-slate-500 mt-1">最初の数件です。お届け先名・注文番号が正しい列から入っているか確認してください。</div>
-                    <div class="overflow-auto mt-2"><table class="text-xs w-full" style="white-space:nowrap">
-                        <tr class="text-slate-500"><td class="pr-2">配送</td><td class="pr-2">追跡番号</td><td class="pr-2">出荷日</td><td class="pr-2">お届け先</td><td>注文番号</td></tr>${sample}</table></div>
-                    <button id="shipSaveBtn" onclick="saveShipFiles(this)" class="btn btn-main w-full mt-3">💾 ${shipParsed.length}件を記録する</button>` : '');
-        };
-
-        window.saveShipFiles = async function(btn) {
-            if (!shipParsed.length) return;
-            btn.disabled = true;
-            let saved = 0, skipped = 0, same = 0;
-            try {
-                for (let i = 0; i < shipParsed.length; i += 400) {
-                    btn.textContent = `記録中… ${Math.min(i + 400, shipParsed.length)} / ${shipParsed.length}`;
-                    const d = await callApi("save_shipments", { rows: shipParsed.slice(i, i + 400) });
-                    saved += d.saved || 0; skipped += d.skipped || 0; same += d.same || 0;
-                }
-                document.getElementById('shipPreview').innerHTML = `<div class="text-sm font-bold text-emerald-700 bg-emerald-50 rounded-xl p-3">✓ ${saved}件を記録しました${same ? `（${same}件は記録済みのためそのまま）` : ''}${skipped ? `（${skipped}件は追跡番号の形が違うため飛ばしました）` : ''}</div>`;
-                shipParsed = [];
-                showToast(`${saved}件を記録しました`);
-            } catch (e) {
-                alert(`記録の途中で止まりました（${saved}件までは記録済み）：${e.message}\nもう一度同じファイルを入れれば続きから記録できます`);
-                btn.disabled = false;
-                btn.textContent = '💾 もう一度記録する';
-            }
-        };
+        // 発行済みCSVの取り込み（loadShipFiles・saveShipFiles）は、画面から使わなくなったので消しました。
+        //   取り込みは、まとまるくん（発行済みデータ）・配送管理アプリ（出荷後の取り込み）で行います。
 
         // 送り状の検索結果
         function shipResultHtml(list) {
@@ -3203,6 +3080,23 @@
             const bad = S.shipments.findIndex(x => !x.name.trim() || !/^\d{7}$/.test(x.zip.replace(/[^0-9]/g, '')) || !x.address.trim());
             if (bad !== -1) { alert(`お届け先 ${bad + 1} の、お名前・郵便番号（7桁）・住所を入れてください`); return; }
             if (S.shipments.some(x => !x.items.some(it => it.name.trim()))) { if (!confirm('商品名が空のお届け先があります。このまま送りますか？')) return; }
+            // 郵便番号と住所の市区町村・区が合っているか（address-check.js。AIの読み間違いや浜松市の旧区名など）
+            if (window.AddressCheck) {
+                btn.disabled = true; btn.textContent = '住所を確かめています…';
+                const res = await Promise.all(S.shipments.map(x => AddressCheck.check(x.zip, x.address).catch(() => null)));
+                btn.disabled = false; btn.textContent = '📮 まとまるくんに送る';
+                const ng = res.map((r, i) => ({ r, i })).filter(o => o.r && (o.r.status === 'warn' || o.r.status === 'error'));
+                if (ng.length) {
+                    const fixes = ng.filter(o => o.r.suggest);
+                    const msg = ng.map(o => `お届け先 ${o.i + 1}：${o.r.messages.join('、')}` + (o.r.zipAddress ? `\n　郵便番号の住所：${o.r.zipAddress}` : '') + (o.r.suggest ? `\n　直す候補：${o.r.suggest}` : '')).join('\n\n');
+                    if (fixes.length && confirm(`住所の確認が必要です。\n\n${msg}\n\n「OK」で直す候補に置き換えて、もう一度確かめられるようにします。`)) {
+                        fixes.forEach(o => { S.shipments[o.i].address = o.r.suggest; });
+                        mmRender(); showToast('住所を直しました。確かめてから、もう一度「まとまるくんに送る」を押してください');
+                        return;
+                    }
+                    if (!confirm(`住所の確認が必要です。\n\n${msg}\n\nこのまま送りますか？`)) return;
+                }
+            }
             const st = window.messageStore[S.key] || {};
             btn.disabled = true;
             btn.textContent = '送信中…';
