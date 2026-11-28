@@ -11,7 +11,7 @@
      <script src="shukka-auto.js"></script>   ← モジュールより前に読む
      const shukkaAuto = ShukkaAuto.create({
        getDb: () => db,
-       fsUrl: 'https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js'   // ページと同じバージョン
+       fsUrl: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js'   // ページと同じバージョン
      });
    使い方（古い書き方のFirebase compat：USくん）
      const shukkaAuto = ShukkaAuto.create({ compatDb: db, by: 'USyoshida' });
