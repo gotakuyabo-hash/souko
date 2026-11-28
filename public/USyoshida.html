@@ -597,6 +597,8 @@ dialog{border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,.25)}
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<!-- 住所チェック（共通部品）：このHTMLと同じフォルダに address-check.js を置いてください -->
+<script src="address-check.js"></script>
 <script>
 /* ===== Firebase ===== */
 const firebaseConfig = {
@@ -1511,6 +1513,18 @@ function makeLabel(rows, key, splitFrom){
     }
     else if (zip7.length===7) errors.push('郵便番号から住所が見つかりません');
   }
+  // 郵便番号と住所の市区町村・区が合っているか（address-check.js。浜松市の旧区名なども）
+  let addrFix = '';
+  if (addr && hasJa(addr) && window.AddressCheck) {
+    const looked = zip7.length===7 && (zip7 in L.zipInfo);
+    const ac = AddressCheck.compare(addr, looked ? L.zipInfo[zip7] : undefined);
+    // 郵便番号をまだ調べられていないときは、旧区名だけ知らせる
+    const msgs = looked ? ac.messages : ac.messages.filter(m => /^旧区名/.test(m));
+    if (msgs.length && (ac.status==='warn' || ac.status==='error')) {
+      (ac.status==='error' ? errors : warns).push('住所の確認：'+msgs.join('、')+(ac.zipAddress ? '（郵便番号の住所：'+ac.zipAddress+'）' : ''));
+    }
+    addrFix = ac.suggest || '';
+  }
 
   const okinawa = zip7.length===7 ? isOkinawaZip(zip7) : /沖縄県|okinawa/i.test(addr);
   const auto = okinawa ? 'yamato' : 'sagawa';
@@ -1552,7 +1566,7 @@ function makeLabel(rows, key, splitFrom){
   if (!cfg.senderTel || !cfg.senderZip || !cfg.senderAddr) errors.push('ご依頼主の住所・電話が未登録です');
 
   return {
-    key, rows, splitFrom, zip7, tel, name, addr, ya, carrier, okinawa, tm, dd, t, item, edited, errors, warns, orig, convNotes,
+    key, rows, splitFrom, zip7, tel, name, addr, ya, carrier, okinawa, tm, dd, t, item, edited, errors, warns, orig, convNotes, addrFix,
     type: L.types[key] || '0',
     // エラーがあってもCSVに含める（外したいときはチェックを外す）。注文番号が違う注文は、最初は外しておく
     include: L.include[key] !== undefined ? L.include[key] !== false : !(mismNos.length || stopNos.length),
@@ -1597,7 +1611,8 @@ function renderLabels(){
           + '</div>').join('')+'</div>'
       + '<div>'+esc(l.name)+'　〒'+esc(l.zip7)+'</div><div class="addr">'+(l.ya ? esc(l.ya.line1)+(l.ya.line2 ? '<br>建物名欄：'+esc(l.ya.line2) : '') : esc(l.addr))+'</div>'
       + (l.orig ? '<div class="orig">元の住所：'+esc(l.orig)+'</div>' : '')
-      + (msgs ? '<div class="msgs">'+msgs+'</div>' : '') + '</div>'
+      + (msgs ? '<div class="msgs">'+msgs+'</div>' : '')
+      + (l.addrFix ? '<div><button type="button" class="ghost lfixaddr" data-k="'+esc(l.key)+'" data-v="'+esc(l.addrFix)+'">住所を「'+esc(l.addrFix)+'」に直す</button></div>' : '') + '</div>'
       + '<div class="lab-opts">'+opts+'</div>'
       + (L.editing===l.key ? editFormHtml(l) : '') + '</div>';
   }).join('');
@@ -1704,6 +1719,12 @@ $('#labList').addEventListener('click', e => {
   const t = e.target;
   if (t.classList.contains('ledit')) { L.editing = (L.editing===t.dataset.k) ? null : t.dataset.k; renderLabels(); focusEdit(); return; }
   if (t.classList.contains('lapply')) { applyEdit(t.dataset.k); return; }
+  if (t.classList.contains('lfixaddr')) {
+    // 住所だけを直す（ヤマトの欄分けは直した住所で作り直す）。シートには書き戻さない
+    const e2 = Object.assign({}, L.edits[t.dataset.k] || {}, { addr: t.dataset.v });
+    delete e2.y1; delete e2.y2;
+    L.edits[t.dataset.k] = e2; renderLabels(); toast('住所を直しました（送り状のCSVにだけ使います）'); return;
+  }
   if (t.classList.contains('lreset')) { delete L.edits[t.dataset.k]; L.editing = null; renderLabels(); toast('手で直した内容を元に戻しました'); return; }
   if (t.classList.contains('lsplit')) { L.splits.add(t.dataset.k); renderLabels(); }
   else if (t.classList.contains('ljoin')) { L.splits.delete(t.dataset.k); renderLabels(); }

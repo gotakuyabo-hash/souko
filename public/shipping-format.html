@@ -9,6 +9,8 @@
 <link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/encoding-japanese/2.1.0/encoding.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<!-- 住所チェック（共通部品）：このHTMLと同じフォルダに address-check.js を置いてください -->
+<script src="address-check.js"></script>
 <style>
 :root{
   --ink:#1c2733; --paper:#eef1f0; --panel:#ffffff; --line:#d3d9d7; --line-soft:#e6eae9; --muted:#5d6b77;
@@ -413,6 +415,7 @@ details.help p{margin:6px 0 0;padding:10px 12px;background:#f4f6f7;border-radius
       <div class="step-body">
         <div id="checkEmpty" class="notice">受注CSVと、ヤマト・佐川のCSVを読み込むと表示されます。</div>
         <div id="enBlock" class="chk-block hidden"></div>
+        <div id="jpBlock" class="chk-block hidden"></div>
       </div>
     </section>
 
@@ -3005,7 +3008,9 @@ function localizeAddress(addr, zip) {
     return res;
   }
   if (jpPref) {
-    if (jpPref !== info.pref) res.warn = `住所は${jpPref}、郵便番号は${info.pref}です`;
+    // 日本語の住所の食い違いは「住所の確認」（address-check.js）でまとめて出すので、ここでは出さない
+    // （address-check.js が読み込めなかったときだけ、これまでどおりここで知らせる）
+    if (jpPref !== info.pref && !window.AddressCheck) res.warn = `住所は${jpPref}、郵便番号は${info.pref}です`;
     return res;
   }
 
@@ -3272,6 +3277,8 @@ window.exportYamatoCsv = () => {
         if (loc.changed) { newRow[B2.ADDR] = loc.text; addrChangedY++; }
         if (loc.warn) warnLines.push(`・${who}：${loc.warn}`);
       }
+      { const ac = addrEdits.has(oNum) ? null : addrCheck([newRow[B2.ADDR], newRow[B2.APT]].map(normText).filter(Boolean).join(' '), newRow[B2.ZIP]);
+        if (ac && !addrChecked.has(oNum)) warnLines.push(addrCheckLine(who, ac)); }
       // L列は全角32文字、M列（建物名）は全角16文字（半角は0.5文字）。超えたら、はみ出した分をM列→N列→O列の順に送る
       if (widthOf(normText(newRow[B2.ADDR])) > 64) {
         const combined = [newRow[B2.ADDR], newRow[B2.APT], newRow[B2.CO1], newRow[B2.CO2]].map(normText).filter(Boolean).join(' ');
@@ -3305,6 +3312,8 @@ window.exportYamatoCsv = () => {
       if (String(row[B2.COOL] || '').trim() === '1') frozenNos.push(oNum);
       converted++;
       if (warns.length) warnLines.push(`・${row[B2.NAME] || oNum}：${warns.join('／')}`);
+      const ac = addrEdits.has(oNum) ? null : addrCheck([row[B2.ADDR], row[B2.APT]].map(normText).filter(Boolean).join(' '), row[B2.ZIP]);
+      if (ac && !addrChecked.has(oNum)) warnLines.push(addrCheckLine(row[B2.NAME] || oNum, ac));
     }
   });
 
@@ -3381,6 +3390,10 @@ window.exportEhidenCsv = () => {
         const w = addrWarn(split, who); if (w) warnLines.push(w);
       }
       if (loc.warn) warnLines.push(`・${who}：${loc.warn}`);
+    }
+    if (!addrEdits.has(oNum) && !addrChecked.has(oNum)) {
+      const ac = addrCheck([newRow[SG.ADDR1], newRow[SG.ADDR2], newRow[SG.ADDR3]].map(v => v || '').join(''), newRow[SG.ZIP]);
+      if (ac) warnLines.push(addrCheckLine(normText(newRow[SG.NAME1]) || oNum, ac));
     }
     // 住所1〜3のどれかが全角16文字（半角32）を超えていたら、3欄に詰め直す（e飛伝で切られないように）
     if ([SG.ADDR1, SG.ADDR2, SG.ADDR3].some(i => widthOf(normText(newRow[i])) > 32)) {
@@ -3563,6 +3576,78 @@ function convertAddr(addr, zip) {
   if (z === null || z7.length !== 7) return loc;
   return { ...loc, warn: [loc.warn, '町名を調べられず、市区町村まで日本語にしました'].filter(Boolean).join('、') };
 }
+/* ---------- 住所チェック（郵便番号と市区町村・区。浜松市の旧区名なども）address-check.js ---------- */
+// このアプリに入っている郵便番号データ（lookupZip）で照合するので、通信はしません
+function addrCheck(addr, zip) {
+  if (!window.AddressCheck) return null;
+  const a = normText(addr);
+  if (!a || !hasJapanese(a)) return null;           // 英語の住所は「英語住所」の確認で見る
+  const r = AddressCheck.compare(a, lookupZip(zip), zip);
+  return (r.status === 'warn' || r.status === 'error') ? r : null;
+}
+function addrCheckLine(who, r) {
+  return `・${who}：住所の確認：${r.messages.join('、')}${r.zipAddress ? `（郵便番号の住所：${r.zipAddress}）` : ''}`;
+}
+
+// 日本語の住所で、郵便番号と合わないものの一覧
+function jpItems(targets) {
+  return targets.map(t => {
+    const text = addrEdits.has(t.no) ? addrEdits.get(t.no) : t.addr;
+    const r = addrCheck(text, t.zip);
+    // 合わない住所と、合わなかったものを手で直した住所（直した結果を見られるように）を出す
+    const fixed = addrEdits.has(t.no) && !!addrCheck(t.addr, t.zip);
+    return (r || fixed) ? { ...t, text, r, edited: addrEdits.has(t.no) } : null;
+  }).filter(Boolean);
+}
+function renderJpBlock(box, targets) {
+  const items = jpItems(targets);
+  box.classList.toggle('hidden', !items.length);
+  if (!items.length) { box.innerHTML = ''; return; }
+  const need = items.filter(i => i.r && !addrChecked.has(i.no)).length;
+  box.innerHTML = `<div class="chk-head"><h3>住所の確認（郵便番号と市区町村） ${items.length}件</h3>`
+    + (need ? `<span class="badge badge-okinawa">要確認 ${need}件</span>` : '')
+    + `<span class="spacer"></span></div>`
+    + `<p class="chk-note">郵便番号の住所と、市区町村・区が合わない住所です（浜松市の旧区名など）。直した内容はCSVにだけ使い、元のCSVは変えません。</p><div class="chk-list">`
+    + items.map(i => {
+      const ok = addrChecked.has(i.no);
+      const cls = 'en-row' + (i.r && !ok ? ' is-need' : '') + (ok || !i.r ? ' is-ok' : '');
+      return `<div class="${cls}">
+        <div class="who"><b>${escapeHtml(orderLabel(i.no))}</b><br>${escapeHtml(i.name)}</div>
+        <div><div class="en-src">〒${escapeHtml(i.zip)}${i.r && i.r.zipAddress ? '　' + escapeHtml(i.r.zipAddress) : ''}</div>
+          <input class="jp-in" data-no="${escapeHtml(i.no)}" value="${escapeHtml(i.text)}" enterkeyhint="done" aria-label="お届け先住所">
+          ${i.r ? `<div class="warn">${i.r.messages.map(escapeHtml).join('／')}</div>` : '<div class="split">直した住所は郵便番号と合っています</div>'}
+          ${ok ? '<span class="badge" style="background:#e3efe8;color:var(--yamato)">確認済み</span>' : ''}
+          ${i.edited ? '<span class="badge" style="background:#e6eef5;color:var(--accent)">手で修正</span>' : ''}</div>
+        <div class="ops">
+          ${i.r && i.r.suggest ? `<button type="button" class="btn btn-primary btn-sm jp-fix" data-no="${escapeHtml(i.no)}" data-v="${escapeHtml(i.r.suggest)}">「${escapeHtml(i.r.suggest)}」に直す</button>` : ''}
+          ${i.r ? `<button type="button" class="btn btn-ghost btn-sm jp-ok" data-no="${escapeHtml(i.no)}">${ok ? '確認を外す' : 'このままでOK'}</button>` : ''}
+          ${i.edited ? `<button type="button" class="btn btn-ghost btn-sm en-reset" data-no="${escapeHtml(i.no)}">元の住所に戻す</button>` : ''}</div>
+      </div>`;
+    }).join('') + `</div>`;
+}
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (t.classList.contains('jp-fix')) { addrEdits.set(t.dataset.no, t.dataset.v); renderCheckSection(); toast('住所を直しました（CSVにだけ使います）'); }
+  else if (t.classList.contains('jp-ok')) {
+    const no = t.dataset.no;
+    if (addrChecked.has(no)) addrChecked.delete(no); else addrChecked.add(no);
+    renderCheckSection();
+  }
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.classList && t.classList.contains('jp-in')) {
+    const v = normText(t.value), no = t.dataset.no;
+    const cur = addrEdits.has(no) ? addrEdits.get(no) : (getShipTargets().find(x => x.no === no) || {}).addr;
+    if (v && v !== cur) addrEdits.set(no, v);
+    renderCheckSection();
+  }
+});
+document.addEventListener('keydown', e => {
+  const t = e.target;
+  if (e.key === 'Enter' && t.classList && t.classList.contains('jp-in') && !e.isComposing) { e.preventDefault(); t.blur(); }
+});
+
 function zipsStillLoading() {
   if (!zipPending.size) return false;
   alert('郵便番号から住所を調べています。数秒待ってから、もう一度押してください。');
@@ -3621,6 +3706,8 @@ function renderCheckSection() {
   document.getElementById('checkEmpty').classList.toggle('hidden', targets.length > 0);
   if (isAddrConvertOn()) prefetchZips(targets.filter(t => t.addr && !hasJapanese(t.addr)).map(t => zip7Of(t.zip)));
   renderEnBlock(enB, targets);
+  const jpB = document.getElementById('jpBlock');
+  if (jpB) renderJpBlock(jpB, targets);
 }
 
 // ===== 英語住所 =====
