@@ -1,0 +1,76 @@
+/* =============================================================
+   発行済みCSVの読み取り（共通部品）issued-csv.js
+   ヤマトB2クラウド・佐川e飛伝の「発行済みCSV」から、送り状の行を取り出す。
+   見出しあり（e飛伝など）は見出しの名前で列を探す・見出しなしはヤマトB2の発行済み。
+   e飛伝で削除した送り状（削除区分）は rows に入れず deleted に入れる。
+
+   使っているアプリ：まとまるくん・cloudfanding（コックピットと同じ読み方）
+     <script src="issued-csv.js"></script>
+     const r = await IssuedCsv.readFile(file);
+     // r.rows   : [{ carrier:'yamato'|'sagawa', tracking, date:'YYYY-MM-DD', name, orderNo, type, texts:[品名・記事], file }]
+     // r.deleted: [{ carrier, tracking, date }]
+     // r.error  : 読めなかったときの理由
+   ============================================================= */
+(function (global) {
+  'use strict';
+  function issuedReadText(file){
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onerror = () => reject(new Error('ファイルを読み込めませんでした：' + file.name));
+      fr.onload = e => { let t; try { t = new TextDecoder('utf-8', { fatal:true }).decode(e.target.result); } catch (_) { t = new TextDecoder('shift_jis').decode(e.target.result); } resolve(t.replace(/^﻿/, '')); };
+      fr.readAsArrayBuffer(file);
+    });
+  }
+  function issuedParseCsv(text){
+    const rows = []; let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+      else if (c === '"') q = true;
+      else if (c === ',') { row.push(cell); cell = ''; }
+      else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += c;
+    }
+    if (cell || row.length) { row.push(cell); rows.push(row); }
+    return rows;
+  }
+  function issuedDate(s){
+    const t = String(s || '').trim();
+    let m = t.match(/(\d{4})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/); if (m) return `${m[1]}-${String(m[2]).padStart(2,'0')}-${String(m[3]).padStart(2,'0')}`;
+    m = t.match(/^(\d{4})(\d{2})(\d{2})$/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    return '';
+  }
+  // コックピットと同じ読み方（見出しありは見出しの名前で列を探す・見出しなしはヤマトB2の発行済み）
+  function issuedRowsFromCsv(rows, fileName){
+    const out = [], deleted = [], clean = v => String(v == null ? '' : v).trim();
+    const head = (rows[0] || []).map(clean);
+    if (head.some(h => /伝票番号|送り状|出荷日|お届け先/.test(h))) {
+      const find = re => head.findIndex(h => re.test(h));
+      const sagawa = head.some(h => /お問い?合せ送り状|お問合せ送り状/.test(h)) || /佐川|e飛伝|sagawa/i.test(fileName);
+      const cTrk = find(/伝票番号|お問い?合せ送り状|送り状(No|番号|NO)/), cDate = find(/出荷(予定)?日/);
+      const cName = head.findIndex(h => /^お届け先名(称)?[1１]?$/.test(h) || /^お届け先名称[1１]/.test(h));
+      const cOrder = find(/お客様管理番号/), cType = find(/送り状種類/), cDel = find(/^削除区分$/);   // e飛伝で削除した送り状は保存しない
+      const cTexts = head.map((h, i) => /品名|記事/.test(h) ? i : -1).filter(i => i >= 0);
+      if (cTrk < 0) return { rows:[], error:`${fileName}：追跡番号の列が見つかりません` };
+      rows.slice(1).forEach(r => {
+        const trk = clean(r[cTrk]).replace(/[^0-9]/g, ''); if (trk.length < 10) return;
+        // e飛伝で削除した送り状：保存しない。保存済みなら取り消しにする（作り直したときに古い送り状を使わないため）
+        if (cDel >= 0 && clean(r[cDel]) && clean(r[cDel]) !== '0') { deleted.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '' }); return; }
+        out.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '', name: cName >= 0 ? clean(r[cName]) : '',
+          orderNo: cOrder >= 0 ? clean(r[cOrder]) : '', type: cType >= 0 ? clean(r[cType]) : '', texts: cTexts.map(i => clean(r[i])).filter(Boolean), file:fileName });
+      });
+    } else {
+      rows.forEach(r => {
+        const trk = clean(r[3]).replace(/[^0-9]/g, ''); if (!/^\d{10,12}$/.test(trk)) return;
+        out.push({ carrier:'yamato', tracking:trk, date:issuedDate(r[4]), name:clean(r[15]), orderNo:clean(r[0]), type:clean(r[1]),
+          texts:[26,27,28,29,30,31,32].map(i => clean(r[i])).filter(Boolean), file:fileName });
+      });
+    }
+    return { rows:out, deleted };
+  }
+
+  async function readFile(file) {
+    return issuedRowsFromCsv(issuedParseCsv(await issuedReadText(file)), file.name);
+  }
+  global.IssuedCsv = { readText: issuedReadText, parse: issuedParseCsv, date: issuedDate, fromRows: issuedRowsFromCsv, readFile, VERSION: 1 };
+})(window);
