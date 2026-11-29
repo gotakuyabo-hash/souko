@@ -3363,3 +3363,84 @@ exports.sendNisshintoaReport = onCall(
     return { ok: true, checked, sends: sends + 1, replied: !!replyHead };
   }
 );
+
+
+// ==============================
+// 議事録アプリ（meeting.html）：文字起こし → 議事録（決まった形式）をAIで作る
+//   形式は meeting.html の「議事録を取り込む」で読み取れる形（【全体共有事項】【議題】…）
+//   1日の回数に上限をつける（連打・いたずらよけ）。記録：settings/minutes_ai.daily.{日付}
+// ==============================
+const MINUTES_MAX_PER_DAY = 20;
+const MINUTES_MAX_CHARS = 60000;   // 文字起こしの長さの上限（30分の会議でおよそ1〜2万文字）
+
+const MINUTES_RULES = `【ルール】
+- 下の【形式】を必ず守る（【】の見出し、「：」「｜」の区切りを変えない）
+- 「えーと」「あのー」などは省き、内容だけを短く、わかりやすくまとめる
+- 話題ごとに【議題】を分ける。雑談や本題と関係ない話は省く
+- 発話者・担当は参加者の名前で書く。文字起こしの流れから推測し、わからなければ空欄にする
+- 期限は YYYY-MM-DD で書く。「来週金曜」「月末」などは会議の日付から計算する。決まっていなければ「未定」と書く
+- タスク（誰かがやること・確認すること）は1件1行。タスクがない議題には「タスク：」の行を書かない
+- 全体への連絡・お知らせは【全体共有事項】に書く。なければ「【全体共有事項】」の行だけ書く
+- 文字起こしにない内容は書かない
+
+【形式】
+【全体共有事項】
+- （共有事項）
+
+【議題】（議題タイトル）
+発話者：（名前）
+概要：（議論の内容・決まったこと）
+・（補足の箇条書き）
+タスク：（やること）｜担当：（名前）｜期限：YYYY-MM-DD
+
+（議題の数だけ【議題】のまとまりをくり返す）`;
+
+exports.makeMinutes = onCall(
+  { region: REGION, secrets: [OPENAI_API_KEY], memory: "256MiB", timeoutSeconds: 300 },
+  async (request) => {
+    const { date, title, attendees, transcript } = request.data || {};
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) throw new HttpsError("invalid-argument", "日付が正しくありません");
+    const text = String(transcript || "").trim();
+    if (!text) throw new HttpsError("invalid-argument", "文字起こしが空です");
+    if (text.length > MINUTES_MAX_CHARS) {
+      throw new HttpsError("invalid-argument", `文字起こしが長すぎます（${MINUTES_MAX_CHARS.toLocaleString()}文字まで）`);
+    }
+    const names = (Array.isArray(attendees) ? attendees : [])
+      .map(s => String(s || "").trim().slice(0, 30)).filter(Boolean).slice(0, 30);
+    const meetingTitle = String(title || "").trim().slice(0, 100) || "定例";
+
+    // 1日の回数チェック（日本時間の今日で数える）
+    const today = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+    const ref = db.collection("settings").doc("minutes_ai");
+    const used = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const n = Number((snap.exists && snap.get("daily") && snap.get("daily")[today]) || 0);
+      if (n >= MINUTES_MAX_PER_DAY) return -1;
+      tx.set(ref, { daily: { [today]: n + 1 }, updatedAt: nowSec() }, { merge: true });
+      return n + 1;
+    });
+    if (used < 0) {
+      throw new HttpsError("resource-exhausted", `今日はもう${MINUTES_MAX_PER_DAY}回作成しています。明日また試すか、「Claude用にコピー」を使ってください`);
+    }
+
+    const system = "あなたは物流会社の社内会議の書記です。会議の文字起こしを、指定された形式の議事録に正確にまとめます。形式以外の前置き・説明・コードブロックは書きません。";
+    const prompt = `以下の会議の文字起こしを、決まった形式の議事録にしてください。
+
+日付：${date}
+定例タイトル：${meetingTitle}
+参加者：${names.length ? names.join("、") : "（未入力）"}
+
+${MINUTES_RULES}
+
+【文字起こし】
+${text}`;
+
+    try {
+      const minutes = await callAI(prompt, { system, timeoutMs: 240000, tries: 2 });
+      return { ok: true, minutes, used };
+    } catch (e) {
+      console.error("議事録の作成エラー:", e);
+      throw new HttpsError("internal", e.message || "議事録を作成できませんでした");
+    }
+  }
+);
