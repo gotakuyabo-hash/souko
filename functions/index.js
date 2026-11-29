@@ -148,7 +148,7 @@ exports.notifySharedNotes = onDocumentWritten(
     }
 );
 
-// 4. スタッフからの新しい依頼の通知 -> request.html
+// 4. スタッフからの新しい依頼の通知 -> notes.html（依頼・伝言タブ）
 //    ・新規登録のときだけ通知（更新・完了・削除では通知しない）
 exports.notifyStaffRequests = onDocumentWritten(
     { document: "staff_requests/{docId}", region: "asia-northeast1", secrets: [slackWebhookUrlSecret] },
@@ -161,7 +161,7 @@ exports.notifyStaffRequests = onDocumentWritten(
         const data = snap.after.data();
 
         const messageText = `🆕 *スタッフから新しい依頼が届きました！*\n>・ *依頼者:* ${data.from || "スタッフ"}\n>・ *宛先:* ${data.to || "未設定"}\n>・ *内容:* ${data.task || "内容なし"}\n>・ *ID:* ${docId}`;
-        await sendSlackNotification(messageText, slackWebhookUrlSecret.value(), "https://souko-2de57.web.app/request.html", "依頼を確認する");
+        await sendSlackNotification(messageText, slackWebhookUrlSecret.value(), "https://souko-2de57.web.app/notes.html?tab=staff", "依頼を確認する");
     }
 );
 
