@@ -637,6 +637,7 @@ const state = {
   storDone: {},    // No → 保管品として出荷済みの情報
   mism: {},        // No → 処理したときの注文番号（今のシートの注文番号と違うときだけ）
   pack: {},        // No → 梱包済みの記録（梱包チェック）
+  zin: {},         // No → キャンセル品としてzaicoに入庫した記録
   itemMaster: null, itemMasterFor: '',   // 梱包くんの照合用「シートの商品名 → zaicoのコード」（usItemMaster/{お客様ID}）
 };
 
@@ -1119,6 +1120,7 @@ function rowHtml(r){
     + '<div><div class="l1"><b>No.'+r.no+'</b><span>'+esc(r.shop)+'</span>'+badges+'</div>'
     + '<div class="item">'+esc(r.item)+'</div>'
     + itemRegHtml(r)
+    + zinHtml(r)
     + '<div class="l3 muted">'+esc(r.name)+' ／ 数量 '+esc(r.qty)+' ／ 注文番号 '+esc(r.orderId)+'</div></div>'
     + '<div class="side"><span>'+spec+'</span>'
     + (r.arrivedAt ? '<span class="arr">入荷 '+esc(md(r.arrivedAt))+'</span>' : '<span class="todo">未入荷</span>')
@@ -2012,10 +2014,11 @@ async function loadInquiryFlags(nos){
   try{
     for (const part of chunk([...new Set(nos)].map(String), 30)) {
       const snap = await ordersCol().where(firebase.firestore.FieldPath.documentId(),'in',part).get();
-      part.forEach(id => { const n = Number(id); delete state.inq[n]; delete state.hold[n]; delete state.stor[n]; delete state.storDone[n]; delete state.pack[n]; });
+      part.forEach(id => { const n = Number(id); delete state.inq[n]; delete state.hold[n]; delete state.stor[n]; delete state.storDone[n]; delete state.pack[n]; delete state.zin[n]; });
       snap.forEach(d => {
         const v=d.data(), n=Number(d.id); saved[n] = v;
         if (v.pack && v.pack.done) state.pack[n] = v.pack;
+        if (v.zaicoIn && v.zaicoIn.done) state.zin[n] = v.zaicoIn;
         if (v.inquiry && v.inquiry.active) state.inq[n] = v.inquiry;
         if (v.hold && v.hold.active) state.hold[n] = v.hold;
         if (v.storage && v.storage.active) state.stor[n] = v.storage;
@@ -2068,6 +2071,7 @@ function rowButtons(no){
 }
 async function rowAction(act, no, el){
   if (act==='itemReg') return itemRegOpen(no);
+  if (act==='zin') return zinOpen(no);
   if (act==='pastOff') return setPastHold(el && el.dataset.id, false);
   if (act==='holdShip') return holdShip(no, el && el.dataset.id);
   if (act==='inq') return toggleInquiry(no);
@@ -2141,6 +2145,216 @@ async function itemRegOpen(no){
   // 最初はシートの商品名の一部で探しておく（ぴったりでなくても候補が出やすいように、先頭の語で）
   $('#irQ').value = String(r.item || '').normalize('NFKC').split(/[\s　]+/).filter(Boolean).slice(0, 1).join(' ').slice(0, 20);
   setTimeout(() => $('#irQ').focus(), 50); paint();
+}
+/* ===== キャンセル品をzaicoに入庫（US吉田） =====
+   注文の行の「📥 キャンセル品をzaicoに入庫」から：ヤフショで調べる → zaicoにある商品なら入庫、なければショップ名「US吉田」で新しく登録
+   ・ヤフショの検索：依頼くんと同じ書き出しGASの「lookup」（Yahoo!ショッピングの商品検索API）
+   ・zaicoの入庫・新規登録：依頼くんと同じ関数（apiZaicoInbound）
+   ・入庫したら、梱包くんの照合用（usItemMaster）にも登録し、注文の記録（orders/{No}.zaicoIn）に残して二重入庫を防ぐ */
+const ZC_IN_URL = 'https://asia-northeast1-souko-2de57.cloudfunctions.net/apiZaicoInbound';
+const YLOOKUP_URL = 'https://script.google.com/macros/s/AKfycby4qkkn5M5RWNyc5wUmKTwzhSuxaZy1cdC4guM-HvOukLBZhypasiXzLfp2x0RQo1iX/exec';
+async function zinPost(url, body){
+  const idToken = await state.user.getIdToken();
+  let res, data;
+  try { res = await fetch(url, { method:'POST', headers:{ 'Content-Type':'application/json', 'Authorization':'Bearer '+idToken }, body: JSON.stringify(body) }); }
+  catch(e){ throw new Error('zaicoの関数につながりませんでした（関数がデプロイされているか確認してください）'); }
+  try { data = await res.json(); } catch(e){ throw new Error('関数から正しい返事がありませんでした（'+res.status+'）'); }
+  return data;
+}
+async function yLookup(code){
+  const idToken = await state.user.getIdToken();
+  let r;
+  try { const res = await fetch(YLOOKUP_URL, { method:'POST', body: JSON.stringify({ idToken, action:'lookup', code }) }); r = await res.json(); }
+  catch(e){ throw new Error('ヤフショで検索できませんでした。少し待ってから、もう一度お試しください'); }
+  if (!r.ok) throw new Error(r.message || 'ヤフショで検索できませんでした');
+  return r.items || [];
+}
+function zinHtml(r){
+  const z = state.zin[r.no];
+  return z
+    ? '<div class="small" style="color:var(--ok)">📥 キャンセル品としてzaicoに入庫済み：'+esc(z.title || '')+'（'+esc(z.code || 'コードなし')+'）×'+esc(z.qty)+' <span class="muted">'+esc(md(String(z.at || '').slice(0,10)))+'</span></div>'
+    : '<div class="small"><button type="button" class="ghost mini" data-act="zin" data-no="'+r.no+'">📥 キャンセル品をzaicoに入庫</button></div>';
+}
+async function zinOpen(no){
+  const r = state.rows[no]; if (!r || !state.user) return;
+  if (state.mism[no]) { toast('注文番号が処理したときと違う注文です。シートを確認してください', 6000); return; }
+  const done = state.zin[no];
+  if (done && !confirm('No.'+no+'は '+md(String(done.at || '').slice(0,10))+' にzaicoへ入庫済みです（'+(done.title || '')+' ×'+done.qty+'）。\nもう一度入庫しますか？（在庫が二重に増えます）')) return;
+  await itemMasterLoad();
+  if (!ZC.at) zcReadCache();
+  if (!ZINV.failed) zinvStart(); else if (!ZC.at && !ZC.loading) zcLoadDirect();
+  const k = usNameKey(r.item), reg = state.itemMaster[k];
+  const Z = { pick:null, busy:false, hits:[] };   // pick：{ kind:'add', x } か { kind:'new', title, code }
+  const q0 = qtyNum(r.qty) || 1;
+  const ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed;inset:0;z-index:9000;background:rgba(0,0,0,.45);display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow:auto';
+  ov.innerHTML = '<div class="panel stack" style="max-width:640px;width:100%;background:var(--surface,#fff)">'
+    + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b>キャンセル品をzaicoに入庫（'+esc(ZC_MY_SHOP)+'）</b><button type="button" class="ghost" id="ziClose">閉じる</button></div>'
+    + '<div style="display:flex;gap:10px;align-items:flex-start">'
+    +   (r.imageUrl ? '<img src="'+esc(r.imageUrl)+'" alt="" style="width:72px;height:72px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:4px">' : '')
+    +   '<div class="small"><b>No.'+r.no+'</b>　注文番号 '+esc(r.orderId || '空欄')+'　数量 '+esc(r.qty)+'<br>'+esc(r.item || '（商品名なし）')+'</div></div>'
+    + '<h3 class="form-sec" style="margin-top:4px">① ヤフショで調べる</h3>'
+    + '<div class="zc-tools"><input id="ziQ" type="search" autocomplete="off" placeholder="JAN・型番・商品名" style="flex:1;min-width:200px;border:1px solid var(--line);border-radius:6px;padding:8px 10px"><button type="button" class="secondary" id="ziFind">🔍 検索</button></div>'
+    + '<div id="ziHits" class="stack" style="gap:4px"></div>'
+    + '<h3 class="form-sec">② zaicoにある商品から選ぶ</h3>'
+    + '<div class="zc-tools"><input id="ziZq" type="search" autocomplete="off" placeholder="zaicoの商品名・バーコードで探す" style="flex:1;min-width:200px;border:1px solid var(--line);border-radius:6px;padding:8px 10px"><label class="small"><input type="checkbox" id="ziAll"> すべてのショップ</label></div>'
+    + '<div id="ziZlist" style="max-height:32vh;overflow:auto"></div>'
+    + '<div><button type="button" class="ghost mini" id="ziManual">＋見つからないので、手で入力して新しく登録</button></div>'
+    + '<h3 class="form-sec">③ 入庫する内容</h3>'
+    + '<div id="ziPick"></div>'
+    + '<label class="small">入庫する数 <input id="ziN" inputmode="numeric" value="'+q0+'" style="width:6em;border:1px solid var(--line);border-radius:6px;padding:6px 8px;text-align:right"></label>'
+    + '<label class="chk small"><input type="checkbox" id="ziHold" checked> この注文を出荷保留にする（キャンセルの注文を出荷しないように）</label>'
+    + '<div style="display:flex;justify-content:flex-end"><button type="button" class="primary" id="ziGo" disabled>zaicoに入庫する</button></div>'
+    + '</div>';
+  document.body.appendChild(ov);
+  const $o = s => ov.querySelector(s);
+  const close = () => ov.remove();
+  $o('#ziClose').onclick = close;
+
+  const pickHtml = () => {
+    const p = Z.pick;
+    if (!p) return '<p class="muted small m0">①か②で商品を選んでください。</p>';
+    if (p.kind === 'add') {
+      const x = p.x, n = qtyNum($o('#ziN').value);
+      return '<div class="zc-note"><b>zaicoにある商品に入庫</b><br>'+esc(x.title || '')+'<br><span class="small">'+(x.code ? 'JAN '+esc(x.code) : 'バーコードなし')+'・'+esc(x.shop || 'ショップ名なし')
+        +'・在庫 '+esc(zcFmt(zcQty(x)))+(n ? ' → '+esc(zcFmt(zcQty(x) + n)) : '')+'</span></div>';
+    }
+    return '<div class="zc-note"><b>新しい商品として登録</b>（ショップ名「'+esc(ZC_MY_SHOP)+'」）</div>'
+      + '<div class="form" style="gap:8px;margin-top:6px">'
+      + '<label>商品名<input id="ziT" value="'+esc(p.title || '')+'"></label>'
+      + '<label>バーコード（JAN・型番。わからなければ空欄）<input id="ziC" value="'+esc(p.code || '')+'"></label>'
+      + '<label>保管場所（任意）<input id="ziP" value=""></label></div>';
+  };
+  const paintPick = () => {
+    // 新しく登録の入力中は、書きかけの内容を消さない
+    if (Z.pick && Z.pick.kind === 'new' && $o('#ziT')) { Z.pick.title = $o('#ziT').value; Z.pick.code = $o('#ziC').value; }
+    $o('#ziPick').innerHTML = pickHtml();
+    $o('#ziGo').disabled = !Z.pick || Z.busy;
+  };
+  const choose = p => { $o('#ziPick').innerHTML = ''; Z.pick = p; paintPick(); $o('#ziPick').scrollIntoView({ block:'nearest' }); };
+  $o('#ziN').addEventListener('input', () => { if (Z.pick && Z.pick.kind === 'add') paintPick(); });
+
+  // ② zaicoの商品一覧
+  const paintZ = () => {
+    if (!document.body.contains(ov)) return;
+    if (!ZC.at) { $o('#ziZlist').innerHTML = '<p class="muted small">zaicoの在庫を読み込み中…</p>'; setTimeout(paintZ, 800); return; }
+    const words = $o('#ziZq').value.trim().toLowerCase().split(/[\s　]+/).filter(Boolean).map(zcHalf);
+    const all = $o('#ziAll').checked;
+    const list = ZC.items.filter(x => (all || x.shop === ZC_MY_SHOP) && (!words.length || words.every(w => zcHalf(x.title+' '+x.code).toLowerCase().includes(w))))
+      .sort((a,b) => a.title.localeCompare(b.title, 'ja')).slice(0, 40);
+    $o('#ziZlist').innerHTML = list.length ? list.map((x, i) => '<button type="button" class="zc-row" data-zi="'+i+'" style="width:100%"><span><span class="t">'+esc(x.title || '（商品名なし）')+'</span><span class="d">'+(x.code ? 'JAN '+esc(x.code) : 'バーコードなし')+(all ? '・'+esc(x.shop || '') : '')+'</span></span><span class="q">'+esc(zcFmt(zcQty(x)))+'<small>'+esc(x.unit || '')+'</small></span></button>').join('')
+      : '<p class="muted small">'+(words.length ? '当てはまる商品はありません' : 'zaicoに「'+esc(ZC_MY_SHOP)+'」の商品はまだありません')+'</p>';
+    $o('#ziZlist').querySelectorAll('[data-zi]').forEach(b => b.onclick = () => choose({ kind:'add', x:list[Number(b.dataset.zi)] }));
+  };
+  $o('#ziZq').addEventListener('input', paintZ); $o('#ziAll').onchange = paintZ;
+
+  // ① ヤフショで調べる
+  const find = async () => {
+    const code = $o('#ziQ').value.trim(), btn = $o('#ziFind'), box = $o('#ziHits');
+    if (!code) { toast('JAN・型番・商品名を入れてください'); $o('#ziQ').focus(); return; }
+    btn.disabled = true; btn.textContent = '検索中…';
+    try {
+      Z.hits = await yLookup(zcHalf(code));
+      box.innerHTML = Z.hits.length ? Z.hits.map((h, i) => {
+        const inZ = h.jan && ZC.items.some(x => x.code === zcHalf(h.jan));
+        return '<button type="button" class="zc-row" data-yh="'+i+'" style="width:100%;grid-template-columns:44px 1fr"><span>'+(h.image ? '<img src="'+esc(h.image)+'" alt="" loading="lazy" style="width:44px;height:44px;object-fit:contain;background:#fff">' : '')+'</span>'
+          + '<span><span class="t">'+esc(h.clean || h.name)+'</span><span class="d">'+esc([h.brand, h.jan && 'JAN '+h.jan].filter(Boolean).join('・'))+(inZ ? '　<b style="color:var(--ok)">zaicoにあり</b>' : '')+'</span></span></button>';
+      }).join('') + '<div class="small muted" style="text-align:right"><a href="https://developer.yahoo.co.jp/sitemap/" target="_blank" rel="noopener">Web Services by Yahoo! JAPAN</a></div>'
+        : '<p class="muted small">見つかりませんでした。JANや型番で探すか、②から選ぶか、手で入力して登録してください。</p>';
+      box.querySelectorAll('[data-yh]').forEach(b => b.onclick = () => {
+        const h = Z.hits[Number(b.dataset.yh)], jan = zcHalf(h.jan || '').trim();
+        const same = jan ? ZC.items.filter(x => x.code === jan) : [];
+        const x = same.find(v => v.shop === ZC_MY_SHOP) || same[0];
+        if (x) { choose({ kind:'add', x }); toast('zaicoにある商品です。この商品に入庫します'); }
+        else choose({ kind:'new', title: h.clean || h.name, code: jan });
+      });
+    } catch(e){ box.innerHTML = ''; toast(e.message, 6000); }
+    finally { btn.disabled = false; btn.textContent = '🔍 検索'; }
+  };
+  $o('#ziFind').onclick = find;
+  $o('#ziQ').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); find(); } });
+  $o('#ziManual').onclick = () => choose({ kind:'new', title: String(r.item || '').slice(0, 100), code:'' });
+
+  // 入庫する
+  $o('#ziGo').onclick = async () => {
+    if (Z.busy || !Z.pick) return;
+    const n = qtyNum($o('#ziN').value);
+    if (!(n > 0)) { toast('入庫する数を1以上で入れてください'); return; }
+    const email = state.user.email || '', memo = 'キャンセル品 No.'+r.no+(r.orderId ? ' '+oidOf(r.orderId) : '');
+    let x = null, mode = Z.pick.kind;
+    if (mode === 'new') {
+      const title = $o('#ziT').value.trim(), code = zcHalf($o('#ziC').value).replace(/\s/g, ''), place = $o('#ziP').value.trim();
+      if (!title) { toast('商品名を入れてください'); return; }
+      const dup = code ? ZC.items.find(v => v.code === code) : null;
+      if (dup) { toast('このバーコードの商品は、もうzaicoにあります。その商品への入庫に切り替えました', 5000); choose({ kind:'add', x:dup }); return; }
+      if (!code && !confirm('バーコードなしで登録します。この商品は、zaicoへの出庫指示や梱包くんのバーコード照合に使えません。よろしいですか？')) return;
+      if (!confirm('zaicoに新しい商品を登録します。\n\n'+title+'\n'+(code ? 'バーコード '+code : 'バーコードなし')+'\nショップ '+ZC_MY_SHOP+'\n数量 '+n)) return;
+      Z.busy = true; paintPick(); $o('#ziGo').textContent = '登録中…';
+      try {
+        const d = await zinPost(ZC_IN_URL, { mode:'create', title, code, shop:ZC_MY_SHOP, place, quantity:n });
+        if (d.exists && d.item) {   // ほかの人がすでに作っていた → その商品への入庫に切り替える
+          let ex = ZC.items.find(v => v.id === String(d.inventoryId));
+          if (!ex) { ex = { id:String(d.inventoryId), title:String(d.item.title || title), code:zcHalf(d.item.code || code), place:String(d.item.place || ''), quantity:d.item.quantity ?? 0, unit:d.item.unit || '', shop:String(d.item.shop || ZC_MY_SHOP) }; ZC.items.push(ex); }
+          toast(d.error || 'すでにzaicoにある商品でした。入庫に切り替えます', 6000); Z.busy = false; $o('#ziGo').textContent = 'zaicoに入庫する'; choose({ kind:'add', x:ex }); return;
+        }
+        if (!d.success) throw new Error(d.error || '登録できませんでした');
+        const it = d.item || {};
+        x = { id:String(d.inventoryId), title:String(it.title || title), code:zcHalf(it.code || code), place:String(it.place || place), quantity:it.quantity ?? n, unit:it.unit || '', shop:String(it.shop || ZC_MY_SHOP) };
+        ZC.items.push(x);
+        if (d.warning) alert(d.warning);
+      } catch(e){ Z.busy = false; $o('#ziGo').textContent = 'zaicoに入庫する'; paintPick(); toast('登録できませんでした：'+e.message, 8000); return; }
+    } else {
+      x = Z.pick.x;
+      const q1 = zcQty(x);
+      Z.busy = true; paintPick(); $o('#ziGo').textContent = '入庫中…';
+      try {
+        const d = await zinPost(ZC_IN_URL, { mode:'add', inventoryId:x.id, quantity:n, expectQuantity:q1, memo });
+        if (d.conflict && d.currentQuantity != null) { x.quantity = d.currentQuantity; zcSaveCache(); Z.busy = false; $o('#ziGo').textContent = 'zaicoに入庫する'; paintPick(); alert(d.error); return; }
+        if (d.purchaseFailed) {
+          // 入庫の記録を作れなかったとき：在庫数を直接足すかを選んでもらう
+          if (!confirm(d.error+'\n\n代わりに、在庫数を直接 '+zcFmt(q1)+' → '+zcFmt(q1 + n)+' に書き換えますか？\n（zaicoの入出庫の履歴には「入庫」として残りません）')) { Z.busy = false; $o('#ziGo').textContent = 'zaicoに入庫する'; paintPick(); return; }
+          const u = await zcCallEdit({ inventoryId:x.id, quantity:q1 + n, expectQuantity:q1 });
+          if (u.conflict && u.currentQuantity != null) { x.quantity = u.currentQuantity; zcSaveCache(); Z.busy = false; $o('#ziGo').textContent = 'zaicoに入庫する'; paintPick(); alert(u.error); return; }
+          if (!u.success) throw new Error(u.error || '書き換えられませんでした');
+          x.quantity = u.quantity ?? q1 + n;
+        } else if (!d.success) {
+          if (!d.purchaseCreated) throw new Error(d.error || '入庫できませんでした');
+          x.quantity = d.quantity ?? x.quantity; alert(d.error);   // 入庫はできたが、後の処理でエラー
+        } else x.quantity = d.quantity ?? q1 + n;
+      } catch(e){ Z.busy = false; $o('#ziGo').textContent = 'zaicoに入庫する'; paintPick(); toast('入庫できませんでした：'+e.message, 8000); return; }
+    }
+    // ここまで来たらzaicoには入っている。記録は失敗しても入庫を取り消さない
+    zcSaveCache();
+    const rec = { done:true, mode, inventoryId:String(x.id), code:x.code || '', title:String(x.title || '').slice(0,120), qty:n,
+      orderId:oidOf(r.orderId), at:new Date().toISOString(), by:email };
+    const notes = [];
+    try {
+      const data = { zaicoIn: rec };
+      if ($o('#ziHold').checked && !state.hold[no]) {
+        data.hold = { active:true, memo:'キャンセル品（zaicoに入庫済み）', source:'manual', at:rec.at, by:email, releasedAt:null, releasedBy:'' };
+      }
+      await ordersCol().doc(String(no)).set(data, { merge:true });
+      state.zin[no] = rec;
+      if (data.hold) state.hold[no] = data.hold;
+    } catch(e){ notes.push('注文への記録に失敗：'+e.message); }
+    // 梱包くんの照合用：シートの商品名 → zaicoのコード
+    if (x.code && (!reg || reg.code !== x.code)) {
+      const item = { code:x.code, zname:String(x.title || '').slice(0,120), name:String(r.item || '').slice(0,200), by:email, at:rec.at };
+      try { await db.collection('usItemMaster').doc(state.clientId).set({ items:{ [k]: item } }, { merge:true }); state.itemMaster[k] = item; }
+      catch(e){ notes.push('照合用の登録に失敗：'+e.message); }
+    }
+    close(); render(); zcRender();
+    toast('「'+x.title+'」を '+n+'点 zaicoに入庫しました（在庫 '+zcFmt(zcQty(x))+'）'+(notes.length ? '／'+notes.join('、') : ''), notes.length ? 9000 : 4500);
+  };
+
+  // 開いたとき：照合用に登録済みの商品があれば、それを選んでおく。なければ商品名でヤフショを調べる
+  const regX = reg && ZC.items.find(v => v.code === reg.code);
+  if (regX) choose({ kind:'add', x:regX });
+  else paintPick();
+  $o('#ziQ').value = String(r.item || '').normalize('NFKC').replace(/[【\[（(].*?[】\]）)]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+  $o('#ziZq').value = String(r.item || '').normalize('NFKC').split(/[\s　]+/).filter(Boolean).slice(0, 1).join(' ').slice(0, 20);
+  paintZ();
+  if (!regX && $o('#ziQ').value) find();
 }
 function afterStatusChange(){
   if (state.groups.length) render();
