@@ -3226,6 +3226,70 @@ exports.sendPackingListToChatwork = onCall(
 
 
 // ==============================
+// 梱包くん（pack.html）：破損などの写真を、お客様のChatworkルームへ送る
+//   ラクロジスタッフのアカウントから投稿。1枚目に文面を付け、2枚目からは写真だけ
+//   送れるルーム：settings/pack_damage_rooms に登録したルームか、配送管理アプリ（USくん）の設定の報告ルームだけ
+//   記録：pack_damage_reports に誰が・どこへ・何を送ったかを残す（写真そのものは残さない）
+// ==============================
+const DAMAGE_MAX_FILES = 6;
+const DAMAGE_MAX_BYTES = 3 * 1024 * 1024;   // 1枚あたり（梱包くんで1600pxに縮めているので、ふつうは数百KB）
+async function damageRoomAllowed(roomId) {
+  const rooms = (await db.collection("settings").doc("pack_damage_rooms").get()).data()?.rooms || {};
+  if (Object.values(rooms).some(r => String(r && r.roomId) === roomId)) return true;
+  const us = await db.collection("deliveryClients").where("reportRoomId", "==", roomId).limit(1).get();
+  return !us.empty;
+}
+exports.sendDamagePhotos = onCall(
+  { region: REGION, secrets: [CW_TOKEN_STAFF], memory: "512MiB", timeoutSeconds: 120 },
+  async (request) => {
+    if (!request.auth) throw new HttpsError("unauthenticated", "ログインしてから送ってください");
+    const { roomId, message, files, ref } = request.data || {};
+    const rid = String(roomId || "");
+    if (!/^\d{5,15}$/.test(rid)) throw new HttpsError("invalid-argument", "ルームIDが正しくありません");
+    const text = typeof message === "string" ? message.trim().slice(0, 3000) : "";
+    if (!text) throw new HttpsError("invalid-argument", "文面が空です");
+    if (!Array.isArray(files) || !files.length) throw new HttpsError("invalid-argument", "写真が届いていません");
+    if (files.length > DAMAGE_MAX_FILES) throw new HttpsError("invalid-argument", `写真は${DAMAGE_MAX_FILES}枚までです`);
+    if (!(await damageRoomAllowed(rid))) throw new HttpsError("permission-denied", "このルームは送り先に登録されていません（梱包くんの「送り先を登録」から登録してください）");
+    const token = CW_TOKEN_STAFF.value();
+    if (!token) throw new HttpsError("failed-precondition", "ラクロジスタッフのChatworkトークンが登録されていません");
+
+    const bufs = files.map((f, i) => {
+      const buf = Buffer.from(String((f && f.base64) || ""), "base64");
+      if (!buf.length) throw new HttpsError("invalid-argument", `${i + 1}枚目の写真が空です`);
+      if (buf.length > DAMAGE_MAX_BYTES) throw new HttpsError("invalid-argument", `${i + 1}枚目の写真が大きすぎます`);
+      return buf;
+    });
+    const ids = [];
+    for (let i = 0; i < bufs.length; i++) {
+      const form = new FormData();
+      form.append("file", new Blob([bufs[i]], { type: "image/jpeg" }), `photo${i + 1}.jpg`);
+      if (i === 0) form.append("message", text);
+      const res = await fetch(`https://api.chatwork.com/v2/rooms/${rid}/files`, { method: "POST", headers: { "X-ChatWorkToken": token }, body: form });
+      if (!res.ok) {
+        const detail = await res.text().catch(() => "");
+        console.error("Chatwork damage upload failed", res.status, detail);
+        throw new HttpsError("internal", `Chatworkへの送信に失敗しました（${res.status}${i ? `・${i}枚は送信済み` : ""}）`);
+      }
+      const json = await res.json().catch(() => ({}));
+      ids.push(json.file_id || null);
+    }
+    try {
+      const r = ref && typeof ref === "object" ? ref : {};
+      await db.collection("pack_damage_reports").add({
+        roomId: rid, roomName: String(r.roomName || "").slice(0, 100), count: bufs.length,
+        us: String(r.us || "").slice(0, 60), no: Number(r.no) || 0, order: String(r.order || "").slice(0, 100),
+        kind: String(r.kind || "").slice(0, 30), memo: String(r.memo || "").slice(0, 300), label: String(r.label || "").slice(0, 100),
+        message: text, by: request.auth.token.email || request.auth.uid,
+        at: admin.firestore.FieldValue.serverTimestamp()
+      });
+    } catch (e) { console.error("破損報告の記録に失敗しました: " + e.message); }
+    return { ok: true, files: ids.length };
+  }
+);
+
+
+// ==============================
 // 日次報告チェックリスト（checklist.html）に自動でレ点を付ける
 //   warehouse_reports/{日付} の sections の中から、項目名が条件に合うチェック項目を探してオンにする
 //   その日の記録がまだない時は、チェックリストと同じく「直前の記録日の項目構成」を引き継いで作る

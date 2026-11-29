@@ -30,6 +30,22 @@ main{ padding:12px 12px 140px; }
 .item .manual.sub{ border-color:#9aa5ae; background:#fff; color:#3d4a55; font-size:13px; padding:6px 10px; }
 .item .manual.undo{ border-color:#bbb; background:#fff; color:#777; font-size:13px; padding:6px 10px; }
 .item .manual{ margin-top:6px; font-size:14px; padding:8px 12px; border-radius:8px; border:1px solid var(--warn); background:#fff8e8; color:#7a4d00; }
+.dmg-modal{ position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:4000; display:flex; align-items:flex-start; justify-content:center; padding:12px; overflow:auto; }
+.dmg-box{ background:#fff; color:var(--ink); border-radius:12px; width:100%; max-width:560px; padding:14px; }
+.dmg-box h3{ margin:0 0 8px; font-size:17px; }
+.dmg-box label.l{ display:block; font-size:13px; font-weight:700; color:var(--muted); margin:10px 0 4px; }
+.dmg-box select, .dmg-box input[type=text], .dmg-box textarea{ width:100%; font-size:16px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; color:inherit; font-family:inherit; }
+.dmg-row{ display:flex; gap:8px; flex-wrap:wrap; }
+.dmg-row > *{ flex:1; }
+.dmg-pics{ display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+.dmg-pics div{ position:relative; }
+.dmg-pics img{ width:84px; height:84px; object-fit:cover; border-radius:8px; border:1px solid var(--line); display:block; }
+.dmg-pics button{ position:absolute; top:-7px; right:-7px; width:26px; height:26px; border-radius:50%; border:0; background:var(--ng); color:#fff; font-weight:700; }
+.dmg-cam{ background:#000; border-radius:10px; overflow:hidden; margin-top:8px; position:relative; }
+.dmg-cam video{ width:100%; display:block; max-height:55vh; object-fit:contain; }
+.dmg-cam .shot{ position:absolute; left:50%; bottom:12px; transform:translateX(-50%); width:68px; height:68px; border-radius:50%; border:5px solid #fff; background:rgba(255,255,255,.35); }
+.dmg-cam .shot:active{ background:#fff; }
+.dmg-small{ font-size:12px; color:var(--muted); margin:4px 0 0; }
 .allok{ display:none; text-align:center; background:var(--ok); color:#fff; border-radius:12px; padding:18px; font-size:26px; font-weight:700; margin-bottom:12px; }
 .allok.show{ display:block; }
 .foot{ position:fixed; left:0; right:0; bottom:0; background:#fff; border-top:1px solid var(--line); padding:10px 12px calc(10px + env(safe-area-inset-bottom)); z-index:6; }
@@ -100,6 +116,7 @@ main{ padding:12px 12px 140px; }
   <div id="matTag" style="display:none;margin:6px 0;padding:10px 12px;border-radius:10px;background:#fff3c4;border:3px solid #d68910;color:#5a3a00;font-weight:800;font-size:22px;text-align:center"></div>
   <div id="labelTag" style="display:none;margin:6px 0;padding:8px 10px;border-radius:8px;font-weight:700;font-size:14px"></div>
   <div id="holdBox" style="display:none;margin:6px 0"></div>
+  <div id="dmgBar" style="display:none;margin:6px 0"><button type="button" id="dmgBtn" style="width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--ng);background:#fdf0ee;color:var(--ng);font-weight:700;font-size:15px">📸 破損などを撮影してお客様に報告</button></div>
   <div id="list"></div>
   <div class="note" id="cacheNote"></div>
 </main>
@@ -117,6 +134,7 @@ main{ padding:12px 12px 140px; }
   <button class="btn ghost close" id="closeBtn">閉じる</button>
 </div>
 <div id="flash"><div class="big" id="flashBig"></div><div class="small" id="flashSmall"></div></div>
+<div class="dmg-modal" id="dmgModal" style="display:none"><div class="dmg-box" id="dmgBox"></div></div>
 
 <!-- 出荷件数の自動加算（共通部品）：同じフォルダに shukka-auto.js を置いてください -->
 <script src="shukka-auto.js"></script>
@@ -130,6 +148,7 @@ main{ padding:12px 12px 140px; }
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getFirestore, collection, doc, getDoc, getDocs, setDoc, query, where, documentId, serverTimestamp, onSnapshot, deleteField, increment, runTransaction, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
 // 品名・記事の欄から受注番号を取り出す：「No:受注番号」は短くても記号（#など）があってもそのまま（例：No:#1163）。それ以外は欄まるごとが番号のときだけ
 // 送り状の照合キー：中身は ship-keys.js（まとまるくん・USくん・梱包くん・依頼くんで共通）
 const segOrderNo = t => ShipKeys.segOrderNo(t);
@@ -234,6 +253,7 @@ onAuthStateChanged(auth, u => {
   // ログイン必須：ログインしていなければ画面を覆う（キャンセル済みの警告・送り状の照合にログインが要るため）
   const g = document.getElementById('loginGate'); if (g) g.style.display = u ? 'none' : 'flex';
   if (u) { const n = document.getElementById('loginNote'); if (n) n.remove(); watchCancels(); watchProgress(); if (!state.us && state.order) checkOrderCanceled(); }
+  dmgShow();
 });
 document.getElementById('gateLoginBtn').onclick = () => {
   document.getElementById('gateErr').textContent = '';
@@ -469,7 +489,8 @@ function usRender(){
                   : '<button class="btn ghost" style="width:100%;margin-top:6px" data-us="arr" data-no="' + r.no + '">入荷日だけ入れる（' + esc(stop) + '）</button>')
                + (/^(出荷保留|問い合わせ中)$/.test(stop) ? '<button class="btn ghost" style="width:100%;margin-top:6px;border-color:var(--warn);color:var(--warn)" data-us="release" data-no="' + r.no + '">' + esc(stop) + 'を解除して箱に入れる</button>' : '')
                : p ? '<div style="display:flex;gap:8px;align-items:center"><b style="color:var(--ok)">✓ 入れた</b><button class="manual undo" data-us="undo" data-no="' + r.no + '">戻す</button></div>'
-               : '<button class="btn" style="width:100%;margin-top:6px" data-us="in" data-no="' + r.no + '">箱に入れた</button>')
+               : '<button class="btn" style="width:100%;margin-top:6px" data-us="in" data-no="' + r.no + '">箱に入れた</button>'
+                 + '<button class="manual" style="margin-top:6px;color:var(--warn);border-color:var(--warn)" data-us="holdon" data-no="' + r.no + '">⏸ 出荷保留にする</button>')
             + '</div></div>';
         }).join('') + '</div>';
   }
@@ -534,6 +555,22 @@ $('list').addEventListener('click', async e => {
       beep(true); flash(true, 'No.' + no + 'の' + stop + 'を解除しました', '箱に入れてください', 1500);
       US.sel = no; usRender();
     } catch (e) { b.disabled = false; alert('解除できませんでした：' + e.message); }
+    return;
+  }
+  if (act === 'holdon') {
+    // USくんの「出荷保留にする」と同じ記録（deliveryClients/{お客様}/orders/{No}.hold）
+    const memo = prompt('No.' + no + 'を出荷保留にします。理由のメモ（例：破損・数量違い・空箱。空欄でも大丈夫です）', '');
+    if (memo === null) return;
+    b.disabled = true;
+    const email = (authUser && authUser.email) || '';
+    const hold = { active:true, memo:memo.trim() ? memo.trim() + '（梱包くん）' : '梱包くんで保留', source:'manual', at:new Date().toISOString(), by:email, releasedAt:null, releasedBy:'', releaseReason:'' };
+    try {
+      await setDoc(ordRef(no), { hold }, { merge:true });
+      const f = US.flags[no] = US.flags[no] || {};
+      f.hold = Object.assign({}, f.hold || {}, hold);
+      beep(true); flash(true, 'No.' + no + 'を出荷保留にしました', '箱に入れないでください。USくんの「問い合わせ・保留・保管」にも出ます', 1800);
+      US.sel = no; usRender();
+    } catch (e) { b.disabled = false; alert('保留にできませんでした：' + e.message); }
     return;
   }
   if (act === 'undo') {
@@ -1093,8 +1130,8 @@ function renderHold(allOk){
   box.style.display = '';
   if (h) {
     const miss = (h.missing || []).map(m => esc(m.name || m.code) + ' ' + m.got + '/' + m.need).join('、');
-    box.innerHTML = '<div style="background:#d68910;color:#fff;border-radius:8px;padding:10px;font-size:14px"><b>⚠ 欠品で保留中</b>（' + esc(String(h.at || '').slice(0, 16).replace('T', ' ')) + ' ' + esc(h.by || '') + '）' + (miss ? '<br>足りない商品：' + miss : '') +
-      '<div style="margin-top:8px"><button type="button" id="holdOk" style="width:100%;padding:10px;border-radius:8px;border:0;font-weight:700">商品がそろった（保留を解除して梱包する）</button></div></div>';
+    box.innerHTML = '<div style="background:#d68910;color:#fff;border-radius:8px;padding:10px;font-size:14px"><b>⚠ ' + esc(h.reason ? h.reason + 'で' : '欠品で') + '保留中</b>（' + esc(String(h.at || '').slice(0, 16).replace('T', ' ')) + ' ' + esc(h.by || '') + '）' + (miss ? '<br>足りない商品：' + miss : '') +
+      (h.memo && h.reason ? '<br>' + esc(h.memo) : '') + '<div style="margin-top:8px"><button type="button" id="holdOk" style="width:100%;padding:10px;border-radius:8px;border:0;font-weight:700">' + (h.reason ? '対応が決まった' : '商品がそろった') + '（保留を解除して梱包する）</button></div></div>';
     $('holdOk').onclick = () => holdRelease();
     return;
   }
@@ -1117,7 +1154,7 @@ async function holdSet(){
 //   作り直したときは、まとまるくんの出荷通知の画面で「送り状が2つ以上ある注文」に出るので、そこで選べる
 async function holdRelease(){
   const k = cxKey(state.order), h = holdOf(); if (!h) return;
-  if (!confirm('商品がそろったので、保留を解除して梱包しますか？\n解除した注文は、次の出荷通知CSVに自動で入ります。')) return;
+  if (!confirm((h.reason ? '' : '商品がそろったので、') + '保留を解除して梱包しますか？\n解除した注文は、次の出荷通知CSVに自動で入ります。')) return;
   try {
     const now = new Date();
     await setDoc(doc(db, 'settings', 'ship_holds'), { holds: { [k]: deleteField() }, carry: { [k]: { orderNo: state.order, at: now.toISOString(), by: holdWho(), date: h.date || todayStr() } }, updatedAt: now.toISOString() }, { merge: true });
@@ -1237,6 +1274,7 @@ $('manualInput').addEventListener('input', e => {
 const isPC = window.matchMedia && window.matchMedia('(pointer: fine)').matches;
 function keepFocus() {
   if (!isPC || $('readerWrap').classList.contains('on')) return;
+  if ($('dmgModal') && $('dmgModal').style.display !== 'none') return;   // 破損報告の画面を開いている間は入力欄を奪わない
   const a = document.activeElement;
   if (a && a !== document.body && a !== $('manualInput') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
   $('manualInput').focus({ preventScroll: true });
@@ -1305,6 +1343,240 @@ async function start() {
   render();
   keepFocus();
 }
+/* =========================================================
+   破損などの写真をお客様のChatworkへ報告（📸 ボタン）
+   送り先：settings/pack_damage_rooms の rooms.{id} = { name, roomId, to, words }
+     words：まとまるくんの検品シートの店舗名（今日の残り件数の shop）にこの文字が入っていれば、そのお客様を選んでおく
+     USくんの荷物は、USくんの設定の「ChatworkのルームID」「報告の宛先」をそのまま使う
+   送信：Cloud Functions（sendDamagePhotos）がラクロジスタッフのアカウントで写真を投稿する
+   ========================================================= */
+const dmgSendFn = httpsCallable(getFunctions(app, 'asia-northeast1'), 'sendDamagePhotos', { timeout: 120000 });
+const DMG = { rooms: null, pics: [], stream: null, kind: '破損', memo: '', roomKey: '', no: 0, hold: true, msgEdited: false, msg: '', busy: false };
+const DMG_MAX = 6;
+const DMG_KINDS = ['破損', '汚れ・傷', '数量違い', '商品違い', '空箱・中身なし', 'その他'];
+function dmgShow(){
+  const bar = $('dmgBar'); if (!bar) return;
+  bar.style.display = (authUser && ((state.us && Object.keys(US.rows || {}).length) || (!state.us && state.order && state.items.length))) ? '' : 'none';
+}
+new MutationObserver(dmgShow).observe($('list'), { childList: true });
+$('dmgBtn').onclick = dmgOpen;
+
+async function dmgLoadRooms(){
+  if (DMG.rooms) return DMG.rooms;
+  try { const d = await getDoc(doc(db, 'settings', 'pack_damage_rooms')); DMG.rooms = (d.exists() && d.data().rooms) || {}; }
+  catch (e) { console.warn('pack_damage_rooms', e); DMG.rooms = {}; }
+  return DMG.rooms;
+}
+const usRoomKey = () => 'us_' + state.us;
+// いまの荷物のお客様を当てる（USくん → その設定／それ以外 → 検品シートの店舗名）
+function dmgGuess(){
+  if (state.us) return usRoomKey();
+  const shop = String((PROG && PROG.plan && PROG.plan[cxKey(state.order)] || {}).shop || '').normalize('NFKC');
+  const rooms = DMG.rooms || {};
+  if (shop) for (const [k, r] of Object.entries(rooms)) {
+    const words = [r.name, ...String(r.words || '').split(/[,、\n]/)].map(w => String(w || '').normalize('NFKC').trim()).filter(Boolean);
+    if (words.some(w => shop.includes(w) || w.includes(shop))) return k;
+  }
+  try { const last = localStorage.getItem('pack_dmg_last'); if (last && rooms[last]) return last; } catch (e) {}
+  return '';
+}
+function dmgRoom(){
+  if (state.us && DMG.roomKey === usRoomKey()) {
+    const c = US.cfg || {};
+    return c.reportRoomId ? { name: 'USくんの報告ルーム', roomId: String(c.reportRoomId), to: c.reportTo || '' } : null;
+  }
+  return (DMG.rooms || {})[DMG.roomKey] || null;
+}
+function dmgTarget(){
+  if (state.us) {
+    const r = US.rows[DMG.no] || {};
+    return { label: 'No.' + DMG.no, lines: ['No.' + DMG.no + (r.orderId ? '（注文番号 ' + r.orderId + '）' : ''), r.item ? '商品：' + String(r.item).slice(0, 80) : '', r.name ? 'お届け先：' + r.name + ' 様' : ''].filter(Boolean) };
+  }
+  const names = state.items.map(x => (x.unknown ? x.name : (zmap[norm(x.code)] || {}).t) || x.code).filter(Boolean);
+  return { label: '受注番号 ' + state.order, lines: ['受注番号：' + state.order, names.length ? '商品：' + names.slice(0, 3).join('、') + (names.length > 3 ? ' ほか' : '') : ''].filter(Boolean) };
+}
+function dmgDefaultMsg(){
+  const room = dmgRoom(), t = dmgTarget();
+  const memo = DMG.memo.trim();
+  return (room && room.to ? room.to.trim() + '\n' : '')
+    + 'お世話になっております。\n本日梱包の際に、下記のご注文で「' + DMG.kind + '」を確認いたしましたので、写真をお送りいたします。\n\n'
+    + t.lines.join('\n') + (memo ? '\n状況：' + memo : '') + '\n\n'
+    + (DMG.hold ? 'こちらのご注文は、いったん出荷を止めております。\n' : '')
+    + 'お手数ですが、対応方法（このまま出荷・交換・キャンセルなど）をご指示いただけますと幸いです。\nよろしくお願いいたします。';
+}
+async function dmgOpen(){
+  await stopCamera();
+  await dmgLoadRooms();
+  if (state.us) {
+    const nos = Object.keys(US.rows).map(Number).sort((a, b) => a - b);
+    DMG.no = (US.sel && US.rows[US.sel]) ? US.sel : nos[0];
+  }
+  DMG.pics = []; DMG.memo = ''; DMG.kind = '破損'; DMG.msgEdited = false; DMG.hold = true; DMG.busy = false;
+  DMG.roomKey = dmgGuess();
+  $('dmgModal').style.display = 'flex';
+  dmgRender();
+}
+function dmgClose(){
+  dmgCamStop();
+  DMG.pics.forEach(p => URL.revokeObjectURL(p.url));
+  DMG.pics = [];
+  $('dmgModal').style.display = 'none';
+  keepFocus();
+}
+function dmgRender(){
+  const rooms = DMG.rooms || {}, room = dmgRoom();
+  if (!DMG.msgEdited) DMG.msg = dmgDefaultMsg();
+  const opts = [];
+  if (state.us) opts.push('<option value="' + esc(usRoomKey()) + '">USくんの報告ルーム' + ((US.cfg || {}).reportRoomId ? '' : '（未設定）') + '</option>');
+  Object.entries(rooms).sort((a, b) => String(a[1].name).localeCompare(String(b[1].name), 'ja')).forEach(([k, r]) => opts.push('<option value="' + esc(k) + '">' + esc(r.name) + '</option>'));
+  const noSel = state.us
+    ? '<label class="l">どの注文ですか</label><select id="dmgNo">' + Object.keys(US.rows).map(Number).sort((a, b) => a - b).map(n => '<option value="' + n + '"' + (n === DMG.no ? ' selected' : '') + '>No.' + n + '　' + esc(String((US.rows[n] || {}).item || '').slice(0, 30)) + '</option>').join('') + '</select>'
+    : '<p style="margin:0;font-size:14px">受注番号：<b>' + esc(state.order) + '</b></p>';
+  $('dmgBox').innerHTML =
+    '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h3>📸 破損などの報告</h3><button type="button" class="btn ghost" id="dmgX" style="padding:6px 12px;font-size:14px">閉じる</button></div>'
+    + noSel
+    + '<label class="l">写真（' + DMG.pics.length + '/' + DMG_MAX + '枚）</label>'
+    + '<div class="dmg-row"><button type="button" class="btn" id="dmgCamBtn" style="padding:10px;font-size:15px"' + (DMG.pics.length >= DMG_MAX && !DMG.stream ? ' disabled' : '') + '>📷 ' + (DMG.stream ? 'カメラを閉じる' : 'カメラで撮る') + '</button>'
+    + '<label class="btn ghost" style="flex:1;padding:10px;font-size:15px;text-align:center;cursor:pointer">📁 画像を選ぶ<input type="file" id="dmgFile" accept="image/*" multiple hidden></label></div>'
+    + (DMG.stream ? '<div class="dmg-cam"><video id="dmgVideo" autoplay playsinline muted></video><button type="button" class="shot" id="dmgShot" aria-label="撮影"></button></div><p class="dmg-small">白い丸を押すと撮れます。続けて何枚でも（' + DMG_MAX + '枚まで）</p>' : '')
+    + '<div class="dmg-pics">' + DMG.pics.map((p, i) => '<div><img src="' + p.url + '" alt=""><button type="button" data-dmgrm="' + i + '" aria-label="外す">×</button></div>').join('') + '</div>'
+    + '<label class="l">内容</label><select id="dmgKind">' + DMG_KINDS.map(k => '<option' + (k === DMG.kind ? ' selected' : '') + '>' + k + '</option>').join('') + '</select>'
+    + '<label class="l">状況のメモ（任意）</label><input type="text" id="dmgMemo" value="' + esc(DMG.memo) + '" placeholder="例：外箱の角がつぶれ、本体に傷">'
+    + '<label class="l">送り先（お客様のChatwork）</label><select id="dmgRoom"><option value="">選んでください</option>' + opts.join('') + '</select>'
+    + (room ? '<p class="dmg-small">ルームID ' + esc(room.roomId) + '</p>' : '')
+    + '<p class="dmg-small"><a href="#" id="dmgRoomEdit">＋ 送り先を登録・直す</a></p>'
+    + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-weight:700"><input type="checkbox" id="dmgHold"' + (DMG.hold ? ' checked' : '') + ' style="width:20px;height:20px"> この注文を出荷保留にする（出荷通知に入れない）</label>'
+    + '<label class="l">送る文面（直せます）</label><textarea id="dmgMsg" rows="9">' + esc(DMG.msg) + '</textarea>'
+    + (DMG.msgEdited ? '<p class="dmg-small"><a href="#" id="dmgMsgReset">文面を最初に戻す</a></p>' : '')
+    + '<button type="button" class="btn" id="dmgSend" style="width:100%;margin-top:12px;background:var(--ng)"' + (DMG.busy ? ' disabled' : '') + '>' + (DMG.busy ? '送信中…' : '📤 Chatworkに送る') + '</button>';
+  $('dmgRoom').value = DMG.roomKey;
+  if (DMG.stream) $('dmgVideo').srcObject = DMG.stream;
+  $('dmgX').onclick = dmgClose;
+  if ($('dmgNo')) $('dmgNo').onchange = e => { DMG.no = Number(e.target.value); dmgRender(); };
+  $('dmgKind').onchange = e => { DMG.kind = e.target.value; dmgRender(); };
+  $('dmgMemo').oninput = e => { DMG.memo = e.target.value; if (!DMG.msgEdited) { DMG.msg = dmgDefaultMsg(); $('dmgMsg').value = DMG.msg; } };
+  $('dmgRoom').onchange = e => { DMG.roomKey = e.target.value; dmgRender(); };
+  $('dmgMsg').oninput = e => { DMG.msg = e.target.value; DMG.msgEdited = true; };
+  if ($('dmgMsgReset')) $('dmgMsgReset').onclick = e => { e.preventDefault(); DMG.msgEdited = false; dmgRender(); };
+  $('dmgHold').onchange = e => { DMG.hold = e.target.checked; dmgRender(); };
+  $('dmgRoomEdit').onclick = e => { e.preventDefault(); dmgRoomEditor(); };
+  $('dmgCamBtn').onclick = () => { if (DMG.stream) { dmgCamStop(); dmgRender(); } else dmgCamStart(); };
+  $('dmgFile').onchange = e => { dmgAddFiles([...e.target.files]); e.target.value = ''; };
+  if ($('dmgShot')) $('dmgShot').onclick = dmgShoot;
+  $('dmgBox').querySelectorAll('[data-dmgrm]').forEach(b => b.onclick = () => { const p = DMG.pics.splice(Number(b.dataset.dmgrm), 1)[0]; if (p) URL.revokeObjectURL(p.url); dmgRender(); });
+  $('dmgSend').onclick = dmgSend;
+}
+async function dmgCamStart(){
+  try {
+    DMG.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: camFacing === 'user' ? 'user' : 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    dmgRender();
+  } catch (e) { alert('カメラを起動できませんでした：' + (e && e.message ? e.message : e) + '\n「📁 画像を選ぶ」から撮った写真を選ぶこともできます'); }
+}
+function dmgCamStop(){ if (DMG.stream) { DMG.stream.getTracks().forEach(t => t.stop()); DMG.stream = null; } }
+function dmgShoot(){
+  const v = $('dmgVideo'); if (!v || !v.videoWidth) return;
+  if (DMG.pics.length >= DMG_MAX) { alert('写真は' + DMG_MAX + '枚までです'); return; }
+  const c = document.createElement('canvas');
+  const sc = Math.min(1, 1600 / Math.max(v.videoWidth, v.videoHeight));
+  c.width = Math.round(v.videoWidth * sc); c.height = Math.round(v.videoHeight * sc);
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  c.toBlob(b => { if (!b) return; DMG.pics.push({ blob: b, url: URL.createObjectURL(b) }); beep(true); if (DMG.pics.length >= DMG_MAX) dmgCamStop(); dmgRender(); }, 'image/jpeg', 0.82);
+}
+async function dmgShrink(file){
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, ng) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ng(new Error('「' + file.name + '」はこの端末で読み込めない画像です（HEICなど）')); i.src = url; });
+    const sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise(ok => c.toBlob(b => ok(b), 'image/jpeg', 0.82));
+  } finally { URL.revokeObjectURL(url); }
+}
+async function dmgAddFiles(files){
+  for (const f of files) {
+    if (DMG.pics.length >= DMG_MAX) { alert('写真は' + DMG_MAX + '枚までです'); break; }
+    try { const b = await dmgShrink(f); if (b) DMG.pics.push({ blob: b, url: URL.createObjectURL(b) }); }
+    catch (e) { alert(e.message); }
+  }
+  dmgRender();
+}
+const blobB64 = b => new Promise((ok, ng) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = ng; r.readAsDataURL(b); });
+async function dmgSend(){
+  const room = dmgRoom();
+  if (!DMG.pics.length) { alert('写真を1枚以上撮ってください'); return; }
+  if (!room || !/^\d+$/.test(String(room.roomId || ''))) { alert(state.us && DMG.roomKey === usRoomKey() ? 'USくんの設定に「ChatworkのルームID」が入っていません' : '送り先を選んでください（なければ「＋ 送り先を登録・直す」から登録）'); return; }
+  const msg = String($('dmgMsg').value || '').trim();
+  if (!msg) { alert('送る文面が空です'); return; }
+  if (!confirm('「' + room.name + '」のChatworkに、写真' + DMG.pics.length + '枚と文面を送ります。よろしいですか？')) return;
+  DMG.busy = true; dmgRender();
+  try {
+    const files = [];
+    for (let i = 0; i < DMG.pics.length; i++) files.push({ name: 'photo' + (i + 1) + '.jpg', base64: await blobB64(DMG.pics[i].blob) });
+    const t = dmgTarget();
+    await dmgSendFn({ roomId: String(room.roomId), message: msg, files, ref: { us: state.us || '', no: state.us ? DMG.no : 0, order: state.us ? String((US.rows[DMG.no] || {}).orderId || '') : state.order, kind: DMG.kind, memo: DMG.memo.trim(), label: t.label, roomName: room.name } });
+    try { if (DMG.roomKey && DMG.roomKey !== usRoomKey()) localStorage.setItem('pack_dmg_last', DMG.roomKey); } catch (e) {}
+    let holdMsg = '';
+    if (DMG.hold) {
+      try { await dmgHoldOrder(); holdMsg = '\n出荷保留にしました。箱に入れないでください'; }
+      catch (e) { holdMsg = '\n出荷保留にできませんでした（' + e.message + '）'; }
+    }
+    DMG.busy = false;
+    dmgClose();
+    beep(true); flash(true, 'Chatworkに送りました', room.name + holdMsg, 2000);
+    if (state.us) usRender(); else render();
+  } catch (e) {
+    DMG.busy = false; dmgRender();
+    alert('送れませんでした：' + (e && e.message ? e.message : e));
+  }
+}
+// 報告した注文を出荷保留にする（USくん → USくんの出荷保留／それ以外 → 梱包くんの保留。理由つき）
+async function dmgHoldOrder(){
+  const email = (authUser && authUser.email) || '';
+  const memo = DMG.kind + (DMG.memo.trim() ? '：' + DMG.memo.trim() : '') + '（梱包くんで報告）';
+  if (state.us) {
+    const hold = { active:true, memo, source:'manual', at:new Date().toISOString(), by:email, releasedAt:null, releasedBy:'', releaseReason:'' };
+    await setDoc(ordRef(DMG.no), { hold }, { merge:true });
+    const f = US.flags[DMG.no] = US.flags[DMG.no] || {};
+    f.hold = Object.assign({}, f.hold || {}, hold);
+    return;
+  }
+  const k = cxKey(state.order), now = new Date();
+  await setDoc(doc(db, 'settings', 'ship_holds'), { holds: { [k]: { orderNo: state.order, at: now.toISOString(), atSec: Math.floor(now / 1000), by: email, date: todayStr(), missing: [], reason: DMG.kind, memo } }, updatedAt: now.toISOString() }, { merge: true });
+}
+// 送り先（お客様ごとのChatworkルーム）の登録・修正
+function dmgRoomEditor(){
+  const rooms = DMG.rooms || {};
+  const cur = DMG.roomKey && rooms[DMG.roomKey] ? DMG.roomKey : '';
+  const r = cur ? rooms[cur] : { name: '', roomId: '', to: '', words: '' };
+  $('dmgBox').innerHTML =
+    '<h3>送り先の登録</h3>'
+    + '<p class="dmg-small">ChatworkのルームIDは、ルームを開いたときのURLの「#!rid」のあとの数字です。送信はラクロジスタッフのアカウントから行うので、そのアカウントが入っているルームにしてください。</p>'
+    + '<label class="l">登録済みから選んで直す</label><select id="drPick"><option value="">（新しく登録する）</option>' + Object.entries(rooms).map(([k, x]) => '<option value="' + esc(k) + '"' + (k === cur ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select>'
+    + '<label class="l">お客様の名前</label><input type="text" id="drName" value="' + esc(r.name) + '" placeholder="例：〇〇様">'
+    + '<label class="l">ChatworkのルームID（数字）</label><input type="text" id="drRoom" inputmode="numeric" value="' + esc(r.roomId) + '" placeholder="例：123456789">'
+    + '<label class="l">宛先（任意。文面の先頭に入ります）</label><textarea id="drTo" rows="2" placeholder="例：[To:1234567]〇〇さん">' + esc(r.to || '') + '</textarea>'
+    + '<label class="l">自動で選ぶための店舗名（任意・「、」区切り）</label><input type="text" id="drWords" value="' + esc(r.words || '') + '" placeholder="まとまるくんの店舗名の一部（例：楽天スタンド）">'
+    + '<div class="dmg-row" style="margin-top:12px"><button type="button" class="btn ghost" id="drBack" style="flex:1">もどる</button>'
+    + (cur ? '<button type="button" class="btn ghost" id="drDel" style="flex:1;color:var(--ng);border-color:var(--ng)">削除</button>' : '')
+    + '<button type="button" class="btn" id="drSave">保存</button></div>';
+  $('drPick').onchange = e => { DMG.roomKey = e.target.value; dmgRoomEditor(); };
+  $('drBack').onclick = () => dmgRender();
+  if ($('drDel')) $('drDel').onclick = async () => {
+    if (!confirm('「' + r.name + '」を送り先から削除しますか？')) return;
+    try { await setDoc(doc(db, 'settings', 'pack_damage_rooms'), { rooms: { [cur]: deleteField() } }, { merge: true }); delete rooms[cur]; DMG.roomKey = ''; dmgRender(); }
+    catch (e) { alert('削除できませんでした：' + e.message); }
+  };
+  $('drSave').onclick = async () => {
+    const x = { name: $('drName').value.trim(), roomId: $('drRoom').value.normalize('NFKC').replace(/\D/g, ''), to: $('drTo').value.trim(), words: $('drWords').value.trim() };
+    if (!x.name || !x.roomId) { alert('お客様の名前とルームIDを入れてください'); return; }
+    const key = cur || ('r' + Date.now().toString(36));
+    try {
+      await setDoc(doc(db, 'settings', 'pack_damage_rooms'), { rooms: { [key]: x } }, { merge: true });
+      rooms[key] = x; DMG.rooms = rooms; DMG.roomKey = key; DMG.msgEdited = false; dmgRender();
+    } catch (e) { alert('保存できませんでした：' + e.message); }
+  };
+}
+
 start();
 </script>
 <div id="loginGate" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(20,30,40,.6);align-items:center;justify-content:center">
