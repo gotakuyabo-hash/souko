@@ -292,6 +292,7 @@ a.linkbtn:has(.req-badge)::after{content:none}
       <button type="button" class="btn btn-sm" id="clEditBtn">✏️ 編集</button>
     </div>
     <div class="panel panel-pad teisha" id="matBox" hidden style="border-color:var(--danger)"></div>
+    <div class="panel panel-pad teisha" id="noteBox" hidden style="border-color:var(--danger)"></div>
     <div class="panel panel-pad teisha" id="staffDoneBox" hidden style="border-color:var(--ok)"></div>
     <div class="panel panel-pad teisha" id="teishaBox" hidden></div>
     <p class="edit-note" id="clEditNote" hidden>編集中です。項目名の変更・並び替え・削除・追加ができます。終わったら「編集を終える」を押してください。</p>
@@ -1950,6 +1951,45 @@ function watchStaff() {
   watchStaffDone(CL.date || todayJST());
 }
 
+/* 共有ノートのお知らせ（連絡くんの「重要・要確認」と「📌固定」のうち、直近3日の投稿だけ）
+   確認済みにする操作は連絡くんで行う。読み取り：直近3日のノートだけ */
+const NOTE = { list: [], known: null };
+const NOTE_DAYS = 3;
+function watchNotes() {
+  const since = Timestamp.fromMillis(Date.now() - NOTE_DAYS * 86400000);
+  onSnapshot(query(collection(db, 'shared_notes'), where('createdAt', '>=', since)), snap => {
+    const list = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .filter(n => n.category === '重要・要確認' || n.pinned)
+      .filter(n => tsMs(n.createdAt) >= Date.now() - NOTE_DAYS * 86400000);
+    if (NOTE.known) {
+      const fresh = list.filter(n => !NOTE.known.has(n.id));
+      if (fresh.length) toast(`📓 新しいお知らせ：${fresh[0].title || '（無題）'}` + (fresh.length > 1 ? ` ほか${fresh.length - 1}件` : ''));
+    }
+    NOTE.known = new Set(list.map(n => n.id));
+    NOTE.list = list;
+    renderNotes();
+  }, e => console.warn('shared_notes', e));
+}
+function renderNotes() {
+  const box = $('noteBox');
+  const list = [...NOTE.list].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || tsMs(b.createdAt) - tsMs(a.createdAt));
+  if (!list.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const oneLine = t => { const l = String(t || '').split('\n').map(x => x.trim()).filter(Boolean); return (l[0] || '') + (l.length > 1 ? ' …' : ''); };
+  const when = t => { const m = tsMs(t); if (!m) return ''; const d = new Date(m); return `${d.getMonth() + 1}/${d.getDate()}`; };
+  box.replaceChildren(
+    h('div', { class: 'teisha-head' },
+      h('p', { class: 'teisha-title', style: 'color:var(--danger)' }, `📓 お知らせ ${list.length}件`),
+      h('a', { class: 'btn btn-sm', href: APP_BASE + 'notes.html?tab=notes', target: '_blank', rel: 'noopener noreferrer' }, '連絡くん ↗')),
+    h('ul', { class: 'teisha-list' }, list.map(n => h('li', {},
+      h('span', {},
+        n.pinned ? h('span', { class: 't-sub' }, '📌 ') : null,
+        h('span', { class: 't-no', style: 'font-family:inherit' }, n.title || '（無題）')),
+      n.content ? h('span', {}, oneLine(n.content)) : null,
+      h('span', { class: 't-sub' }, `${n.category || ''}　${when(n.createdAt)}${n.author ? '・' + n.author : ''}　／　確認済み ${(n.readBy || []).length}人`)))),
+    h('p', { class: 'small muted', style: 'margin:6px 0 0' }, `重要・固定のノート（${NOTE_DAYS}日以内）です。確認は連絡くんで。`));
+}
+
 /* 依頼の完了報告（連絡くんで「完了」にした依頼を、対応内容つきでその日のチェックリストに表示）
    読み取り：選んだ日に完了した依頼だけ */
 const STAFF = { started: false, date: null, unsub: null, list: [], known: null };
@@ -2271,6 +2311,7 @@ function watchShip() {
   // 件数バッジ用の大きめのデータは、チェックリストが表示されてから読み込む（最長4秒待ち）
   await Promise.race([firstLoaded, new Promise(r => setTimeout(r, 4000))]);
   watchStaff();
+  watchNotes();
   watchShip();
   watchTeisha();
   watchMaterials();
