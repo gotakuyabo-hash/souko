@@ -693,7 +693,7 @@ details.help p{margin:6px 0 0;padding:10px 12px;background:#f4f6f7;border-radius
 <script src="shukka-auto.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getFirestore, collection, doc, getDoc, getDocs, setDoc, deleteDoc, writeBatch, query, orderBy, limit, arrayUnion, where, onSnapshot, deleteField, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, deleteDoc, writeBatch, query, orderBy, limit, arrayUnion, where, onSnapshot, deleteField, runTransaction, documentId } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 // 品名・記事の欄から受注番号を取り出す：「No:受注番号」は短くても記号（#など）があってもそのまま（例：No:#1163）。それ以外は欄まるごとが番号のときだけ
 // 送り状の照合キー：中身は ship-keys.js（まとまるくん・USくん・梱包くん・依頼くんで共通）
@@ -5067,7 +5067,13 @@ async function rbMake(){
   });
   const carryDone = carried.filter(c => doneKeys.has(c.key));
   if (carryDone.length) { const del = {}; carryDone.forEach(c => { del[c.K] = deleteField(); }); try { await setDoc(doc(db, 'settings', 'ship_holds'), { carry: del }, { merge: true }); } catch (e) { console.warn('ship_holds', e); } }
-  if (doneKeys.size) checkChecklistRobot(date);   // チェックリストの「Robot-in 出荷通知」にレ点を付ける
+  if (doneKeys.size) {   // チェックリストの「Robot-in 出荷通知」にレ点を付ける
+    const ck = await checkChecklistRobot(date);
+    if (ck === 'ok') log.push('', '✓ チェックリストの「Robot-in 出荷通知」にレ点を付けました');
+    else if (ck === 'already') log.push('', '✓ チェックリストの「Robot-in 出荷通知」は、もうレ点が付いています');
+    else if (ck === 'none') log.push('', '⚠️ チェックリストの記録が見つからず、レ点を付けられませんでした（チェックリストで手で付けてください）');
+    else log.push('', '⚠️ チェックリストにレ点を付けられませんでした（' + ck.replace(/^error:/, '') + '）。チェックリストで手で付けてください');
+  }
   if (doneKeys.size) {
     try { await setDoc(nref, { date, keys: [...new Set([...prev, ...doneKeys])], at: new Date().toISOString(), by: (issuedUser && issuedUser.email) || '' }, { merge: true }); }
     catch (e) { log.push('', '⚠️ 出した注文の記録を保存できませんでした（Firestoreのルールで robotinNotified の読み書きを許可してください）：' + e.message); }
@@ -5283,20 +5289,42 @@ async function mmCxLoadAll(){
   f.addEventListener('input', () => mmCxRenderAll());
 })();
 // チェックリスト（warehouse_reports/{日付}）の夕方の「Robot-in 出荷通知」にレ点を付ける
-// チェックリストは、ほかのアプリが付けたレ点を消さずに取り込む作り（読み取り1回・書き込み1回）
+// チェックリストは、ほかのアプリが付けたレ点を消さずに取り込む作り
+// その日のチェックリストがまだ保存されていない日は、チェックリストと同じく「直前の記録日の項目」を空にして作り、レ点を付ける
+// 戻り値：'ok'（付けた）／'already'（もう付いていた）／'none'（チェックリストの記録が1日もない）／'error:…'
 async function checkChecklistRobot(date){
   const TITLE = 'Robot-in 出荷通知';
-  try {
-    await runTransaction(db, async tx => {
-      const ref = doc(db, 'warehouse_reports', date), cur = await tx.get(ref);
-      if (!cur.exists()) return;   // その日のチェックリストをまだ開いていない日は何もしない
-      const d = cur.data(), secs = d.sections || {}, ev = Array.isArray(secs.evening) ? secs.evening.slice() : [];
-      const i = ev.findIndex(x => x && x.type === 'checkbox' && x.title === TITLE);
-      if (i >= 0 && ev[i].checked) return;
-      if (i >= 0) ev[i] = Object.assign({}, ev[i], { checked: true }); else ev.unshift({ type: 'checkbox', title: TITLE, checked: true });
-      tx.set(ref, { sections: Object.assign({}, secs, { evening: ev }), updatedAt: new Date().toISOString(), updatedBy: 'matomaru' }, { merge: true });
+  const ref = doc(db, 'warehouse_reports', date);
+  const blankOut = secs => {
+    const o = {};
+    for (const k in secs) o[k] = (Array.isArray(secs[k]) ? secs[k] : []).map(it => {
+      const x = Object.assign({}, it); if ('value' in x) x.value = ''; if ('checked' in x) x.checked = false; return x;
     });
-  } catch (e) { console.warn('checklist', e); }
+    return o;
+  };
+  try {
+    let tpl = null;
+    const first = await getDoc(ref);
+    if (!first.exists()) {   // まだ保存されていない日だけ、直前の記録日の項目を読む（読み取り1回）
+      const qs = await getDocs(query(collection(db, 'warehouse_reports'), where(documentId(), '<', date), orderBy(documentId(), 'desc'), limit(1)));
+      if (!qs.empty) tpl = blankOut(qs.docs[0].data().sections || {});
+    }
+    let result = '';
+    await runTransaction(db, async tx => {
+      const cur = await tx.get(ref), exists = cur.exists();
+      if (!exists && !tpl) { result = 'none'; return; }
+      const secs = exists ? (cur.data().sections || {}) : tpl;
+      const ev = Array.isArray(secs.evening) ? secs.evening.slice() : [];
+      const i = ev.findIndex(x => x && x.type === 'checkbox' && x.title === TITLE);
+      if (i >= 0 && ev[i].checked) { result = 'already'; return; }
+      if (i >= 0) ev[i] = Object.assign({}, ev[i], { checked: true }); else ev.unshift({ type: 'checkbox', title: TITLE, checked: true });
+      const body = { sections: Object.assign({}, secs, { evening: ev }), updatedAt: new Date().toISOString(), updatedBy: 'matomaru' };
+      if (!exists) { body.date = date; body.frozenChecked = false; }
+      tx.set(ref, body, { merge: true });
+      result = 'ok';
+    });
+    return result;
+  } catch (e) { console.warn('checklist', e); return 'error:' + (e.code || e.message); }
 }
 // 送り状を作り直した注文（佐川→ネコポスなど。佐川は確定後に削除できないので両方残る）
 // どれを使うか選ぶと、ほかの送り状を取り消し済みにする（次からはその1つだけを使う）
