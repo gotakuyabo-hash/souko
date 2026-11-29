@@ -3228,17 +3228,31 @@ exports.sendPackingListToChatwork = onCall(
 // ==============================
 // 梱包くん（pack.html）：破損などの写真を、お客様のChatworkルームへ送る
 //   ラクロジスタッフのアカウントから投稿。1枚目に文面を付け、2枚目からは写真だけ
-//   送れるルーム：settings/pack_damage_rooms に登録したルームか、配送管理アプリ（USくん）の設定の報告ルームだけ
+//   送れるルーム：ラクロジスタッフのアカウントが入っているグループチャットだけ
 //   記録：pack_damage_reports に誰が・どこへ・何を送ったかを残す（写真そのものは残さない）
 // ==============================
 const DAMAGE_MAX_FILES = 6;
 const DAMAGE_MAX_BYTES = 3 * 1024 * 1024;   // 1枚あたり（梱包くんで1600pxに縮めているので、ふつうは数百KB）
-async function damageRoomAllowed(roomId) {
-  const rooms = (await db.collection("settings").doc("pack_damage_rooms").get()).data()?.rooms || {};
-  if (Object.values(rooms).some(r => String(r && r.roomId) === roomId)) return true;
-  const us = await db.collection("deliveryClients").where("reportRoomId", "==", roomId).limit(1).get();
-  return !us.empty;
+// ラクロジスタッフが入っているグループチャット（10分だけ覚えておく）。この中のルームにだけ送れる
+let damageRoomCache = { at: 0, rooms: [] };
+async function staffGroupRooms(token) {
+  if (Date.now() - damageRoomCache.at < 10 * 60 * 1000 && damageRoomCache.rooms.length) return damageRoomCache.rooms;
+  const rooms = (await cw(token, "get", "/rooms") || [])
+    .filter(r => r && r.type === "group")
+    .map(r => ({ roomId: String(r.room_id), name: String(r.name || ""), last: Number(r.last_update_time) || 0 }));
+  damageRoomCache = { at: Date.now(), rooms };
+  return rooms;
 }
+// 梱包くん：送り先を選ぶためのルーム一覧
+exports.damageRooms = onCall(
+  { region: REGION, secrets: [CW_TOKEN_STAFF], memory: "256MiB", timeoutSeconds: 30 },
+  async (request) => {
+    if (!request.auth) throw new HttpsError("unauthenticated", "ログインしてから開いてください");
+    const token = CW_TOKEN_STAFF.value();
+    if (!token) throw new HttpsError("failed-precondition", "ラクロジスタッフのChatworkトークンが登録されていません");
+    return { rooms: await staffGroupRooms(token) };
+  }
+);
 exports.sendDamagePhotos = onCall(
   { region: REGION, secrets: [CW_TOKEN_STAFF], memory: "512MiB", timeoutSeconds: 120 },
   async (request) => {
@@ -3250,9 +3264,11 @@ exports.sendDamagePhotos = onCall(
     if (!text) throw new HttpsError("invalid-argument", "文面が空です");
     if (!Array.isArray(files) || !files.length) throw new HttpsError("invalid-argument", "写真が届いていません");
     if (files.length > DAMAGE_MAX_FILES) throw new HttpsError("invalid-argument", `写真は${DAMAGE_MAX_FILES}枚までです`);
-    if (!(await damageRoomAllowed(rid))) throw new HttpsError("permission-denied", "このルームは送り先に登録されていません（梱包くんの「送り先を登録」から登録してください）");
     const token = CW_TOKEN_STAFF.value();
     if (!token) throw new HttpsError("failed-precondition", "ラクロジスタッフのChatworkトークンが登録されていません");
+    let rooms = await staffGroupRooms(token);
+    if (!rooms.some(r => r.roomId === rid)) { damageRoomCache.at = 0; rooms = await staffGroupRooms(token); }   // 入ったばかりのルーム用に1回だけ読み直す
+    if (!rooms.some(r => r.roomId === rid)) throw new HttpsError("permission-denied", "ラクロジスタッフのアカウントが入っていないルームには送れません");
 
     const bufs = files.map((f, i) => {
       const buf = Buffer.from(String((f && f.base64) || ""), "base64");

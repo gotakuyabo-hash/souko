@@ -1345,13 +1345,15 @@ async function start() {
 }
 /* =========================================================
    破損などの写真をお客様のChatworkへ報告（📸 ボタン）
-   送り先：settings/pack_damage_rooms の rooms.{id} = { name, roomId, to, words }
-     words：まとまるくんの検品シートの店舗名（今日の残り件数の shop）にこの文字が入っていれば、そのお客様を選んでおく
-     USくんの荷物は、USくんの設定の「ChatworkのルームID」「報告の宛先」をそのまま使う
+   送り先：ラクロジスタッフのアカウントが入っているグループチャットから選ぶ（登録は不要）
+     ① 前に同じお客様（店舗名・USくんのお客様）で送ったルーム → settings/pack_damage_rooms の learn に自動で覚える
+     ② USくんの荷物は、USくんの設定の報告ルーム
+     ③ 店舗名とルーム名が似ているもの
    送信：Cloud Functions（sendDamagePhotos）がラクロジスタッフのアカウントで写真を投稿する
    ========================================================= */
 const dmgSendFn = httpsCallable(getFunctions(app, 'asia-northeast1'), 'sendDamagePhotos', { timeout: 120000 });
-const DMG = { rooms: null, pics: [], stream: null, kind: '破損', memo: '', roomKey: '', no: 0, hold: true, msgEdited: false, msg: '', busy: false };
+const dmgRoomsFn = httpsCallable(getFunctions(app, 'asia-northeast1'), 'damageRooms', { timeout: 30000 });
+const DMG = { rooms: null, learn: {}, roomsErr: '', pics: [], stream: null, kind: '破損', memo: '', roomId: '', why: '', q: '', no: 0, hold: true, msgEdited: false, msg: '', busy: false };
 const DMG_MAX = 6;
 const DMG_KINDS = ['破損', '汚れ・傷', '数量違い', '商品違い', '空箱・中身なし', 'その他'];
 function dmgShow(){
@@ -1362,30 +1364,37 @@ new MutationObserver(dmgShow).observe($('list'), { childList: true });
 $('dmgBtn').onclick = dmgOpen;
 
 async function dmgLoadRooms(){
-  if (DMG.rooms) return DMG.rooms;
-  try { const d = await getDoc(doc(db, 'settings', 'pack_damage_rooms')); DMG.rooms = (d.exists() && d.data().rooms) || {}; }
-  catch (e) { console.warn('pack_damage_rooms', e); DMG.rooms = {}; }
-  return DMG.rooms;
+  const jobs = [];
+  if (!DMG.rooms) jobs.push(dmgRoomsFn({}).then(r => { DMG.rooms = (r.data && r.data.rooms) || []; DMG.roomsErr = ''; }).catch(e => { DMG.roomsErr = e.message || String(e); }));
+  jobs.push(getDoc(doc(db, 'settings', 'pack_damage_rooms')).then(d => { DMG.learn = (d.exists() && d.data().learn) || {}; }).catch(e => console.warn('pack_damage_rooms', e)));
+  await Promise.all(jobs);
 }
-const usRoomKey = () => 'us_' + state.us;
-// いまの荷物のお客様を当てる（USくん → その設定／それ以外 → 検品シートの店舗名）
+const nk = v => String(v || '').normalize('NFKC').replace(/[\s　]/g, '').replace(/(様|さま|御中|株式会社|有限会社|合同会社|\(株\)|（株）)/g, '').toLowerCase();
+// このお客様を覚えておくための名前（USくん → お客様ID／それ以外 → 検品シートの店舗名）
+function dmgShop(){
+  if (state.us) return 'us_' + state.us;
+  return String((PROG && PROG.plan && PROG.plan[cxKey(state.order)] || {}).shop || '').trim();
+}
+const dmgRoomById = id => (DMG.rooms || []).find(r => r.roomId === String(id || ''));
+// いまの荷物の送り先を当てる
 function dmgGuess(){
-  if (state.us) return usRoomKey();
-  const shop = String((PROG && PROG.plan && PROG.plan[cxKey(state.order)] || {}).shop || '').normalize('NFKC');
-  const rooms = DMG.rooms || {};
-  if (shop) for (const [k, r] of Object.entries(rooms)) {
-    const words = [r.name, ...String(r.words || '').split(/[,、\n]/)].map(w => String(w || '').normalize('NFKC').trim()).filter(Boolean);
-    if (words.some(w => shop.includes(w) || w.includes(shop))) return k;
+  const shop = dmgShop(), rooms = DMG.rooms || [];
+  const learned = shop && DMG.learn[nk(shop)];
+  if (learned && dmgRoomById(learned.roomId)) return [learned.roomId, '前回このお客様に送ったルーム'];
+  if (state.us && (US.cfg || {}).reportRoomId && dmgRoomById(US.cfg.reportRoomId)) return [String(US.cfg.reportRoomId), 'USくんの報告ルーム'];
+  const k = nk(state.us ? '' : shop);
+  if (k.length >= 2) {
+    const hit = rooms.filter(r => { const n = nk(r.name); return n && (n.includes(k) || (k.includes(n) && n.length >= 2) || (k.length >= 4 && n.includes(k.slice(0, 4)))); });
+    if (hit.length === 1) return [hit[0].roomId, '店舗名「' + shop + '」に近いルーム'];
+    if (hit.length > 1) DMG.q = shop;   // 候補が複数 → 店舗名で絞った一覧を出して選んでもらう
   }
-  try { const last = localStorage.getItem('pack_dmg_last'); if (last && rooms[last]) return last; } catch (e) {}
-  return '';
+  return ['', ''];
 }
 function dmgRoom(){
-  if (state.us && DMG.roomKey === usRoomKey()) {
-    const c = US.cfg || {};
-    return c.reportRoomId ? { name: 'USくんの報告ルーム', roomId: String(c.reportRoomId), to: c.reportTo || '' } : null;
-  }
-  return (DMG.rooms || {})[DMG.roomKey] || null;
+  const r = dmgRoomById(DMG.roomId);
+  if (!r) return null;
+  const c = US.cfg || {};
+  return { name: r.name, roomId: r.roomId, to: (state.us && String(c.reportRoomId) === r.roomId) ? (c.reportTo || '') : '' };
 }
 function dmgTarget(){
   if (state.us) {
@@ -1406,14 +1415,15 @@ function dmgDefaultMsg(){
 }
 async function dmgOpen(){
   await stopCamera();
-  await dmgLoadRooms();
   if (state.us) {
     const nos = Object.keys(US.rows).map(Number).sort((a, b) => a - b);
     DMG.no = (US.sel && US.rows[US.sel]) ? US.sel : nos[0];
   }
-  DMG.pics = []; DMG.memo = ''; DMG.kind = '破損'; DMG.msgEdited = false; DMG.hold = true; DMG.busy = false;
-  DMG.roomKey = dmgGuess();
+  DMG.pics = []; DMG.memo = ''; DMG.kind = '破損'; DMG.msgEdited = false; DMG.hold = true; DMG.busy = false; DMG.q = '';
   $('dmgModal').style.display = 'flex';
+  $('dmgBox').innerHTML = '<p>送り先の一覧を読み込んでいます…</p>';
+  await dmgLoadRooms();
+  [DMG.roomId, DMG.why] = dmgGuess();
   dmgRender();
 }
 function dmgClose(){
@@ -1424,11 +1434,10 @@ function dmgClose(){
   keepFocus();
 }
 function dmgRender(){
-  const rooms = DMG.rooms || {}, room = dmgRoom();
+  const room = dmgRoom();
   if (!DMG.msgEdited) DMG.msg = dmgDefaultMsg();
-  const opts = [];
-  if (state.us) opts.push('<option value="' + esc(usRoomKey()) + '">USくんの報告ルーム' + ((US.cfg || {}).reportRoomId ? '' : '（未設定）') + '</option>');
-  Object.entries(rooms).sort((a, b) => String(a[1].name).localeCompare(String(b[1].name), 'ja')).forEach(([k, r]) => opts.push('<option value="' + esc(k) + '">' + esc(r.name) + '</option>'));
+  const q = nk(DMG.q);
+  const list = (DMG.rooms || []).filter(r => !q || nk(r.name).includes(q) || (q.length >= 4 && nk(r.name).includes(q.slice(0, 4)))).sort((a, b) => b.last - a.last).slice(0, 40);
   const noSel = state.us
     ? '<label class="l">どの注文ですか</label><select id="dmgNo">' + Object.keys(US.rows).map(Number).sort((a, b) => a - b).map(n => '<option value="' + n + '"' + (n === DMG.no ? ' selected' : '') + '>No.' + n + '　' + esc(String((US.rows[n] || {}).item || '').slice(0, 30)) + '</option>').join('') + '</select>'
     : '<p style="margin:0;font-size:14px">受注番号：<b>' + esc(state.order) + '</b></p>';
@@ -1442,24 +1451,28 @@ function dmgRender(){
     + '<div class="dmg-pics">' + DMG.pics.map((p, i) => '<div><img src="' + p.url + '" alt=""><button type="button" data-dmgrm="' + i + '" aria-label="外す">×</button></div>').join('') + '</div>'
     + '<label class="l">内容</label><select id="dmgKind">' + DMG_KINDS.map(k => '<option' + (k === DMG.kind ? ' selected' : '') + '>' + k + '</option>').join('') + '</select>'
     + '<label class="l">状況のメモ（任意）</label><input type="text" id="dmgMemo" value="' + esc(DMG.memo) + '" placeholder="例：外箱の角がつぶれ、本体に傷">'
-    + '<label class="l">送り先（お客様のChatwork）</label><select id="dmgRoom"><option value="">選んでください</option>' + opts.join('') + '</select>'
-    + (room ? '<p class="dmg-small">ルームID ' + esc(room.roomId) + '</p>' : '')
-    + '<p class="dmg-small"><a href="#" id="dmgRoomEdit">＋ 送り先を登録・直す</a></p>'
+    + '<label class="l">送り先（お客様のChatwork）</label>'
+    + (room
+      ? '<div style="display:flex;gap:8px;align-items:center;background:#eefaf2;border:1px solid var(--ok);border-radius:8px;padding:8px 10px"><div style="flex:1;min-width:0"><b>' + esc(room.name) + '</b>' + (DMG.why ? '<div class="dmg-small" style="margin:0">' + esc(DMG.why) + '</div>' : '') + '</div><button type="button" class="btn ghost" id="dmgRoomChange" style="padding:6px 10px;font-size:13px">変える</button></div>'
+      : DMG.roomsErr ? '<p class="dmg-small" style="color:var(--ng)">ルームの一覧を読めませんでした：' + esc(DMG.roomsErr) + '</p>'
+      : '<input type="text" id="dmgQ" value="' + esc(DMG.q) + '" placeholder="お客様名・ルーム名で探す">'
+        + '<div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;margin-top:6px">' + (list.length ? list.map(r => '<button type="button" data-dmgroom="' + esc(r.roomId) + '" style="display:block;width:100%;text-align:left;padding:9px 10px;border:0;border-bottom:1px solid #eee;background:#fff;font-size:15px">' + esc(r.name) + '</button>').join('') : '<p class="dmg-small" style="padding:8px">見つかりません。ラクロジスタッフのアカウントが入っているグループだけ出ます</p>') + '</div>'
+        + '<p class="dmg-small">一度選ぶと、次からこのお客様は自動で選ばれます</p>')
     + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-weight:700"><input type="checkbox" id="dmgHold"' + (DMG.hold ? ' checked' : '') + ' style="width:20px;height:20px"> この注文を出荷保留にする（出荷通知に入れない）</label>'
     + '<label class="l">送る文面（直せます）</label><textarea id="dmgMsg" rows="9">' + esc(DMG.msg) + '</textarea>'
     + (DMG.msgEdited ? '<p class="dmg-small"><a href="#" id="dmgMsgReset">文面を最初に戻す</a></p>' : '')
     + '<button type="button" class="btn" id="dmgSend" style="width:100%;margin-top:12px;background:var(--ng)"' + (DMG.busy ? ' disabled' : '') + '>' + (DMG.busy ? '送信中…' : '📤 Chatworkに送る') + '</button>';
-  $('dmgRoom').value = DMG.roomKey;
   if (DMG.stream) $('dmgVideo').srcObject = DMG.stream;
   $('dmgX').onclick = dmgClose;
   if ($('dmgNo')) $('dmgNo').onchange = e => { DMG.no = Number(e.target.value); dmgRender(); };
   $('dmgKind').onchange = e => { DMG.kind = e.target.value; dmgRender(); };
   $('dmgMemo').oninput = e => { DMG.memo = e.target.value; if (!DMG.msgEdited) { DMG.msg = dmgDefaultMsg(); $('dmgMsg').value = DMG.msg; } };
-  $('dmgRoom').onchange = e => { DMG.roomKey = e.target.value; dmgRender(); };
+  if ($('dmgRoomChange')) $('dmgRoomChange').onclick = () => { DMG.roomId = ''; DMG.why = ''; dmgRender(); setTimeout(() => $('dmgQ') && $('dmgQ').focus(), 30); };
+  if ($('dmgQ')) $('dmgQ').oninput = e => { DMG.q = e.target.value; const pos = e.target.selectionStart; dmgRender(); const i = $('dmgQ'); i.focus(); try { i.setSelectionRange(pos, pos); } catch (x) {} };
+  $('dmgBox').querySelectorAll('[data-dmgroom]').forEach(b => b.onclick = () => { DMG.roomId = b.dataset.dmgroom; DMG.why = '選んだルーム'; dmgRender(); });
   $('dmgMsg').oninput = e => { DMG.msg = e.target.value; DMG.msgEdited = true; };
   if ($('dmgMsgReset')) $('dmgMsgReset').onclick = e => { e.preventDefault(); DMG.msgEdited = false; dmgRender(); };
   $('dmgHold').onchange = e => { DMG.hold = e.target.checked; dmgRender(); };
-  $('dmgRoomEdit').onclick = e => { e.preventDefault(); dmgRoomEditor(); };
   $('dmgCamBtn').onclick = () => { if (DMG.stream) { dmgCamStop(); dmgRender(); } else dmgCamStart(); };
   $('dmgFile').onchange = e => { dmgAddFiles([...e.target.files]); e.target.value = ''; };
   if ($('dmgShot')) $('dmgShot').onclick = dmgShoot;
@@ -1504,7 +1517,7 @@ const blobB64 = b => new Promise((ok, ng) => { const r = new FileReader(); r.onl
 async function dmgSend(){
   const room = dmgRoom();
   if (!DMG.pics.length) { alert('写真を1枚以上撮ってください'); return; }
-  if (!room || !/^\d+$/.test(String(room.roomId || ''))) { alert(state.us && DMG.roomKey === usRoomKey() ? 'USくんの設定に「ChatworkのルームID」が入っていません' : '送り先を選んでください（なければ「＋ 送り先を登録・直す」から登録）'); return; }
+  if (!room) { alert('送り先のルームを選んでください'); return; }
   const msg = String($('dmgMsg').value || '').trim();
   if (!msg) { alert('送る文面が空です'); return; }
   if (!confirm('「' + room.name + '」のChatworkに、写真' + DMG.pics.length + '枚と文面を送ります。よろしいですか？')) return;
@@ -1514,7 +1527,9 @@ async function dmgSend(){
     for (let i = 0; i < DMG.pics.length; i++) files.push({ name: 'photo' + (i + 1) + '.jpg', base64: await blobB64(DMG.pics[i].blob) });
     const t = dmgTarget();
     await dmgSendFn({ roomId: String(room.roomId), message: msg, files, ref: { us: state.us || '', no: state.us ? DMG.no : 0, order: state.us ? String((US.rows[DMG.no] || {}).orderId || '') : state.order, kind: DMG.kind, memo: DMG.memo.trim(), label: t.label, roomName: room.name } });
-    try { if (DMG.roomKey && DMG.roomKey !== usRoomKey()) localStorage.setItem('pack_dmg_last', DMG.roomKey); } catch (e) {}
+    // このお客様の送り先として覚える（次から自動で選ばれる）
+    const shop = dmgShop();
+    if (shop) setDoc(doc(db, 'settings', 'pack_damage_rooms'), { learn: { [nk(shop)]: { roomId: room.roomId, name: room.name, shop, at: new Date().toISOString() } } }, { merge: true }).catch(e => console.warn('learn', e));
     let holdMsg = '';
     if (DMG.hold) {
       try { await dmgHoldOrder(); holdMsg = '\n出荷保留にしました。箱に入れないでください'; }
@@ -1542,39 +1557,6 @@ async function dmgHoldOrder(){
   }
   const k = cxKey(state.order), now = new Date();
   await setDoc(doc(db, 'settings', 'ship_holds'), { holds: { [k]: { orderNo: state.order, at: now.toISOString(), atSec: Math.floor(now / 1000), by: email, date: todayStr(), missing: [], reason: DMG.kind, memo } }, updatedAt: now.toISOString() }, { merge: true });
-}
-// 送り先（お客様ごとのChatworkルーム）の登録・修正
-function dmgRoomEditor(){
-  const rooms = DMG.rooms || {};
-  const cur = DMG.roomKey && rooms[DMG.roomKey] ? DMG.roomKey : '';
-  const r = cur ? rooms[cur] : { name: '', roomId: '', to: '', words: '' };
-  $('dmgBox').innerHTML =
-    '<h3>送り先の登録</h3>'
-    + '<p class="dmg-small">ChatworkのルームIDは、ルームを開いたときのURLの「#!rid」のあとの数字です。送信はラクロジスタッフのアカウントから行うので、そのアカウントが入っているルームにしてください。</p>'
-    + '<label class="l">登録済みから選んで直す</label><select id="drPick"><option value="">（新しく登録する）</option>' + Object.entries(rooms).map(([k, x]) => '<option value="' + esc(k) + '"' + (k === cur ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select>'
-    + '<label class="l">お客様の名前</label><input type="text" id="drName" value="' + esc(r.name) + '" placeholder="例：〇〇様">'
-    + '<label class="l">ChatworkのルームID（数字）</label><input type="text" id="drRoom" inputmode="numeric" value="' + esc(r.roomId) + '" placeholder="例：123456789">'
-    + '<label class="l">宛先（任意。文面の先頭に入ります）</label><textarea id="drTo" rows="2" placeholder="例：[To:1234567]〇〇さん">' + esc(r.to || '') + '</textarea>'
-    + '<label class="l">自動で選ぶための店舗名（任意・「、」区切り）</label><input type="text" id="drWords" value="' + esc(r.words || '') + '" placeholder="まとまるくんの店舗名の一部（例：楽天スタンド）">'
-    + '<div class="dmg-row" style="margin-top:12px"><button type="button" class="btn ghost" id="drBack" style="flex:1">もどる</button>'
-    + (cur ? '<button type="button" class="btn ghost" id="drDel" style="flex:1;color:var(--ng);border-color:var(--ng)">削除</button>' : '')
-    + '<button type="button" class="btn" id="drSave">保存</button></div>';
-  $('drPick').onchange = e => { DMG.roomKey = e.target.value; dmgRoomEditor(); };
-  $('drBack').onclick = () => dmgRender();
-  if ($('drDel')) $('drDel').onclick = async () => {
-    if (!confirm('「' + r.name + '」を送り先から削除しますか？')) return;
-    try { await setDoc(doc(db, 'settings', 'pack_damage_rooms'), { rooms: { [cur]: deleteField() } }, { merge: true }); delete rooms[cur]; DMG.roomKey = ''; dmgRender(); }
-    catch (e) { alert('削除できませんでした：' + e.message); }
-  };
-  $('drSave').onclick = async () => {
-    const x = { name: $('drName').value.trim(), roomId: $('drRoom').value.normalize('NFKC').replace(/\D/g, ''), to: $('drTo').value.trim(), words: $('drWords').value.trim() };
-    if (!x.name || !x.roomId) { alert('お客様の名前とルームIDを入れてください'); return; }
-    const key = cur || ('r' + Date.now().toString(36));
-    try {
-      await setDoc(doc(db, 'settings', 'pack_damage_rooms'), { rooms: { [key]: x } }, { merge: true });
-      rooms[key] = x; DMG.rooms = rooms; DMG.roomKey = key; DMG.msgEdited = false; dmgRender();
-    } catch (e) { alert('保存できませんでした：' + e.message); }
-  };
 }
 
 start();
