@@ -106,6 +106,8 @@
     </style>
     <!-- 住所チェック（共通部品）：同じフォルダに address-check.js を置いてください -->
     <script src="address-check.js"></script>
+    <!-- 送り状の照合キー（共通部品・まとまるくんと同じもの）：同じフォルダに ship-keys.js を置いてください -->
+    <script src="ship-keys.js"></script>
     <script>
         // PC表示かスマホ表示かを決める（ページが描かれる前に判定して、表示のちらつきを防ぐ）
         //   自動：画面（モニター）の幅が1024px以上の端末はPC表示。ウィンドウを狭めても、PCならPC表示のまま
@@ -447,7 +449,7 @@
                     return {
                         db: db, collection: fsMod.collection, addDoc: fsMod.addDoc, serverTimestamp: fsMod.serverTimestamp,
                         doc: fsMod.doc, getDoc: fsMod.getDoc, setDoc: fsMod.setDoc, onSnapshot: fsMod.onSnapshot,
-                        query: fsMod.query, where: fsMod.where, writeBatch: fsMod.writeBatch, deleteDoc: fsMod.deleteDoc, getDocs: fsMod.getDocs,
+                        query: fsMod.query, where: fsMod.where, writeBatch: fsMod.writeBatch, deleteDoc: fsMod.deleteDoc, getDocs: fsMod.getDocs, deleteField: fsMod.deleteField,
                         signOut: () => authMod.signOut(auth)
                     };
                 })().catch(err => { _fsPromise = null; throw err; });
@@ -1515,6 +1517,7 @@
                     sheetBtn('💬', 'LINEのチャット画面で開く（過去のやり取りをすべて見る）', `openLineChat('${rid}')`) +
                     sheetBtn(later ? '↩️' : '⏳', later ? '「後で対応」から外す' : '「後で対応」に入れる', `toggleLaterRoom('${rid}'); closeAllModals();`) +
                     sheetBtn('📮', 'まとまるくんに送り状を依頼（宛先を読み取る）', `openMatomaruForm('${key}')`) +
+                    sheetBtn('🚫', '受注番号でキャンセル（出荷を止める）', `openCancelForm('${key}')`) +
                     sheetBtn('🔗', 'ほかのサイトを開く（Robot-in など）', `openLinkSheet('', '')`) +
                     sheetBtn('🧾', '請求に記録（補填・イレギュラー発送など）', `openBillingForm('${key}')`) +
                     sheetBtn('🚨', '誤出荷に記録', `openMisshipForm('${key}')`) +
@@ -1533,6 +1536,7 @@
                 sheetBtn('🎮', 'Discordでエンジニアに聞く', `askDiscord('${key}')`) +
                 sheetBtn('📦', 'USアプリに出荷依頼（No.を送る）', `openUsRequest('${key}')`) +
                 sheetBtn('📮', 'まとまるくんに送り状を依頼（宛先を読み取る）', `openMatomaruForm('${key}')`) +
+                sheetBtn('🚫', '受注番号でキャンセル（出荷を止める）', `openCancelForm('${key}')`) +
                 (isUsRoom(rid) ? sheetBtn('🚫', 'このルームでは「USアプリ」ボタンを出さない', `toggleUsRoom('${rid}')`) : '') +
                 sheetBtn('🔗', 'ほかのサイトを開く（Robot-in など）', `openLinkSheet('', '')`) +
                 sheetBtn('🚀', 'スタッフ連絡に登録', `openStaffAppModal('${key}')`) +
@@ -2944,6 +2948,7 @@
             document.getElementById('sheetActionsBody').innerHTML =
                 (num ? `<div id="linkShipResult" class="px-4 pt-3 pb-2"></div>` : '') +
                 (num ? sheetBtn('📋', '番号だけコピー', `copyNum('${esc(num)}'); closeAllModals();`) : '') +
+                (num ? sheetBtn('🚫', 'この番号でキャンセル（出荷を止める）', `openCancelForm('', '${esc(num)}')`) : '') +
                 (links.length ? links.map((l, i) => {
                     const direct = num && l.url.indexOf('{番号}') !== -1;
                     const note = !num ? '' : direct ? '' : '<span class="text-xs text-slate-400 ml-1">（番号をコピーして開く）</span>';
@@ -3113,6 +3118,181 @@
                 alert('送れませんでした：' + e.message);
                 btn.disabled = false;
                 btn.textContent = '📮 まとまるくんに送る';
+            }
+        };
+
+        // ===== 受注番号でキャンセル（出荷を止める） =====
+        //   まとまるくんの「キャンセル（受注番号で止める）」・依頼まとめ管理と同じ記録に書く
+        //     shipCancels/{照合キー}・settings/ship_cancels（一覧）・見つかった送り状 shipments は取り消し済みに
+        //   → 出荷通知CSVに入らず、梱包くんでも止まる
+        //   照合キーは ship-keys.js（まとまるくんと共通）で作る
+        let cxCtx = null;
+        let cxOrdersCache = null;   // 部分一致用の受注CSV（robotinOrders・14日分）。5分は読み直さない
+        function cxNormSent(raw) {   // 出荷通知の記録（robotinNotified）のキー：まとまるくんの cleanOrderNoNormalized と同じ
+            if (!raw) return '';
+            return String(raw).replace(/^No:?[\.\s]*/i, '')
+                .replace(/[Ａ-Ｚａ-ｚ０-９]/g, s => String.fromCharCode(s.charCodeAt(0) - 0xFEE0))
+                .replace(/[\s\-\_‐-―ー－＿]/g, '').trim().toLowerCase();
+        }
+        function cxKey(s) { return (window.ShipKeys && ShipKeys.norm) ? ShipKeys.norm(s) : ''; }
+        // チャットの本文から、受注番号らしいもの（英数字6文字以上・数字を含む）を拾う
+        function cxPickNos(text) {
+            const plain = toHalf(String(text || '').replace(/\[[^\]]*\]/g, ' '));
+            const out = [];
+            const add = n => { n = String(n || '').trim(); if (n && out.indexOf(n) < 0) out.push(n); };
+            detectNums(plain).forEach(x => add(x.n));
+            (plain.match(/[A-Za-z0-9][A-Za-z0-9_\-]{4,}[A-Za-z0-9]/g) || []).forEach(t => {
+                if (!/\d/.test(t) || t.replace(/[^0-9A-Za-z]/g, '').length < 6) return;
+                if (/^\d{1,4}-\d{1,4}(-\d{1,4})?$/.test(t)) return;   // 電話番号・郵便番号っぽいものは外す
+                add(t);
+            });
+            return out.slice(0, 10);
+        }
+        window.openCancelForm = function(key, num) {
+            const m = key ? (window.messageStore[key] || {}) : {};
+            cxCtx = { roomId: m.roomId || '', roomName: m.roomName || '' };
+            const nos = num ? [num] : cxPickNos(m.rawBody || m.body || '');
+            document.getElementById('sheetActionsTitle').textContent = '🚫 受注番号でキャンセル';
+            document.getElementById('sheetActionsBody').innerHTML = `
+                <div class="p-5 space-y-3">
+                    ${m.roomName ? `<div class="text-sm font-bold text-slate-700">${esc(m.roomName)}</div>` : ''}
+                    ${m.body ? `<div class="text-xs text-slate-500 bg-slate-50 rounded-xl p-3 clamp-s">${esc(String(m.body).slice(0, 400))}</div>` : ''}
+                    <div><label class="field-label">受注番号（スペース・改行区切りで複数OK。一部だけでも探せます）</label>
+                        <textarea id="cx_nos" rows="2" class="inp font-mono">${esc(nos.join(' '))}</textarea>
+                        <div class="text-xs text-slate-500 mt-1">${num ? '' : nos.length ? `チャットから ${nos.length} 件拾いました。違うものは消してください。` : 'チャットから受注番号が見つかりませんでした。入力してください。'}</div></div>
+                    <button onclick="cxSearch(this)" class="btn btn-main w-full">🔍 探す</button>
+                    <div id="cx_result"></div>
+                    <div class="text-xs text-slate-500">キャンセル済みにした受注番号は、出荷通知CSVに入らず、梱包くんでも止まります（まとまるくん・依頼まとめ管理と同じ記録）。</div>
+                </div>`;
+            openSheet('sheetActions');
+        };
+        // 部分一致の候補：受注CSV（まとまるくんで読み込んだ14日分）とキャンセル済みの一覧から
+        async function cxCandidates(f, cxMap) {
+            const map = new Map();
+            const add = (no, info) => {
+                no = String(no || '').trim(); const k = cxKey(no); if (!k) return;
+                const c = map.get(k) || { orderNo: no, name: '', item: '', date: '', status: '', cx: false };
+                if (info.cx) c.cx = true;
+                if (info.name && !c.name) c.name = info.name;
+                if (info.item && !c.item) c.item = info.item;
+                if (info.date && info.date > c.date) c.date = info.date;
+                if (info.code === '2') c.status = '発送済み';
+                else if (/^-/.test(info.code || '') && c.status !== '発送済み') c.status = 'Robot-inでキャンセルなど';
+                map.set(k, c);
+            };
+            if (!cxOrdersCache || Date.now() - cxOrdersCache.at > 300000) {
+                const d = new Date(Date.now() - 14 * 86400000);
+                const limit = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                const snap = await f.getDocs(f.query(f.collection(f.db, 'robotinOrders'), f.where('date', '>=', limit)));
+                const by = new Map();
+                snap.forEach(x => { const v = x.data(); const id = v.date + '|' + v.name; const g = by.get(id) || {}; (g[v.savedAt] = g[v.savedAt] || []).push(v); by.set(id, g); });
+                const list = [];
+                by.forEach(g => {
+                    const latest = Math.max(...Object.keys(g).map(Number)), parts = g[latest].sort((a, b) => a.part - b.part);
+                    if (parts.length !== parts[0].parts) return;
+                    try { list.push({ date: parts[0].date, rows: JSON.parse(parts.map(x => x.data).join('')).rows || [] }); } catch (e) {}
+                });
+                cxOrdersCache = { at: Date.now(), list };
+            }
+            // 列：F=受注番号(5)・H=ステータス(7)・O/AO=宛名(14/40)・AF=商品名(31)（まとまるくんと同じ）
+            cxOrdersCache.list.forEach(o => o.rows.forEach(r => add(r[5], { name: String(r[40] || r[14] || '').trim(), item: String(r[31] || '').trim(), date: o.date, code: String(r[7] || '').trim() })));
+            Object.keys(cxMap || {}).forEach(k => { const v = cxMap[k] || {}; add(v.orderNo || v.word || k, { cx: true }); });
+            return map;
+        }
+        window.cxSearch = async function(btn) {
+            const box = document.getElementById('cx_result');
+            if (!window.ShipKeys) { box.innerHTML = '<div class="text-sm text-red-600">ship-keys.js が読み込めていません。chat-reply.html と同じフォルダに ship-keys.js を置いてください。</div>'; return; }
+            const raw = [...new Set(document.getElementById('cx_nos').value.split(/[\s,、，]+/).map(v => toHalf(v).trim()).filter(v => cxKey(v).length >= 4))].slice(0, 10);
+            if (!raw.length) { box.innerHTML = '<div class="text-sm text-slate-500">受注番号を入れてください（4文字以上）</div>'; return; }
+            if (btn) { btn.disabled = true; btn.textContent = '探しています…'; }
+            box.innerHTML = '<div class="text-sm text-slate-500">探しています…</div>';
+            try {
+                const f = await loadFirestore();
+                const cxd = await f.getDoc(f.doc(f.db, 'settings', 'ship_cancels'));
+                const cxMap = (cxd.exists() && cxd.data().keys) || {};
+                // 入れた番号ごとに送り状を探す。見つからなければ、受注CSVから部分一致で探す
+                const items = [], picks = [];
+                let cands = null, candErr = '';
+                for (const w of raw) {
+                    const k = cxKey(w);
+                    const ships = [];
+                    (await f.getDocs(f.query(f.collection(f.db, 'shipments'), f.where('keys', 'array-contains', k)))).forEach(d => ships.push(Object.assign({ id: d.id }, d.data())));
+                    if (ships.length || cxMap[k]) { items.push({ word: w, key: k, ships }); continue; }
+                    if (!cands && !candErr) { try { cands = await cxCandidates(f, cxMap); } catch (e) { candErr = fsErrText(e); } }
+                    const c = cands && cands.get(k);
+                    if (c) { items.push({ word: c.orderNo, key: k, ships, cand: c }); continue; }
+                    const hit = cands ? [...cands.entries()].filter(([ck]) => ck.includes(k)) : [];
+                    if (hit.length === 1) {
+                        const [hk, hc] = hit[0], hs = [];
+                        (await f.getDocs(f.query(f.collection(f.db, 'shipments'), f.where('keys', 'array-contains', hk)))).forEach(d => hs.push(Object.assign({ id: d.id }, d.data())));
+                        items.push({ word: hc.orderNo, key: hk, ships: hs, cand: hc, fromPart: w });
+                    } else if (hit.length > 1) picks.push({ word: w, hit: hit.slice(0, 20), more: hit.length - 20 });
+                    else items.push({ word: w, key: k, ships });   // どこにもない番号（まだ受注CSVを読み込んでいない注文など）
+                }
+                // もう出荷通知CSVに出した注文か（直近7日）
+                const sent = new Map();
+                for (let i = 0; i < 7; i++) {
+                    const id = new Date(Date.now() - i * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+                    try { const nd = await f.getDoc(f.doc(f.db, 'robotinNotified', id)); if (nd.exists()) (nd.data().keys || []).forEach(x => { if (!sent.has(x)) sent.set(x, id); }); } catch (e) { break; }
+                }
+                items.forEach(it => { it.cx = cxMap[it.key] || null; it.sentOn = sent.get(cxNormSent(it.word)) || ''; });
+                cxCtx.items = items;
+                const candLine = c => c ? [c.name, c.item ? (c.item.length > 24 ? c.item.slice(0, 24) + '…' : c.item) : '', c.date ? c.date.slice(5).replace('-', '/') + '受注CSV' : ''].filter(Boolean).join('／') : '';
+                const tag = (cls, t) => `<span class="text-xs font-bold ${cls}">${esc(t)}</span>`;
+                box.innerHTML =
+                    (candErr ? `<div class="text-xs text-amber-700 mb-2">⚠ 一部の番号からは探せませんでした：${esc(candErr)}</div>` : '') +
+                    picks.map(p => `<div class="border border-slate-200 rounded-xl p-3 mt-2">
+                        <div class="text-sm font-bold">「${esc(p.word)}」を含む受注番号が ${p.hit.length + Math.max(0, p.more)}件あります</div>
+                        <div class="space-y-1 mt-2">${p.hit.map(([, c]) => `<button onclick="cxPick('${esc(c.orderNo)}')" class="btn btn-sub w-full" style="height:auto;min-height:40px;white-space:normal;justify-content:flex-start;text-align:left;padding:6px 10px">
+                            <span><b class="font-mono">${esc(c.orderNo)}</b> ${c.cx ? tag('text-red-600', 'キャンセル済み') : c.status ? tag('text-amber-700', c.status) : ''}<span class="block text-xs text-slate-500 font-normal">${esc(candLine(c))}</span></span></button>`).join('')}</div>
+                        ${p.more > 0 ? `<div class="text-xs text-slate-500 mt-1">ほか ${p.more}件。もう少し長く入れてください</div>` : ''}</div>`).join('') +
+                    items.map((it, i) => `<div class="border border-slate-200 rounded-xl p-3 mt-2">
+                        <div class="flex items-center gap-2 flex-wrap"><b class="font-mono">${esc(it.word)}</b>
+                            ${it.cx ? tag('text-red-600', 'キャンセル済み') : ''}${it.cand && it.cand.status ? tag('text-amber-700', it.cand.status) : ''}</div>
+                        ${it.fromPart ? `<div class="text-xs text-slate-500">「${esc(it.fromPart)}」から見つけた受注番号です</div>` : ''}
+                        ${it.cand && candLine(it.cand) ? `<div class="text-xs text-slate-600 mt-1">${esc(candLine(it.cand))}</div>` : ''}
+                        ${it.cx ? `<div class="text-xs text-slate-500 mt-1">${esc(String(it.cx.at || '').slice(0, 16).replace('T', ' '))} ${esc(it.cx.by || '')}</div>` : ''}
+                        ${it.sentOn ? `<div class="text-xs font-bold text-red-600 mt-1">⚠ ${esc(it.sentOn.slice(5).replace('-', '/'))}に出荷通知CSVに出し済みです。Robot-inで発送済みに移す前に、この注文のチェックを外すか、キャンセルのステータスに移してください。</div>` : ''}
+                        <div class="text-xs text-slate-500 mt-1">${it.ships.length ? '送り状：' + it.ships.map(x => `${x.carrier === 'sagawa' ? '佐川' : 'ヤマト'} ${esc(fmtTrk(x.tracking))}（${esc(shipDateStr(x.date) || x.date || '')}）${x.canceled ? '【取り消し済み】' : ''}`).join('、') : '送り状の記録はまだありません（このあと送り状を取り込んでも、出荷通知には入りません）'}</div>
+                        <div class="mt-2">${it.cx
+                            ? `<button onclick="cxSet(${i}, false, this)" class="btn btn-sub w-full" style="height:38px">↺ キャンセル済みを戻す</button>`
+                            : `<button onclick="cxSet(${i}, true, this)" class="btn w-full" style="height:40px;background:#dc2626;color:#fff">🚫 キャンセル済みにする</button>`}</div>
+                    </div>`).join('');
+            } catch (e) {
+                handleFsDenied(e);
+                box.innerHTML = `<div class="text-sm text-red-600">探せませんでした：${esc(fsErrText(e))}${e && e.code === 'permission-denied' ? '<br>Firestoreのルールで、コックピットのログインから shipments・settings/ship_cancels・shipCancels・robotinNotified・robotinOrders を読み書きできるようにしてください。' : ''}</div>`;
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = '🔍 探す'; }
+            }
+        };
+        window.cxPick = function(no) {
+            document.getElementById('cx_nos').value = no;
+            cxSearch(null);
+        };
+        window.cxSet = async function(i, on, btn) {
+            const it = cxCtx && cxCtx.items && cxCtx.items[i];
+            if (!it) return;
+            const live = it.ships.filter(x => !x.canceled);
+            if (on && !confirm(`受注番号 ${it.word} をキャンセル済みにしますか？${live.length ? `\n送り状 ${live.length}件も取り消します。` : ''}`)) return;
+            if (!on && !confirm('キャンセル済みを戻しますか？（取り消した送り状は、依頼まとめ管理で個別に戻してください）')) return;
+            btn.disabled = true;
+            btn.textContent = '保存中…';
+            try {
+                const f = await loadFirestore();
+                const b = f.writeBatch(f.db), now = new Date(), by = getStaffName(), sec = Math.floor(now / 1000);
+                b.set(f.doc(f.db, 'shipCancels', it.key), on
+                    ? { key: it.key, orderNo: it.word, canceled: true, at: now.toISOString(), atSec: sec, by, reqId: 'cockpit', roomId: String(cxCtx.roomId || ''), roomName: cxCtx.roomName || '' }
+                    : { canceled: false, uncanceledAt: now.toISOString(), uncanceledBy: by, atSec: sec }, { merge: true });
+                b.set(f.doc(f.db, 'settings', 'ship_cancels'), { keys: { [it.key]: on ? { orderNo: it.word, at: now.toISOString(), atSec: sec, by } : f.deleteField() }, updatedAt: now.toISOString() }, { merge: true });
+                if (on) live.forEach(x => b.set(f.doc(f.db, 'shipments', x.id), { canceled: true, canceledAt: now.toISOString(), canceledBy: by, canceledReqId: 'cockpit', canceledWord: it.word }, { merge: true }));
+                await b.commit();
+                showToast(on ? `${it.word} をキャンセル済みにしました` : `${it.word} のキャンセル済みを戻しました`);
+                cxSearch(null);
+            } catch (e) {
+                handleFsDenied(e);
+                alert('保存できませんでした：' + fsErrText(e));
+                btn.disabled = false;
+                btn.textContent = on ? '🚫 キャンセル済みにする' : '↺ キャンセル済みを戻す';
             }
         };
 
