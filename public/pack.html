@@ -421,10 +421,12 @@ function usBundle(no){
   return { nos:[...seen].sort((a,b) => a - b), missing:[...missing].sort((a,b) => a - b) };
 }
 const usImg = (r, cls) => r.imageUrl ? '<img class="' + cls + '" src="' + esc(r.imageUrl) + '" alt="" loading="lazy" onerror="this.outerHTML=\'<div class=&quot;' + cls + ' us-noimg&quot;>画像なし</div>\'">' : '<div class="' + cls + ' us-noimg">画像なし</div>';
+// 同じ商品かどうか（商品名で見る。商品名がないときは画像で見る）。備考・数量・画像URLが違っても、同じ商品は1枚のタイルにまとめる
+const usProdKey = r => { const n = squash(String(r.item || '').normalize('NFKC')); return n ? 'n|' + n : 'i|' + String(r.imageUrl || '').split(/[?#]/)[0] + '|' + r.no; };
 function usTiles(){
   const map = new Map();
   Object.values(US.rows).sort((a,b) => a.no - b.no).forEach(r => {
-    const k = squash(r.item) + '|' + (r.imageUrl || '') + '|' + squash(r.note) + '|' + qtyNum(r.qty);   // 備考・数量が違う注文は別のタイルにする
+    const k = usProdKey(r);
     if (!map.has(k)) map.set(k, { key:k, rows:[] });
     map.get(k).rows.push(r);
   });
@@ -480,17 +482,23 @@ function usRender(){
   const grid = '<div class="us-ghead"><b>' + (US.sel ? '送り状のバーコードを読むと照合して「箱に入れた」になります／次の商品' : '商品のPKGIDをスキャン（バーコードがない商品はタップ）') + '</b>'
     + (rows.length > 8 ? '<input id="usPf" type="search" placeholder="商品名・No.・お届け先で絞り込み" value="' + esc(US.pf) + '" autocomplete="off">' : '') + '</div>'
     + '<div class="us-grid">' + tiles.map(t => {
-      const r = t.rows[0], done = !t.todo.length && !t.stop.length;
-      const many = t.todo.length > 1 || t.todo.some(x => qtyNum(x.qty) >= 2);
+      const r = t.rows[0], done = !t.todo.length && !t.stop.length, multi = t.rows.length > 1;
+      const manyN = t.todo.filter(x => qtyNum(x.qty) >= 2).length;     // 2個以上入れる注文
+      const notes = t.todo.filter(x => String(x.note || '').trim());     // 備考がある注文
+      // 1注文：その注文の個数／同じ商品が複数の注文：残りの注文数（大きく表示）
+      const tq = done ? '✓' : multi ? '残' + t.todo.length : (qtyNum(r.qty) || 1) + '個';
       return '<button class="us-tile' + (done ? ' done' : '') + (t.stop.length ? ' stop' : '') + (t.rows.some(x => selSet.has(x.no)) ? ' sel' : '') + '" data-us="pick" data-key="' + esc(t.key) + '">'
         + usImg(r, 'us-timg')
-        + (t.rows.length > 1 ? '<span class="tc">' + t.rows.length + '注文</span>' : '')
-        + '<span class="tq' + (qtyNum(r.qty) >= 2 && !done ? ' many' : '') + '">' + (done ? '✓' : (qtyNum(r.qty) || 1) + '個') + '</span>'
+        + (multi ? '<span class="tc">同じ商品 ' + t.rows.length + '注文</span>' : '')
+        + '<span class="tq' + (!done && (multi ? manyN : qtyNum(r.qty) >= 2) ? ' many' : '') + '">' + tq + '</span>'
         + '<span class="tn">' + esc(r.item || '（商品名なし）') + '</span>'
-        + (r.note ? '<span class="tnote">📝 ' + esc(r.note) + '</span>' : '')
+        + (multi
+            ? (manyN ? '<span class="tnote">⚠ 2個以上入れる注文が ' + manyN + '件</span>' : '')
+              + (notes.length ? '<span class="tnote">📝 備考あり ' + notes.length + '件（箱を開くと見えます）</span>' : '')
+            : (r.note ? '<span class="tnote">📝 ' + esc(r.note) + '</span>' : ''))
         + (t.rows.every(hasPkg) ? '' : '<span class="tb">バーコードなし</span>')
-        + '<span class="tm">' + (t.rows.length > 1 ? t.rows.length + '注文（各' + (qtyNum(r.qty) || 1) + '個）' : 'No.' + r.no)
-        + (t.stop.length ? ' <b style="color:var(--ng)">' + esc(usStop(t.stop[0].no)) + '</b>' : done ? ' 済' : t.rows.length > 1 ? ' 残り' + t.todo.length : '') + '</span></button>';
+        + '<span class="tm">' + (multi ? t.rows.length + '注文中 済' + t.rows.filter(x => usPacked(x.no)).length : 'No.' + r.no)
+        + (t.stop.length ? ' <b style="color:var(--ng)">' + (multi ? '入れない ' + t.stop.length + '件' : esc(usStop(t.stop[0].no))) + '</b>' : done && !multi ? ' 済' : '') + '</span></button>';
     }).join('') + '</div>';
   const hadPf = document.activeElement && document.activeElement.id === 'usPf';
   $('list').innerHTML = box + grid;
@@ -507,6 +515,7 @@ $('list').addEventListener('click', async e => {
     const r = t.todo[0] || t.stop[0] || t.rows[0];
     US.sel = r.no; usRender(); window.scrollTo({ top:0, behavior:'smooth' });
     if (usStop(r.no)) { beep(false); flash(false, '⚠ No.' + r.no + 'は' + usStop(r.no), '箱に入れないでください\n（タップ・Escで閉じる）'); }
+    else if (t.todo.length > 1) flash(true, '同じ商品が ' + t.todo.length + '件', '貼る送り状をスキャンすると、その送り状の注文で「箱に入れた」になります', 1500);
     return;
   }
   if (act === 'arr') {
@@ -649,6 +658,22 @@ async function usLabelCheck(raw){
       const target = bd.nos.includes(US.sel) && !usPacked(US.sel) && !usStop(US.sel) ? US.sel : bd.nos.find(n => !usPacked(n) && !usStop(n));
       if (target) { await usPutIn(target, '✓ 送り状OK（' + (L.d.carrierName || '') + ' ' + L.trk + '）'); return true; }
       beep(true); flash(true, '✓ 送り状OK', 'No.' + bd.nos.join('、No.') + '\nこの箱の商品は入れ終わっています', 1300); usRender(); return true;
+    }
+    // 同じ商品の注文がいくつもあるとき：タイルで開いた注文（No.が一番小さい注文）と、手に取った送り状の注文がちがうことがある。
+    // 開いている箱がまだ手つかず（1注文・未梱包・送り状未照合）で、送り状の注文が同じ商品なら、送り状の注文に切り替える
+    const cur = US.rows[US.sel];
+    const curFree = cur && bd.nos.length === 1 && !bd.missing.length && !usPacked(US.sel) && !US.labeled.has(US.sel);
+    const alt = curFree ? mine.filter(n => !usPacked(n) && !usStop(n) && usProdKey(US.rows[n]) === usProdKey(cur)) : [];
+    if (alt.length) {
+      const no = alt[0], nb = usBundle(no), r = US.rows[no], q = qtyNum(r.qty) || 1;
+      US.sel = no; nb.nos.forEach(n => US.labeled.add(n));
+      const simple = nb.nos.length === 1 && !nb.missing.length && q === 1 && !String(r.note || '').trim();
+      if (simple) { await usPutIn(no, '✓ 送り状OK：' + fmt(no) + 'に切り替えました'); return true; }
+      // 数量2個以上・備考・同梱があるときは、すぐには入れない（確かめてから）
+      usRender(); window.scrollTo({ top:0, behavior:'smooth' });
+      beep(true);
+      flash(true, '送り状：' + fmt(no) + 'に切り替えました', (q >= 2 ? '⚠ 数量 ' + q + '個入れる\n' : '') + (r.note ? '📝 備考：' + String(r.note).slice(0, 80) + '\n' : '') + (nb.nos.length > 1 || nb.missing.length ? '⚠ 同梱があります\n' : '') + '確かめて「箱に入れた」（または同じ送り状をもう一度スキャン）', 2500);
+      return true;
     }
     beep(false);
     flash(false, '✕ 別の注文の送り状です', 'この送り状：' + (L.nos.length ? L.nos.map(fmt).join('、') : (L.d.name || '') + ' ' + (L.d.orderNo || '')) + '\n開いている箱：' + bd.nos.map(fmt).join('、') + '\n貼る送り状を確かめてください（タップ・Escで閉じる）');
