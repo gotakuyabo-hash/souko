@@ -148,6 +148,8 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const toHalf = s => String(s || '').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/　/g, ' ');
 const norm = s => toHalf(s).trim().toUpperCase();
+// 記号（- _ . / 空白など）を除いた形。分割くん吉原のマスタはJANを記号なしで保存しているので、シールの「ABC-123」と「ABC123」を同じものとして照合する
+const loose = s => norm(s).replace(/[^0-9A-Z]/g, '');
 
 /* ---------- QRの中身を読む： #o=受注番号&i=コード*数量,…
    ?コード:商品名*数量 ＝ マスタにあるがバーコードなし（おまけ等）、!コード:商品名*数量 ＝ マスタ未登録。どちらも目視で確認 ---------- */
@@ -212,7 +214,8 @@ async function fillImagesFromList(o) {
 async function getZaicoMap(codes) {
   const local = readLocal();
   const fresh = local && Date.now() - local.at < MAX_AGE;
-  const allFound = local && codes.every(c => local.map[norm(c)]);
+  const lset = local && new Set(Object.keys(local.map).map(loose));
+  const allFound = local && codes.every(c => local.map[norm(c)] || lset.has(loose(c)));   // 記号の有無だけ違うコードも「ある」とみなす（毎回読み直さないように）
   // 画像が取れなかったときは、1時間たったらもう一度試す
   const imgRetry = local && !local.withImg && (!local.imgTried || Date.now() - local.imgTried > 60 * 60 * 1000);
   if (fresh && allFound && !imgRetry) return local;
@@ -786,6 +789,51 @@ async function openMatEdit(){
 }
 document.addEventListener('click', e => { if (e.target && e.target.id === 'matEdit') openMatEdit(); });
 
+/* ---------- 分割くん Medicarry（QRに s=medi）：商品名・画像は medicarry_products_master から引く ----------
+   コードがJAN → そのJANのマスタ、!SKU~番号 → そのSKUのマスタの「番号」個目の商品。端末に12時間保存して使い回す */
+const MEDI_COL = 'medicarry_products_master', MEDI_LS = 'pack_medi_master_v1', MEDI_AGE = 12 * 60 * 60 * 1000;
+function mediRef(x) {
+  const c = String(x.code || '');
+  const t = c.lastIndexOf('~');
+  if (x.unknown && t > 0 && /^\d+$/.test(c.slice(t + 1))) return { key: c.slice(0, t), idx: +c.slice(t + 1) };
+  return { key: c, idx: 0 };
+}
+async function loadMedi() {
+  let cache = {};
+  try { cache = JSON.parse(localStorage.getItem(MEDI_LS) || '{}') || {}; } catch (e) {}
+  const now = Date.now();
+  const keys = [...new Set(state.items.map(x => mediRef(x).key).filter(k => k && !k.includes('/')))];
+  await authReady;
+  await Promise.all(keys.filter(k => !(cache[k] && now - cache[k].at < MEDI_AGE)).map(async k => {
+    try {
+      const d = await getDoc(doc(db, MEDI_COL, k));
+      cache[k] = { at: now, items: d.exists() ? (d.data().items || []).map(it => ({ n: String(it.jpName || ''), img: String(it.imageUrl || '') })) : [] };
+    } catch (e) { console.warn('分割くんのマスタを読めませんでした', k, e); }
+  }));
+  try { localStorage.setItem(MEDI_LS, JSON.stringify(cache)); } catch (e) {}
+  let miss = 0;
+  state.items.forEach(x => {
+    const r = mediRef(x), c = cache[r.key], it = c && c.items[r.idx];
+    if (it) { x.mname = it.n; x.mimg = it.img; } else miss++;
+  });
+  return miss;
+}
+// zaicoの写しから商品を探す（記号の有無の違いも許す）
+let zloose = null, zloosed = null;
+function zget(code) {
+  const c = norm(code);
+  if (zmap[c]) return zmap[c];
+  if (zloosed !== zmap) { zloose = {}; Object.keys(zmap).forEach(k => { const l = loose(k); if (l && !zloose[l]) zloose[l] = zmap[k]; }); zloosed = zmap; }
+  return zloose[loose(code)] || null;
+}
+// 画面・メッセージに出す商品名
+function nameOf(x) {
+  if (x.mname) return x.mname;
+  if (x.unknown) return x.name || x.code;
+  const z = zget(x.code);
+  return (z && z.t) || x.name || '';
+}
+
 /* ---------- 画面 ---------- */
 let state = parseHash();
 let zmap = {};
@@ -826,11 +874,12 @@ function render() {
   $('allokSub').textContent = state.label ? '次の検品シートのQRを読むと、次の注文に進みます' : '送り状のバーコードを読んで照合してください（そのあと次の検品シートへ）';
 
   $('list').innerHTML = state.items.map((x, i) => [x, i]).sort((a, b) => (a[0].unknown - b[0].unknown) || (a[1] - b[1])).map(([x, i]) => {
-    const z = x.unknown ? null : zmap[norm(x.code)];
-    const title = x.unknown ? (x.name || x.code) : (z && z.t ? z.t : '（zaicoに見つかりません）');
-    const img = x.unknown
-      ? `<div class="noimg" style="font-size:40px;">${x.kind === 'nobc' ? '🎁' : '❓'}</div>`
-      : (z && z.img ? `<img src="${esc(z.img)}" alt="" loading="lazy">` : '<div class="noimg">画像なし</div>');
+    const z = x.unknown ? null : zget(x.code);
+    const title = nameOf(x) || (state.src === 'medi' ? '（分割くんのマスタに見つかりません）' : '（zaicoに見つかりません）');
+    const imgUrl = x.mimg || (z && z.img) || '';
+    const img = imgUrl ? `<img src="${esc(imgUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+      : x.unknown ? `<div class="noimg" style="font-size:40px;">${x.kind === 'nobc' ? '🎁' : '❓'}</div>`
+      : '<div class="noimg">画像なし</div>';
     const cls = ['item', x.scanned === x.qty ? 'done' : '', x.scanned > x.qty ? 'over' : '', x.unknown ? 'unknown' : ''].join(' ');
     const left = x.qty - x.scanned;
     // どの商品も手で確認できる（シールが貼っていない・読めない商品があるため）。バーコードがある商品はスキャンが基本なので控えめなボタンにする
@@ -842,7 +891,7 @@ function render() {
     if (x.scanned > 0) btns.push(`<button class="manual undo" data-i="${i}" data-n="-1">1つ戻す</button>`);
     const manual = btns.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">${btns.join('')}</div>` : '';
     const manualNote = !x.unknown && x.manual ? `<div class="code">うち手で確認 ${x.manual} 個</div>` : '';
-    const tag = x.kind === 'nobc' ? '<span style="display:inline-block;font-size:11px;font-weight:700;background:#d68910;color:#fff;border-radius:4px;padding:1px 6px;margin-bottom:3px;">バーコードなし・目で確認</span><br>'
+    const tag = (x.kind === 'nobc' || (x.kind === 'unreg' && x.mname)) ? '<span style="display:inline-block;font-size:11px;font-weight:700;background:#d68910;color:#fff;border-radius:4px;padding:1px 6px;margin-bottom:3px;">バーコードなし・目で確認</span><br>'
               : x.kind === 'unreg' ? '<span style="display:inline-block;font-size:11px;font-weight:700;background:#c0392b;color:#fff;border-radius:4px;padding:1px 6px;margin-bottom:3px;">マスタ未登録・目で確認</span><br>' : '';
     return `<div class="${cls}">
       ${img}
@@ -903,7 +952,11 @@ function findItem(code) {
   const cands = [c];
   if (/^\d{13}$/.test(c) && c.startsWith('0')) cands.push(c.slice(1));   // UPC-A を EAN-13 として読んだとき
   if (/^\d{12}$/.test(c)) cands.push('0' + c);
-  return state.items.find(x => !x.unknown && cands.includes(norm(x.code)));
+  const hit = state.items.find(x => !x.unknown && cands.includes(norm(x.code)));
+  if (hit) return hit;
+  // 記号（ハイフンなど）の有無だけが違うとき
+  const l = loose(code);
+  return l ? state.items.find(x => !x.unknown && loose(x.code) === l) || null : null;
 }
 function check(code) {
   const raw = String(code || '').trim();
@@ -931,7 +984,7 @@ function check(code) {
       return next.then(ok2 => {
         if (ok2) return;
         beep(false);
-        const z = zmap[norm(raw)];
+        const z = zget(raw);
         const lg = !authUser && /^\D?\d{10,14}\D?$/.test(raw.replace(/\s/g, '')) ? '\n※ 送り状の照合にはログインが必要です（画面下の「ログイン」から）' : '';
         flash(false, '✕ この注文の商品ではありません', (z && z.t ? z.t + '　' : '') + '読んだコード：' + raw + lg + '\n（タップ・Escで閉じる）');
       });
@@ -941,14 +994,14 @@ function check(code) {
   if (it.scanned >= it.qty) {
     it.scanned++;
     beep(false);
-    flash(false, '✕ 数が多いです', `${zmap[norm(it.code)]?.t || it.code}\n必要 ${it.qty} 個 → ${it.scanned} 個読みました（タップ・Escで閉じる）`);
+    flash(false, '✕ 数が多いです', `${nameOf(it) || it.code}\n必要 ${it.qty} 個 → ${it.scanned} 個読みました（タップ・Escで閉じる）`);
     afterChange();
     return;
   }
   it.scanned++;
   beep(true);
   const left = state.items.every(x => x.scanned === x.qty);
-  flash(true, left ? '✓ 梱包OK' : '✓ OK', `${zmap[norm(it.code)]?.t || it.code}　${it.scanned}/${it.qty}`, left ? 1500 : 600);
+  flash(true, left ? '✓ 梱包OK' : '✓ OK', `${nameOf(it) || it.code}　${it.scanned}/${it.qty}`, left ? 1500 : 600);
   afterChange();
 }
 // まとまるくんの検品シートの注文：送り状を読んだら、その受注番号の送り状か確かめる
@@ -1024,7 +1077,7 @@ const PACK_FEES = [
 function packFeesOf(){
   const out = {};
   state.items.forEach(x => {
-    const title = String(x.unknown ? (x.name || '') : ((zmap[norm(x.code)] || {}).t || '')).normalize('NFKC');
+    const title = String(nameOf(x) || '').normalize('NFKC');
     PACK_FEES.forEach(f => {
       const hit = f.codes.some(c => norm(c) === norm(x.code)) || f.words.some(w => title.includes(String(w).normalize('NFKC')));
       if (hit) out[f.id] = (out[f.id] || 0) + (Number(x.qty) || 1);
@@ -1104,7 +1157,7 @@ function renderHold(allOk){
 }
 async function holdSet(){
   const k = cxKey(state.order);
-  const missing = state.items.filter(x => x.scanned < x.qty).map(x => ({ code: x.code, name: (x.unknown ? x.name : (zmap[norm(x.code)] && zmap[norm(x.code)].t)) || x.code, need: x.qty, got: x.scanned }));
+  const missing = state.items.filter(x => x.scanned < x.qty).map(x => ({ code: x.code, name: nameOf(x) || x.code, need: x.qty, got: x.scanned }));
   if (!confirm('受注番号 ' + state.order + ' を欠品で保留にします。\n' + missing.map(m => '・' + m.name + '：' + m.got + '/' + m.need).join('\n') + '\n\n出荷通知CSVには入らなくなります。商品は箱から出して、送り状と一緒に保管してください。')) return;
   try {
     const now = new Date();
@@ -1295,6 +1348,13 @@ async function start() {
     $('list').after(n);
     $('loginBtnOld').onclick = () => { const p = new GoogleAuthProvider(); p.setCustomParameters({ prompt:'select_account' }); signInWithPopup(auth, p).then(() => n.remove()).catch(err => { if (!/popup-closed|cancelled-popup/.test(err.code || '')) alert('ログインできませんでした：' + err.message); }); };
   });
+  if (state.src === 'medi') {   // 分割くん Medicarry の商品は zaico にないので、分割くんのマスタから名前・画像を出す（zaicoは読まない）
+    try {
+      const miss = await loadMedi();
+      $('cacheNote').textContent = miss ? '※ 分割くんのマスタに見つからない商品が ' + miss + ' 件あります（照合はできます）' : '';
+    } catch (e) { $('cacheNote').textContent = '※ 分割くんのマスタを読めませんでした：' + e.message + '（照合はできます）'; }
+    render(); keepFocus(); return;
+  }
   try {
     const z = await getZaicoMap(state.items.filter(x => !x.unknown).map(x => x.code));
     zmap = z.map || {};

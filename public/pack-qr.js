@@ -17,7 +17,7 @@
 
    使い方
      <script src="pack-qr.js"></script>
-     PackQr.parse(location.hash)          → { order, items, us, nos, trk, mat, skus, cnt, cntName }
+     PackQr.parse(location.hash)          → { order, items, us, nos, trk, mat, skus, cnt, cntName, src }
      PackQr.sheetHash(sheet, PACK_URL)    → 依頼くん・ラザダくんの検品シート1件分の中身
      PackQr.printSheets(sheets, 見出し, PACK_URL)   → A4の検品シートを印刷
    ============================================================= */
@@ -27,7 +27,7 @@
 
   function parse(hash) {
     const h = String(hash || '').replace(/^#/, '');
-    const out = { order: '', items: [], us: '', nos: [], trk: '', mat: '', skus: [], cnt: '', cntName: '' };
+    const out = { order: '', items: [], us: '', nos: [], trk: '', mat: '', skus: [], cnt: '', cntName: '', src: '' };
     let names = null;
     h.split('&').forEach(part => {
       const eq = part.indexOf('=');
@@ -35,6 +35,7 @@
       const k = part.slice(0, eq), v = part.slice(eq + 1);
       if (k === 'o') out.order = safeDecode(v);
       if (k === 'u') out.us = safeDecode(v);
+      if (k === 's') out.src = safeDecode(v).trim();   // 作った側（medi＝分割くん Medicarry：名前・画像は medicarry_products_master から）
       if (k === 'n') out.nos = [...new Set(v.split(',').map(Number).filter(Boolean))];
       if (k === 't') { out.trk = safeDecode(v); names = v.split(',').map(safeDecode); }
       if (k === 'k') out.skus = [...new Set(v.split(',').map(safeDecode).map(x => x.trim()).filter(Boolean))].slice(0, 30);   // この注文のSKU（資材を直すとき用）

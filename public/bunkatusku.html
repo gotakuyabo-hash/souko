@@ -1808,6 +1808,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
             if (!processedDataRows.length) return;
             if (!confirmIfUnmatched()) return;
             await fillAutoJan();
+            try { if (!zaicoMap) await loadZaico(false); } catch (e) { console.warn('zaicoを読めませんでした', e); }   // QRに商品名を入れるか決めるため（端末に保存したものを使い回す）
             const area = document.getElementById('inspectionPrintArea');
             area.innerHTML = '';
             let map = {};
@@ -1874,15 +1875,28 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 const key = jan ? jan : '?' + (r.sku || r.lookupKey || '').slice(0, 40) + '\u0000' + String(r.jpName || '').slice(0, 30);
                 sum.set(key, (sum.get(key) || 0) + r.baseQty * r.multiplier);
             });
-            const enc = s => encodeURIComponent(s).replace(/[*,:]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-            const items = [...sum].map(([k, q]) => {
+            const enc = s => encodeURIComponent(s).replace(/[!'()*~,:]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());   // スキャナの配列違いで化けやすい記号も % にする
+            // JANの商品名（zaicoにない商品でも梱包くんに名前を出すため、t= に同じ順番で入れる）
+            const janName = new Map();
+            //   QRが細かくならないよう、zaicoにある商品（梱包くんがzaicoから名前を出せる）には入れない
+            rows.forEach(r => { const jan = r.jan || r.autoJan || ''; if (jan && !janName.has(jan) && zaicoMap && !zaicoMap[normJan(jan)]) janName.set(jan, String(r.jpName || '')); });
+            const list = [...sum];
+            const items = list.map(([k, q]) => {
                 if (!k.startsWith('?')) return enc(k) + '*' + q;
                 const [code, name] = k.slice(1).split('\u0000');
                 return '?' + enc(code || name) + ':' + enc(name) + '*' + q;
             }).join(',');
             // l=追跡番号：梱包くんで、貼るShopeeの送り状がこの注文のものか照合する
             const trk = String((rows.find(r => String(r.trackingNum ?? '').trim()) || {}).trackingNum ?? '').trim();
-            return `${PACK_URL}#o=${encodeURIComponent(sn)}${trk ? '&l=' + encodeURIComponent(trk) : ''}&i=${items}`;
+            const base = `${PACK_URL}#o=${encodeURIComponent(sn)}${trk ? '&l=' + encodeURIComponent(trk) : ''}&i=${items}`;
+            // 長くなりすぎるとQRが細かくなるので、商品名を短く → それでも長ければ商品名なし
+            if (!janName.size) return base;   // 名前を入れる商品がなければ t= は付けない（今までと同じ大きさのQR）
+            for (const n of [20, 12, 6]) {
+                const t = list.map(([k]) => k.startsWith('?') ? '' : enc([...(janName.get(k) || '').replace(/\s+/g, ' ').trim()].slice(0, n).join(''))).join(',');
+                const u = base + '&t=' + t;
+                if (u.length <= 900) return u;
+            }
+            return base;
         }
 
         // マスタにJANがない商品：商品名の「（JAN：9144）」の数字で終わるzaicoのコードが1つだけなら、それを使う
