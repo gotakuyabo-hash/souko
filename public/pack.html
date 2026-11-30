@@ -391,6 +391,7 @@ async function usStart(){
       snap.forEach(d => { US.flags[Number(d.id)] = d.data(); });
     }
     US.sel = null; US.pf = ''; US.labeled = new Set();
+    if (!state.trk && state.nos.length === 1 && US.rows[state.nos[0]]) US.sel = state.nos[0];   // No.を1件だけ入れて開いたとき：その注文をそのまま開く
     await usLoadCodes();
     const lost = state.nos.filter(n => !US.rows[n]);
     $('cacheNote').textContent = (lost.length ? '※ シートに見つからないNo.：' + lost.join('、') + '　' : '') + (US.extraNote || '');
@@ -473,7 +474,7 @@ function usRender(){
                   : r.arrivedAt ? '<div class="code" style="margin-top:6px">入荷日：' + esc(md(r.arrivedAt)) + '（入力済み）</div>'
                   : '<button class="btn ghost" style="width:100%;margin-top:6px" data-us="arr" data-no="' + r.no + '">入荷日だけ入れる（' + esc(stop) + '）</button>')
                + (/^(出荷保留|問い合わせ中)$/.test(stop) ? '<button class="btn ghost" style="width:100%;margin-top:6px;border-color:var(--warn);color:var(--warn)" data-us="release" data-no="' + r.no + '">' + esc(stop) + 'を解除して箱に入れる</button>' : '')
-               : p ? '<div style="display:flex;gap:8px;align-items:center"><b style="color:var(--ok)">✓ 入れた</b><button class="manual undo" data-us="undo" data-no="' + r.no + '">戻す</button></div>'
+               : p ? '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="color:var(--ok)">✓ 入れた</b>' + usPackWhen(f.pack) + '<button class="manual undo" data-us="undo" data-no="' + r.no + '">戻す</button></div>'
                : '<button class="btn" style="width:100%;margin-top:6px" data-us="in" data-no="' + r.no + '">箱に入れた</button>')
             + '</div></div>';
         }).join('') + '</div>';
@@ -568,6 +569,12 @@ async function usPutIn(no, note){
   } else flash(true, '✓ No.' + no + ' 入れた', note + '同梱のほかの商品も入れてください', 1200);
   usRender(); keepFocus();
   return true;
+}
+// 「箱に入れた」日時（と入れた人）
+function usPackWhen(p){
+  const d = p && p.at ? new Date(p.at) : null; if (!d || isNaN(d)) return '';
+  const hm = d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0');
+  return '<span class="code">' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm + (p.by ? '　' + esc(String(p.by).split('@')[0]) : '') + '</span>';
 }
 async function usSetPack(no, done){
   const now = new Date().toISOString(), email = (authUser && authUser.email) || '';
@@ -706,9 +713,20 @@ function usFindPkg(code){
   if (!hits.length) { const z = norm(code); if (z) hits = Object.values(US.rows).filter(r => US.codeOf[r.no] && US.codeOf[r.no] === z); }
   return hits.sort((a,b) => a.no - b.no);
 }
+// No.を手で入れたとき（「1234」「No.1234」「1234 1235」）→ No.の一覧。No.でなければ null
+function usNosOf(raw){
+  const t = String(raw || '').normalize('NFKC').trim();
+  if (!/^(?:No\.?\s*)?\d{3,6}(?:[\s,、，]+(?:No\.?\s*)?\d{3,6})*$/i.test(t)) return null;
+  return [...new Set(t.match(/\d{3,6}/g).map(Number))];
+}
+// 開いていない注文のNo.なら、そのNo.の注文を開く（梱包済みかどうかの確認にも使う。出荷済みも出る）
+function usOpenNos(nos){ openOrder('u=' + encodeURIComponent(usClient()) + '&n=' + nos.join(',')); }
 function usCheck(raw){
-  const m = String(raw).normalize('NFKC').trim().match(/^(?:No\.?)?\s*0*(\d{3,6})$/i);
-  if (m && US.rows[Number(m[1])]) { US.sel = Number(m[1]); usRender(); window.scrollTo({ top:0, behavior:'smooth' }); return; }
+  const nos = usNosOf(raw);
+  if (nos) {
+    if (nos.length === 1 && US.rows[nos[0]]) { US.sel = nos[0]; usRender(); window.scrollTo({ top:0, behavior:'smooth' }); return; }
+    usOpenNos(nos); return;
+  }
   const hits = usFindPkg(raw);
   if (!hits.length) {
     // PKGIDでなければ、送り状 → 次の荷物の倉庫追跡番号 の順に探す
@@ -988,6 +1006,8 @@ function check(code) {
   if (!raw) return;
   if (state.us) { usCheck(raw); return; }
   if (!state.items.length) {
+    const nos = usNosOf(raw);
+    if (nos) { usOpenNos(nos); return; }   // 何も開いていないときにNo.を入れた → 配送管理アプリ（USくん）の注文を開く
     usTryTracking(raw).then(async ok => {
       if (ok) return;
       // 送り状を読んだ場合は、どの注文の送り状かを出す（照合は検品シートを開いてから）
