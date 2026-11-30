@@ -747,9 +747,21 @@
             }
             return s;
         }
-        async function callApi(action, params = {}) {
+        async function callApi(action, params = {}, opt = {}) {
             const body = Object.assign({}, params, { action: action, account: getAccount(), secret: getSecret() });
-            const res = await fetch(GAS_URL, { method: "POST", body: JSON.stringify(body) });
+            // opt.timeoutMs を指定したときは、その時間で打ち切る（「読み込み中」のまま固まらないように）
+            const ctrl = opt.timeoutMs ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => ctrl.abort(), opt.timeoutMs) : null;
+            let res;
+            try {
+                res = await fetch(GAS_URL, { method: "POST", body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined });
+            } catch (e) {
+                if (e && e.name === 'AbortError') throw new Error(`${Math.round(opt.timeoutMs / 1000)}秒待っても応答がありませんでした。少し待ってからもう一度お試しください`);
+                throw new Error("通信できませんでした（電波・ネット接続を確認してください）");
+            } finally {
+                if (timer) clearTimeout(timer);
+            }
+            if (!res.ok) throw new Error(`サーバーエラー（${res.status}）`);
             const data = await res.json();
             if (data.code === "auth") {
                 localStorage.removeItem(SECRET_KEY);
@@ -1064,7 +1076,7 @@
                 </div>`;
             openSheet('sheetActions');
             try {
-                const data = await callApi("get_seller_info", { chatwork_id: misshipCtx.roomName });
+                const data = await callApi("get_seller_info", { chatwork_id: misshipCtx.roomName }, { timeoutMs: 45000 });
                 const s = data.seller || {};
                 const k = document.getElementById('ms_kanri'), sh = document.getElementById('ms_shop');
                 if (k && !k.value) k.value = s.error ? '' : (s.kanriNo || '');
@@ -1128,7 +1140,7 @@
             openSheet('sheetActions');
             // セラー情報を自動で入れる
             try {
-                const data = await callApi("get_seller_info", { chatwork_id: billingCtx.roomName });
+                const data = await callApi("get_seller_info", { chatwork_id: billingCtx.roomName }, { timeoutMs: 45000 });
                 const s = data.seller || {};
                 const k = document.getElementById('bl_kanri'), sh = document.getElementById('bl_shop');
                 if (k && !k.value) k.value = s.error ? '' : (s.kanriNo || '');
@@ -1778,7 +1790,7 @@
             document.getElementById('sellerModalKanriNo').textContent = "読込中…";
             openSheet('modalSellerInfo');
             try {
-                const data = await callApi("get_seller_info", { chatwork_id: keyword });
+                const data = await callApi("get_seller_info", { chatwork_id: keyword }, { timeoutMs: 45000 });
                 if (!data.seller || data.seller.error) {
                     document.getElementById('sellerModalKanriNo').textContent = "見つかりませんでした";
                     return;
@@ -1801,8 +1813,11 @@
                         <span class="text-base font-bold select-all text-right">${esc(ex.value)}${ex.manual ? `<span class="block text-[11px] font-bold text-violet-700">✎手動修正${ex.note ? `：${esc(ex.note)}` : ''}</span>` : ''}</span>
                     </div>`).join('');
             } catch (e) {
-                alert("取得失敗: " + e.message);
-                closeAllModals();
+                // 閉じずに、画面の中に理由を出す（「読込中…」のまま止まって見えないように）
+                document.getElementById('sellerModalKanriNo').textContent = "取得できませんでした";
+                document.getElementById('sellerModalSheet').textContent = '';
+                document.getElementById('sellerModalExtras').innerHTML = `<div class="text-sm text-red-600">${esc(e.message)}</div>
+                    <button onclick="fetchSellerInfo('${roomId}')" class="btn btn-sub w-full">🔄 もう一度読み込む</button>`;
             }
         };
 

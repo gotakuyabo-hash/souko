@@ -1172,7 +1172,7 @@ async function readSheetValues(spreadsheetId, sheetName) {
   const client = await sheetsAuth.getClient();
   const url = "https://sheets.googleapis.com/v4/spreadsheets/" + spreadsheetId + "/values/"
     + encodeURIComponent("'" + sheetName.replace(/'/g, "''") + "'") + "?valueRenderOption=FORMATTED_VALUE";
-  const res = await client.request({ url });
+  const res = await client.request({ url, timeout: 20000 });   // 20秒で打ち切る（固まって「読み込み中」のままにならないように）
   return (res.data && res.data.values) || [];
 }
 
