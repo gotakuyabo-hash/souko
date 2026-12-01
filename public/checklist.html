@@ -2191,11 +2191,12 @@ function paintReqBadges() {
 }
 
 // 依頼まとめ管理と同じ数え方（アプリで完了にした操作を、シート反映前でも優先）
-function iraiCount(reqs, acts) {
+// 依頼くんで「取り消し」にした依頼（settings/irai_cancel）も、対応済と同じく未対応から外す
+function iraiCount(reqs, acts, cancels = {}) {
   const out = {}; const today = todayJST();
   reqs.forEach((r, id) => {
     const a = acts.get(id);
-    const done = a ? a.done : r.done;
+    const done = cancels[id] ? true : (a ? a.done : r.done);
     const f = out[r.form] ||= { pending: 0, today: 0 };
     if (!done) f.pending++;
     if (r.t && new Date(r.t).toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' }) === today) f.today++;
@@ -2218,12 +2219,13 @@ async function watchIraiLive() {
   const user = await signedInUser();
   if (!user) return;
   const reqs = new Map(), acts = new Map();
-  const loaded = { reqs: false, acts: false };
+  const loaded = { reqs: false, acts: false, cancels: false };
+  let cancels = {};
   let saveTimer = null, lastSaved = '';
   const unsubs = [];
   const update = () => {
-    if (!loaded.reqs || !loaded.acts) return;
-    REQ.data = iraiCount(reqs, acts); REQ.live = true; REQ.error = false;
+    if (!loaded.reqs || !loaded.acts || !loaded.cancels) return;
+    REQ.data = iraiCount(reqs, acts, cancels); REQ.live = true; REQ.error = false;
     paintReqBadges();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -2250,6 +2252,11 @@ async function watchIraiLive() {
     snap.docChanges().forEach(c => c.type === 'removed' ? acts.delete(c.doc.id) : acts.set(c.doc.id, c.doc.data()));
     loaded.acts = true; update();
   }, fail));
+  // 取り消した依頼（依頼くんと同じドキュメント。読み取りは1件だけ）
+  unsubs.push(onSnapshot(doc(db, 'settings', 'irai_cancel'), d => {
+    cancels = (d.data() || {}).ids || {};
+    loaded.cancels = true; update();
+  }, e => { console.warn('irai_cancel', e); loaded.cancels = true; update(); }));
   // 日付が変わったら「今日」の件数を数え直す
   setInterval(update, 10 * 60 * 1000);
 }
