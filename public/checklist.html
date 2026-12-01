@@ -1447,29 +1447,43 @@ async function teishaOut(orderNo) {
 
   TEISHA.busy = orderNo; renderTeisha();
   try {
-    const data = await lzReadCache(seller.id).catch(() => null);
-    if (!data) throw new Error('定者さんの在庫を読めませんでした。Lazadaくんで定者さんのシートを一度開いてから、もう一度押してください');
-    if ((data.manual || []).some(m => String(m.note || '').indexOf(orderNo) >= 0)) {
-      await setDoc(doc(db, 'settings', 'teisha_outs'), { orders: { [orderNo]: { at: new Date().toISOString(), by: user.email || '', via: 'lazada' } } }, { merge: true });
-      toast('この注文は、Lazadaくんでもう出庫済みでした');
-      return;
-    }
+    const data = await lzRun(user, seller.sheetId, 'getData', []);
+    if (!data || !Array.isArray(data.manual)) throw new Error('定者さんの最新の手動出庫記録を読めませんでした。時間をおいて再度お試しください');
     const names = new Map();
     (data.stock || []).concat(data.inbound || []).forEach(r => { const c = normCode(r.code); if (c && !names.has(c)) names.set(c, String(r.name || '').trim()); });
     const lines = teishaLines(x).map(l => ({ ...l, name: names.get(l.code) || '' }));
     const ok = lines.filter(l => l.name), ng = lines.filter(l => !l.name);
     if (!ok.length) throw new Error('備考の商品コード（' + lines.map(l => l.code).join('・') + '）が、定者さんの在庫に見つかりません。Lazadaくんの「手動出庫」から記録してください');
 
+    const note = 'ShopeeMate ' + orderNo;
+    const existing = new Map();
+    data.manual.forEach(m => {
+      if (String(m.note || '').trim() !== note) return;
+      const code = normCode(m.code);
+      if (!code) return;
+      if (!existing.has(code)) existing.set(code, []);
+      existing.get(code).push(Number(m.qty));
+    });
+    const alreadyDone = [], pending = [];
+    for (const l of ok) {
+      const previous = existing.get(l.code) || [];
+      if (previous.length) {
+        if (previous.some(qty => qty !== l.qty)) throw new Error(`${l.code} はこの注文ですでに別の数量で出庫されています。Lazadaくんの手動出庫記録を確認してください`);
+        alreadyDone.push({ code: l.code, name: l.name, qty: l.qty });
+      } else pending.push(l);
+    }
+
     const sm = teishaStockMap(data);
     const stTxt = c => { const n = sm.get(c); return n == null ? '' : n <= 0 ? '・無在庫' : `・在庫 ${n}`; };
-    const msg = `注文 ${orderNo} の分を、定者さんの在庫から出庫します。\n\n` + ok.map(l => `・${l.name} ×${l.qty}（${l.code}${stTxt(l.code)}）`).join('\n')
+    const msg = `注文 ${orderNo} の分を、定者さんの在庫から出庫します。\n\n` + pending.map(l => `・${l.name} ×${l.qty}（${l.code}${stTxt(l.code)}）`).join('\n')
+      + (alreadyDone.length ? `\n\nすでに出庫済みのためスキップ：${alreadyDone.map(l => l.code).join('・')}` : '')
       + (ng.length ? '\n\n※在庫に見つからないコードは出庫しません：' + ng.map(l => l.code).join('、') : '')
-      + (ok.some(l => sm.has(l.code) && l.qty > sm.get(l.code)) ? '\n\n⚠ 在庫より多く出庫する商品があります' : '');
-    if (!(await confirmAsync(msg, '出庫する'))) return;
+      + (pending.some(l => sm.has(l.code) && l.qty > sm.get(l.code)) ? '\n\n⚠ 在庫より多く出庫する商品があります' : '');
+    if (pending.length && !(await confirmAsync(msg, '出庫する'))) return;
 
-    const done = [];
-    for (const l of ok) {
-      const rec = { code: l.code, name: l.name, qty: l.qty, date: todayJST(), dest: 'Shopee', staff: 'チェックリスト', note: 'ShopeeMate ' + orderNo };
+    const done = [...alreadyDone];
+    for (const l of pending) {
+      const rec = { code: l.code, name: l.name, qty: l.qty, date: todayJST(), dest: 'Shopee', staff: 'チェックリスト', note };
       await lzRun(user, seller.sheetId, 'addManualOut', [rec]);
       done.push({ code: l.code, name: l.name, qty: l.qty });
     }
