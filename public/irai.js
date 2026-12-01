@@ -546,11 +546,27 @@ async function listenReqs(denied) {
   } catch (e) { console.warn('依頼の件数を確かめられなかったため、全件を読み込みます', e); }
   if (!S.user) return;   // 確かめている間にログアウトした
   S.narrow = narrow; S.allLoaded = !narrow;
-  const reqQ = narrow ? query(reqCol, or(where('done', '==', false), where('t', '>=', since))) : reqCol;
   const actQ = narrow ? query(actCol, where('at', '>=', actSince)) : actCol;
   // 絞り込み中に「範囲から外れた」（対応済になって古くなった）ものは消す。過去分を読み込んだあとは残しておく
   const apply = (map, c) => c.type === 'removed' ? (S.allLoaded && S.narrow ? null : map.delete(c.doc.id)) : map.set(c.doc.id, c.doc.data());
-  S.unsubs.push(onSnapshot(reqQ, snap => { snap.docChanges().forEach(c => apply(S.reqs, c)); S.loaded.reqs = true; render(); }, denied));
+  if (narrow) {
+    // 「未対応」と「直近」を別々に読んで合わせる（or() でまとめるとFirestoreの複合インデックスが必要になり、読み込めなかった）
+    const inQ = [new Set(), new Set()], ready = [false, false];
+    const watch = (q, i) => onSnapshot(q, snap => {
+      snap.docChanges().forEach(c => {
+        const id = c.doc.id;
+        if (c.type === 'removed') {
+          inQ[i].delete(id);
+          if (!inQ[1 - i].has(id) && !(S.allLoaded && S.narrow)) S.reqs.delete(id);
+        } else { inQ[i].add(id); S.reqs.set(id, c.doc.data()); }
+      });
+      ready[i] = true; if (ready[0] && ready[1]) { S.loaded.reqs = true; render(); }
+    }, denied);
+    S.unsubs.push(watch(query(reqCol, where('done', '==', false)), 0));
+    S.unsubs.push(watch(query(reqCol, where('t', '>=', since)), 1));
+  } else {
+    S.unsubs.push(onSnapshot(reqCol, snap => { snap.docChanges().forEach(c => apply(S.reqs, c)); S.loaded.reqs = true; render(); }, denied));
+  }
   S.unsubs.push(onSnapshot(actQ, snap => { snap.docChanges().forEach(c => apply(S.acts, c)); S.loaded.acts = true; render(); }, denied));
 }
 // 「過去分も読み込む」：それより前の依頼と操作記録を1回だけ読む（見終わっても読み直さない）

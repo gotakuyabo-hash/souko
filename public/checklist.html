@@ -2244,10 +2244,18 @@ async function watchIraiLive() {
   // （以前は全件を読んでいた。done は true/false、t は受付時刻の数字で同期GASが必ず書いている）
   const [ty, tm, td] = todayJST().split('-').map(Number);
   const since = Date.UTC(ty, tm - 1, td) - 9 * 3600000 - 86400000;   // 日本時間の昨日0時
-  unsubs.push(onSnapshot(query(collection(db, 'irai_requests'), or(where('done', '==', false), where('t', '>=', since))), snap => {
-    snap.docChanges().forEach(c => c.type === 'removed' ? reqs.delete(c.doc.id) : reqs.set(c.doc.id, c.doc.data()));
-    loaded.reqs = true; update();
-  }, fail));
+  // or() でまとめると複合インデックスが必要で読み込めなかったので、「未対応」と「昨日以降」を別々に読んで合わせる
+  const inQ = [new Set(), new Set()], ready = [false, false];
+  const watchReq = (q, i) => onSnapshot(q, snap => {
+    snap.docChanges().forEach(c => {
+      const id = c.doc.id;
+      if (c.type === 'removed') { inQ[i].delete(id); if (!inQ[1 - i].has(id)) reqs.delete(id); }
+      else { inQ[i].add(id); reqs.set(id, c.doc.data()); }
+    });
+    ready[i] = true; if (ready[0] && ready[1]) { loaded.reqs = true; update(); }
+  }, fail);
+  unsubs.push(watchReq(query(collection(db, 'irai_requests'), where('done', '==', false)), 0));
+  unsubs.push(watchReq(query(collection(db, 'irai_requests'), where('t', '>=', since)), 1));
   unsubs.push(onSnapshot(collection(db, 'irai_actions'), snap => {
     snap.docChanges().forEach(c => c.type === 'removed' ? acts.delete(c.doc.id) : acts.set(c.doc.id, c.doc.data()));
     loaded.acts = true; update();
