@@ -23,6 +23,15 @@ async function requireAppUser(req, res) {
     try {
         if (!token) throw new Error("no token");
         const decoded = await admin.auth().verifyIdToken(String(token));
+        // 合言葉ログイン（コックピット・着払い伝票スキャナーなどの通行証）はメールがない。
+        // 同じパソコンでそれらを開くと、まとまるくんもこのログインになるので、社内の人として通す
+        if (decoded.cockpit === true) {
+            if (SHOP_EDIT_ALLOWED_EMAILS.length || SHOP_EDIT_ALLOWED_DOMAINS.length) {
+                res.status(403).json({ success: false, error: "合言葉ログインではzaicoを使えません。Googleでログインし直してください" });
+                return null;
+            }
+            return "合言葉ログイン:" + String(decoded.uid || "");
+        }
         email = String(decoded.email || "").toLowerCase();
         if (!email || decoded.email_verified === false) throw new Error("no email");
     } catch (e) {
