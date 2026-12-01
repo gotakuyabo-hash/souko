@@ -40,7 +40,7 @@ const isHokanOut = r => HOKAN_FORMS.includes(r.form) &&
 // =========================================
 
 const FORM_ORDER = [['shopee', 'Shopee'], ['domestic', '国内EC'], ['rs', '注文配送']];
-const S = { cancels: {}, sellers: new Map(), lots: new Map(), skip: {}, lotsErr: '', view: 'req', sq: '', sfilter: 'have', billMonth: '', reqs: new Map(), acts: new Map(), form: 'all', status: 'open', type: 'all', q: '', limit: 100, user: null, unsubs: [], loaded: { reqs: false, acts: false } };
+const S = { packPlans: {}, cancels: {}, sellers: new Map(), lots: new Map(), skip: {}, lotsErr: '', view: 'req', sq: '', sfilter: 'have', billMonth: '', reqs: new Map(), acts: new Map(), form: 'all', status: 'open', type: 'all', q: '', limit: 100, user: null, unsubs: [], loaded: { reqs: false, acts: false } };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DAY = 86400000;
@@ -146,6 +146,104 @@ function planOut(r, items) {
     if (need) return null;
   }
   return [...plan].map(([id, qty]) => ({ id, qty }));
+}
+
+// ---------- 検品書で出庫（梱包くんで梱包OKになったら出庫する予約） ----------
+// 依頼くんで出す商品と数量を決めて検品書を印刷 → 予約として settings/hokan_pack の plans.{番号} に保存（在庫はまだ減らさない）
+// → 梱包くん（pack.html）で検品書のQRを読み、全部そろって「梱包OK」になったら、予約どおりに出庫する
+//   （保管品出荷依頼の予約なら、依頼も「完了」にする）
+// 番号：保管品出荷依頼は r_{依頼ID}、保管在庫タブの「検品書で出庫」は m_{ランダム}
+const PACK_DOC = () => doc(db, 'settings', 'hokan_pack');
+const jstTime = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+const PACK_KEEP_DAYS = 30;   // 出庫済み・取り消した予約は、この日数で消す
+const planIdOfReq = reqId => 'r_' + String(reqId).replace(/[^\w\-]/g, '');
+const pendingPlans = () => Object.entries(S.packPlans).filter(([, p]) => p && p.status === 'pending').map(([id, p]) => ({ id, ...p }));
+const reqPlan = r => { const p = S.packPlans[planIdOfReq(r.id)]; return p && p.status === 'pending' ? { id: planIdOfReq(r.id), ...p } : null; };
+// 梱包待ちで押さえている数（exceptId の予約は数えない）
+const reservedOf = (lotId, exceptId) => pendingPlans().filter(p => p.id !== exceptId)
+  .reduce((s, p) => s + (p.items || []).filter(it => it.lotId === lotId).reduce((a, it) => a + (Number(it.qty) || 0), 0), 0);
+const freeOf = (l, exceptId) => remain(l) - reservedOf(l.id, exceptId);
+// 予約を作って検品書を印刷する。lines：[{ lotId, qty }]
+async function createPackPlan({ id, seller, sellerName, reqId = '', form = '', orderId, sub = '', memo = '', lines }) {
+  const qty = new Map();
+  lines.forEach(x => { if (x.qty > 0) qty.set(x.lotId, (qty.get(x.lotId) || 0) + x.qty); });
+  if (!qty.size) throw new Error('出庫する数量を入れてください');
+  const items = [];
+  for (const [lotId, n] of qty) {
+    const l = S.lots.get(lotId);
+    if (!l || l.deleted) throw new Error('在庫が見つかりません');
+    const free = freeOf(l, id);
+    if (n > free) throw new Error(`「${l.product}」は出せるのが${free}点です（残り${remain(l)}点${remain(l) > free ? `・ほかの検品書で${remain(l) - free}点予約中` : ''}）`);
+    const jan = janOf(l);
+    items.push({ lotId, qty: n, code: jan, name: l.product + (l.model ? ' ' + l.model : ''), unknown: !jan });
+  }
+  const now = new Date().toISOString();
+  const plan = { status: 'pending', seller, sellerName: sellerName || '', reqId, form, orderId, sub, memo, items, by: S.user.email, at: now };
+  // 古い予約（出庫済み・取り消し）を片づける
+  const old = Date.now() - PACK_KEEP_DAYS * DAY;
+  const drop = Object.entries(S.packPlans).filter(([k, p]) => k !== id && p && p.status !== 'pending' && Date.parse(p.doneAt || p.canceledAt || p.at || 0) < old).map(([k]) => k);
+  await setDoc(PACK_DOC(), { plans: { [id]: plan, ...Object.fromEntries(drop.map(k => [k, deleteField()])) } }, { merge: true });
+  S.packPlans = { ...S.packPlans, [id]: plan };
+  printPlanSheet(id, plan);
+  return plan;
+}
+// 予約の検品書を印刷（同じJANの行は1行にまとめる）
+function printPlanSheet(id, p) {
+  const m = new Map();
+  (p.items || []).forEach(it => {
+    const key = it.code ? 'j:' + it.code : 'l:' + it.lotId;
+    if (!m.has(key)) m.set(key, { code: it.code || '', name: it.name, qty: 0, unknown: !it.code });
+    m.get(key).qty += Number(it.qty) || 0;
+  });
+  printPackSheets([{ orderId: p.orderId, src: 'hk', plan: id, sub: [p.sub, '梱包OKで在庫から出庫'].filter(Boolean).join('　'), items: [...m.values()] }], '保管在庫（梱包くんで梱包OKになったら出庫）');
+}
+async function cancelPlan(id, quiet) {
+  if (!quiet && !confirm('この検品書（梱包待ち）を取り消しますか？\n在庫は減らさず、梱包くんで読んでも出庫されなくなります。')) return false;
+  await updateDoc(PACK_DOC(), new FieldPath('plans', id, 'status'), 'canceled', new FieldPath('plans', id, 'canceledAt'), new Date().toISOString(), new FieldPath('plans', id, 'canceledBy'), S.user.email);
+  return true;
+}
+// 梱包くんを待たずに、依頼くんで予約どおり出庫する
+async function applyPlanNow(id) {
+  const p = S.packPlans[id]; if (!p || p.status !== 'pending') throw new Error('梱包待ちの検品書ではありません');
+  await applyOut(p.items.map(it => ({ id: it.lotId, qty: Number(it.qty) || 0 })), { date: todayYmd(), reqId: p.reqId || '', memo: p.memo || '' });
+  await updateDoc(PACK_DOC(), new FieldPath('plans', id, 'status'), 'done', new FieldPath('plans', id, 'doneAt'), new Date().toISOString(), new FieldPath('plans', id, 'doneBy'), S.user.email + '（依頼くん）');
+  return sumQty(p.items.map(it => ({ qty: Number(it.qty) || 0 })));
+}
+// 保管在庫タブの「検品書で出庫」：セラーの在庫から何品かまとめて選ぶ
+function openPackOutSheet(seller) {
+  const lots = lotsOf(seller).filter(l => remain(l) > 0);
+  const name = (lots[0] && lots[0].sellerName) || sellerInfo(seller).name || '';
+  const sh = $('sheet');
+  sh.dataset.id = ''; sh.dataset.kind = 'packout'; sh.dataset.dirty = ''; sh.dataset.f = 'shopee';
+  sh.innerHTML = `<div class="sheet-h"><div><h2>検品書で出庫</h2><div class="sub">${esc(name)}　${esc(seller)}</div></div><button class="close" id="closeSheet" aria-label="閉じる">×</button></div>
+    <div class="hk lotform">
+      <p class="hint" style="margin:0 0 8px">出す商品の数量を入れて「検品書を印刷」→ 梱包くんで検品書のQRを読み、全部そろって「梱包OK」になったら在庫が減ります。</p>
+      ${lots.length ? lots.map(l => { const free = freeOf(l), rv = remain(l) - free; return `<div class="hk-row out">
+        <div class="lbl">${esc(l.product)}<small>${l.jan ? 'JAN ' + esc(l.jan) + '・' : '<b>JANなし（目視）</b>・'}保管日 ${esc(l.inDate)}・残り${remain(l)}点${rv ? `（予約中 ${rv}点）` : ''}${expBadge(l.expiry)}</small></div>
+        <input class="po-q num-in" data-lot="${esc(l.id)}" inputmode="numeric" value="0" ${free > 0 ? '' : 'disabled'} aria-label="${esc(l.product)}の出庫数"></div>`; }).join('')
+        : '<p>このセラーの保管在庫がありません。</p>'}
+      ${lots.length ? `<label class="field"><span>出荷先・注文番号など（検品書の見出しになります）</span><input id="poMemo" placeholder="例：Shopee 2612011ABCDEF／Amazon返品"></label>
+      <div class="actions"><button class="primary" id="poPrint">📦 検品書を印刷</button></div>` : ''}
+    </div>`;
+  $('closeSheet').onclick = closeSheet;
+  if ($('poPrint')) $('poPrint').onclick = async () => {
+    const lines = [...sh.querySelectorAll('.po-q')].map(x => ({ lotId: x.dataset.lot, qty: toNum(x.value) })).filter(x => x.qty > 0);
+    const memo = $('poMemo').value.trim();
+    const b = $('poPrint'); b.disabled = true;
+    try {
+      await createPackPlan({ id: 'm_' + uid().replace(/-/g, '').slice(0, 16), seller, sellerName: name, orderId: memo || `${name || seller} ${todayYmd()}`, sub: [seller, name].filter(Boolean).join('　'), memo, lines });
+      closeSheet(); toast('検品書を印刷しました（梱包OKで在庫が減ります）');
+    } catch (e) { toast(e.message); b.disabled = false; }
+  };
+  showSheet();
+}
+// 保管在庫タブの上に出す「梱包待ちの検品書」
+function packPlansAlert() {
+  const ps = pendingPlans().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  if (!ps.length) return '';
+  return `<div class="alert info"><b>梱包待ちの検品書が${ps.length}件あります。</b>梱包くんで梱包OKになると在庫が減ります。
+    ${ps.map(p => `<div class="pend-row"><span style="font-size:13px">${esc(p.sellerName || p.seller)}　${esc(p.orderId)}　<small>${(p.items || []).length}品目・${(p.items || []).reduce((s, it) => s + (Number(it.qty) || 0), 0)}点　${esc(jstTime(p.at))}</small></span>
+      <span>${p.reqId ? `<button class="mini" data-req="${esc(p.reqId)}">依頼</button>` : ''}<button class="mini" data-planprint="${esc(p.id)}">再印刷</button><button class="mini danger" data-plancancel="${esc(p.id)}">取り消す</button></span></div>`).join('')}</div>`;
 }
 
 // ---------- 同じJANの商品名をそろえる ----------
@@ -350,6 +448,11 @@ async function stockOnDone(r) {
     return `在庫に${sumQty(items)}点登録`;
   }
   if (isHokanOut(r) && !outsOf(r.id).length) {
+    const pp = reqPlan(r);   // 検品書（梱包待ち）があれば、その予約どおりに出庫する
+    if (pp) {
+      if (!confirm('この依頼は検品書を印刷済み（梱包くんで梱包OK待ち）です。\n梱包くんを待たずに、予約どおり在庫を出庫して完了にしますか？')) return false;
+      return `在庫を${await applyPlanNow(pp.id)}点出庫`;
+    }
     const plan = planOut(r, parseItems(r));
     if (!plan) { openSheet(r); toast('減らす在庫を自動で決められませんでした。下の「保管在庫」で数量を入れてください'); return false; }
     await applyOut(plan, { date: todayYmd(), reqId: r.id });
@@ -411,6 +514,8 @@ function listen() {
     IMG.map = Object.assign({}, IMG.map, (d.data() || {}).codes || {}); IMG.loaded = true; render();
   }, () => { IMG.loaded = true; }));
   S.unsubs.push(onSnapshot(doc(db, 'settings', 'hokan_skip'), d => { S.skip = (d.data() || {}).ids || {}; render(); }, () => {}));
+  // 梱包待ちの検品書（保管在庫の出庫予約）。梱包くんで梱包OKになると出庫され、status が done になる
+  S.unsubs.push(onSnapshot(PACK_DOC(), d => { S.packPlans = (d.data() || {}).plans || {}; render(); }, e => console.warn('settings/hokan_pack', e)));
   // 取り消した依頼（settings/irai_cancel の ids に 依頼ID → 理由・日付・操作した人）
   S.unsubs.push(onSnapshot(doc(db, 'settings', 'irai_cancel'), d => { S.cancels = (d.data() || {}).ids || {}; render(); }, () => {}));
   S.unsubs.push(onSnapshot(doc(db, 'irai_meta', 'status'), d => {
@@ -775,17 +880,23 @@ function hokanPanelBody(r) {
     ${outs.map(o => `<p>${esc(o.lot.product)}　−${o.qty}点　出庫日 ${esc(o.date)}</p>`).join('')}
     <div class="actions" style="margin-top:8px"><button class="mini" id="hkPack">📦 梱包チェック用QRを印刷</button></div>
     <p class="hint">取り消すときは「未対応に戻す」を押してください。QRを梱包くんで読むと、JANのある商品はバーコードで照合できます。</p></div>`;
+  const pp = reqPlan(r);
+  if (pp) return `<div class="hk"><h3>保管在庫：検品書を印刷済み（梱包待ち）</h3>
+    ${(pp.items || []).map(it => `<p>${esc(it.name)}　−${it.qty}点${it.code ? '' : '（JANなし・目視）'}</p>`).join('')}
+    <p class="hint">梱包くんで検品書のQRを読み、梱包OKになると在庫が減って、この依頼も「完了」になります。</p>
+    <div class="actions" style="margin-top:8px;flex-wrap:wrap"><button class="mini" id="ppPrint">📦 検品書を再印刷</button><button class="mini" id="ppNow">梱包くんを待たずに出庫</button><button class="mini danger" id="ppCancel">検品書を取り消す</button></div></div>`;
   const want = parseItems(r);
   const lots = lotsOf(sellerKey(r)).filter(l => remain(l) > 0);
   const plan = new Map((planOut(r, want) || []).map(p => [p.id, p.qty]));
   return `<div class="hk lotform-req"><h3>保管在庫から出庫（${who}）</h3>
     ${want.length ? `<p>依頼内容：${want.map(i => esc(i.product) + (i.qty ? ' ×' + i.qty : '')).join('、')}</p>` : ''}
     ${lots.length ? lots.map(l => `<div class="hk-row out">
-        <div class="lbl">${esc(l.product)}<small>保管日 ${esc(l.inDate)}${l.expiry ? '・賞味期限 ' + esc(l.expiry) : ''}・残り${remain(l)}点${expBadge(l.expiry)}</small></div>
+        <div class="lbl">${esc(l.product)}<small>保管日 ${esc(l.inDate)}${l.expiry ? '・賞味期限 ' + esc(l.expiry) : ''}・残り${remain(l)}点${remain(l) > freeOf(l) ? `（ほかの検品書で${remain(l) - freeOf(l)}点予約中）` : ''}${expBadge(l.expiry)}</small></div>
         <input class="hk-o num-in" data-lot="${esc(l.id)}" inputmode="numeric" value="${plan.get(l.id) || 0}" aria-label="${esc(l.product)}の出庫数"></div>`).join('')
       : '<p>このセラーの保管在庫がありません。管理番号が間違っていないか確認してください（上の「管理番号を直す」で直せます）。</p>'}
     ${lots.length ? `<label class="field"><span>出庫日</span><input type="date" id="hkDate" value="${todayYmd()}"></label>
-    <div class="actions"><button class="primary" id="hkOut">${r.done ? '出庫する' : '出庫して完了'}</button></div>` : ''}
+    <div class="actions" style="flex-wrap:wrap"><button class="primary" id="hkOut">${r.done ? '出庫する' : '出庫して完了'}</button>${r.done ? '' : '<button class="mini" id="hkPlan">📦 検品書を印刷（梱包OKで出庫）</button>'}</div>
+    ${r.done ? '' : '<p class="hint">「検品書を印刷」にすると、在庫はまだ減らさず、梱包くんで梱包OKになったときに出庫して完了になります。</p>'}` : ''}
   </div>`;
 }
 
@@ -793,6 +904,21 @@ function bindHokanPanel(r) {
   const sh = $('sheet');
   if ($('hkFix')) $('hkFix').onclick = () => fixSeller(r);
   if ($('hkPack')) $('hkPack').onclick = () => printHkPack(r);
+  if ($('hkPlan')) $('hkPlan').onclick = async () => {
+    const lines = [...document.querySelectorAll('.hk-o')].map(x => ({ lotId: x.dataset.lot, qty: toNum(x.value) })).filter(p => p.qty > 0);
+    try {
+      await createPackPlan({ id: planIdOfReq(r.id), seller: sellerKey(r), sellerName: r.name || '', reqId: r.id, form: r.form,
+        orderId: reqOrderId(r) || [sellerKey(r), todayYmd()].filter(Boolean).join(' '), sub: [r.type, sellerKey(r), r.name].filter(Boolean).join('　'), lines });
+      sh.dataset.dirty = ''; toast('検品書を印刷しました（梱包OKで出庫・完了になります）'); refill();
+    } catch (e) { toast(e.message); }
+  };
+  if ($('ppPrint')) $('ppPrint').onclick = () => { const p = reqPlan(r); if (p) printPlanSheet(p.id, p); };
+  if ($('ppCancel')) $('ppCancel').onclick = async () => { try { if (await cancelPlan(planIdOfReq(r.id))) { toast('検品書を取り消しました'); refill(); } } catch (e) { toast('取り消せませんでした：' + e.message); } };
+  if ($('ppNow')) $('ppNow').onclick = async () => {
+    if (!confirm('梱包くんを待たずに、検品書の内容どおり在庫を出庫して完了にしますか？')) return;
+    try { const n = await applyPlanNow(planIdOfReq(r.id)); if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() }); toast(`在庫を${n}点出庫しました`); refill(); }
+    catch (e) { toast('出庫できませんでした：' + e.message); }
+  };
   bindRows(() => { sh.dataset.dirty = '1'; });
   if ($('hkReg')) $('hkReg').onclick = async () => {
     const items = readRows();
@@ -1074,6 +1200,7 @@ function renderStock(recs) {
   if (miss.length) al.push(`<div class="alert"><b>完了済みなのに在庫に反映していない依頼が${miss.length}件あります。</b>開いて登録・出庫するか、反映不要なら「対象外」を押してください。
     ${miss.slice(0, 30).map(r => `<div class="pend-row"><button class="open" data-req="${esc(r.id)}">${esc(r.type)}　${esc([r.user, r.name].filter(Boolean).join(' '))}　<small>${esc(r.doneDate || '')}</small></button>
       <button class="mini" data-skip="${esc(r.id)}">対象外</button></div>`).join('')}</div>`);
+  const ppAl = packPlansAlert(); if (ppAl) al.push(ppAl);
   const mis = janNameMismatches();
   if (mis.length) al.push(`<div class="alert"><b>同じJANなのに商品名が違う在庫が${mis.length}組あります。</b>セラー様のシートで別の商品に見えるので、開いて「この商品名にそろえる」を押してください。
     ${mis.slice(0, 30).map(ls => `<div class="pend-row"><button class="open" data-lot="${esc(ls[0].id)}">${esc(ls[0].sellerName || ls[0].seller)}　JAN ${esc(janOf(ls[0]))}　<small>${ls.map(l => esc(l.product)).join(' ／ ')}</small></button></div>`).join('')}</div>`);
@@ -1110,10 +1237,11 @@ function renderStock(recs) {
     return `<div class="seller"><div class="seller-h"><span><b>${esc(title)}</b>　<span class="sum">${esc(seller)}</span></span>
       <span class="sum">残り ${total}点${fee ? `／保管料対象 ${fee}点` : ''}</span></div>
       ${shareLine(seller)}
+      ${total > 0 ? `<div style="margin:4px 0 6px"><button class="mini" data-packout="${esc(seller)}">📦 検品書で出庫</button></div>` : ''}
       ${lots.map(l => { const rem = remain(l), on = feeStart(l) <= today;
         return `<button class="lot ${rem > 0 ? '' : 'zero'}" data-lot="${esc(l.id)}"><span class="pimg-wrap">${imgTag(l.jan)}<span class="p">${esc(l.product)}</span>
           <span class="d">${l.jan || l.model ? `${esc([l.jan && 'JAN ' + l.jan, l.model && '型番 ' + l.model].filter(Boolean).join('・'))}　` : ''}${l.orderId ? `<span class="badge cancel" style="margin:0 4px 0 0">キャンセル品 ${esc(l.orderId)}</span>` : ''}保管日 ${esc(l.inDate)}（${daysSince(l.inDate)}日）${l.expiry ? `　賞味期限 ${esc(l.expiry)}` : ''}${rem > 0 ? expBadge(l.expiry) : ''}${rem > 0 && itemMode ? (on ? '<span class="badge fee">保管料対象</span>' : `<span class="badge free">${esc(feeStart(l).slice(5).replace('-', '/'))}まで無料</span>`) : ''}</span></span>
-          <span class="q">${rem}<small>／${l.qtyIn}点</small></span></button>`; }).join('')}</div>`;
+          ${rem > 0 && reservedOf(l.id) ? `<span class="badge free">梱包待ち ${reservedOf(l.id)}点</span>` : ''}<span class="q">${rem}<small>／${l.qtyIn}点</small></span></button>`; }).join('')}</div>`;
   }).join('');
 }
 
@@ -1180,6 +1308,7 @@ function fillLotSheet(id, force) {
     const qty = toNum($('loQty').value), date = $('loDate').value;
     if (!qty) { toast('出庫する数を入れてください'); return; }
     if (!date) { toast('出庫日を入れてください'); return; }
+    if (qty > freeOf(l) && !confirm(`この在庫のうち${remain(l) - freeOf(l)}点は、梱包待ちの検品書で予約中です。\nこのまま${qty}点出庫すると、梱包くんで梱包OKにしたときに在庫が足りなくなります。出庫しますか？`)) return;
     try { await applyOut([{ id, qty }], { date, memo: $('loMemo').value.trim() }); toast(`${qty}点出庫しました`); refill(); }
     catch (e) { toast('出庫できませんでした：' + e.message); }
   };
@@ -1550,6 +1679,7 @@ async function cancelReq(id) {
   if (reason === null) return;                         // キャンセルを押したら何もしない
   try {
     if (lotsIn(r.id).length || outsOf(r.id).length) await stockOnUndo(r, false);   // 在庫に反映済みなら戻すか確認
+    if (reqPlan(r)) await cancelPlan(planIdOfReq(r.id), true);                      // 梱包待ちの検品書も取り消す
     const date = todayJST();
     await setDoc(cancelRef(), { ids: { [r.id]: { reason: reason.trim(), date, by: S.user.email, at: new Date().toISOString() } } }, { merge: true });
     if (!r.done) await writeAction(r, { done: true, doneDate: date });
@@ -1652,6 +1782,7 @@ $('sfilter').onclick = e => { const b = e.target.closest('button'); if (!b) retu
 $('addLot').onclick = openNewLotSheet;
 $('stockList').onclick = e => {
   const sh = e.target.closest('[data-share]'); if (sh) { openShareSheet(sh.dataset.share); return; }
+  const po = e.target.closest('[data-packout]'); if (po) { openPackOutSheet(po.dataset.packout); return; }
   const b = e.target.closest('[data-lot]'); if (b) openLotSheet(b.dataset.lot);
 };
 $('exportNow').onclick = exportNow;
@@ -1724,7 +1855,9 @@ $('newShare').onclick = () => {
   if (k) openShareSheet(k);
 };
 $('stockAlerts').onclick = async e => {
-  const o = e.target.closest('[data-req]'); if (o) { const r = find(o.dataset.req); if (r) openSheet(r); return; }
+  const pp = e.target.closest('[data-planprint]'); if (pp) { const p = S.packPlans[pp.dataset.planprint]; if (p) printPlanSheet(pp.dataset.planprint, p); return; }
+  const pc = e.target.closest('[data-plancancel]'); if (pc) { cancelPlan(pc.dataset.plancancel).then(ok => ok && toast('検品書を取り消しました')).catch(err => toast('取り消せませんでした：' + err.message)); return; }
+  const o = e.target.closest('[data-req]'); if (o) { const r = find(o.dataset.req); if (r) openSheet(r); else toast('依頼が表示期間外です（依頼タブで「それより前も読み込む」）'); return; }
   const lt = e.target.closest('[data-lot]'); if (lt) { openLotSheet(lt.dataset.lot); return; }
   const k = e.target.closest('[data-skip]');
   if (k) setDoc(doc(db, 'settings', 'hokan_skip'), { ids: { [k.dataset.skip]: true } }, { merge: true })

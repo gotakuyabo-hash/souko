@@ -12,6 +12,8 @@
      m=資材名（複数は +）   k=SKU,SKU（資材を直すとき用）
      c=出荷件数のデータID   cn=その表示名（まとまるくんで数えない注文だけ）
      s=元の在庫・l=送り状番号 … 作った側のメモ（梱包くんは使わない）
+     p=出庫予約の番号    … 依頼くんの保管在庫の検品書。梱包OKで、その予約どおりに保管在庫を出庫する
+                           （予約の中身は Firestore の settings/hokan_pack の plans.{番号}）
    ■ 配送管理アプリ（USくん）の検品書
      u=お客様ID  n=No.,No.,…  t=倉庫追跡番号
 
@@ -27,13 +29,14 @@
 
   function parse(hash) {
     const h = String(hash || '').replace(/^#/, '');
-    const out = { order: '', items: [], us: '', nos: [], trk: '', mat: '', skus: [], cnt: '', cntName: '', src: '' };
+    const out = { order: '', items: [], us: '', nos: [], trk: '', mat: '', skus: [], cnt: '', cntName: '', src: '', plan: '' };
     let names = null;
     h.split('&').forEach(part => {
       const eq = part.indexOf('=');
       if (eq < 0) return;
       const k = part.slice(0, eq), v = part.slice(eq + 1);
       if (k === 'o') out.order = safeDecode(v);
+      if (k === 'p') out.plan = safeDecode(v).trim().replace(/[^\w\-]/g, '').slice(0, 60);   // 保管在庫の出庫予約（梱包OKで出庫）
       if (k === 'u') out.us = safeDecode(v);
       if (k === 's') out.src = safeDecode(v).trim();   // 作った側（medi＝分割くん Medicarry：名前・画像は medicarry_products_master から）
       if (k === 'n') out.nos = [...new Set(v.split(',').map(Number).filter(Boolean))];
@@ -67,7 +70,7 @@
   const PACK_NAME_MAX = 20;   // QRに入れる商品名の文字数（長いとQRの模様が細かくなるため）
   function sheetHash(s, PACK_URL){
     const enc = v => encodeURIComponent(String(v == null ? '' : v));
-    const build = n => 'o=' + enc(s.orderId) + '&s=' + enc(s.src) +
+    const build = n => 'o=' + enc(s.orderId) + '&s=' + enc(s.src) + (s.plan ? '&p=' + enc(s.plan) : '') +
       '&i=' + s.items.map((x, k) => (x.unknown ? '!~' + (k + 1) : enc(x.code)) + '*' + x.qty).join(',') +
       (n ? '&t=' + s.items.map(x => enc([...String(x.name || '').replace(/\s+/g, ' ').trim()].slice(0, n).join(''))).join(',') : '');
     // 長くなりすぎたら商品名を短く → それでも長ければ商品名なし（検品シートの一覧で確認）
