@@ -915,7 +915,7 @@ function render() {
     return;
   }
   renderHold(allOk);
-  if (holdOf()) $('allok').classList.remove('show');
+  if (holdOf()) { $('allok').classList.remove('show'); if (state.holdAlerted !== state.order) { state.holdAlerted = state.order; holdFlash(); } }
   lt.style.background = state.label ? '#e4f3ea' : '#fff4d6'; lt.style.color = state.label ? '#1e7a46' : '#8a5a00';
   lt.textContent = state.label ? '✓ 送り状照合済み（' + state.label + '）' : '送り状 未照合：貼る送り状のバーコードを読むと、この注文の送り状か確かめます';
   $('allokSub').textContent = state.label ? '次の検品シートのQRを読むと、次の注文に進みます' : '送り状のバーコードを読んで照合してください（そのあと次の検品シートへ）';
@@ -1023,9 +1023,11 @@ function check(code) {
     return;
   }
   if (state.canceled) { beep(false); flash(false, '✕ キャンセル済みの注文です', '受注番号 ' + state.order + '\n梱包しないでください（次の検品シートのQRを読んでください）'); return; }
-  if (holdOf()) { beep(false); flash(false, '⚠ 欠品で保留中の注文です', '受注番号 ' + state.order + '\n商品がそろったら、上のボタンで保留を解除してください（タップ・Escで閉じる）'); return; }
+  if (holdOf()) { holdFlash(); return; }
   const it = findItem(raw);
   if (!it) {
+    // 検品書のQRに入っている送り状番号（Shopeeのラベルなど）・注文番号と同じか（読み取りなし）
+    if (qrLabelCheck(raw)) return;
     // 商品でなければ、まず送り状として照合 → だめなら（梱包OKのあとなら）次の荷物の倉庫追跡番号として探す
     const allDone = state.items.every(x => x.scanned === x.qty);
     orderLabelCheck(raw).catch(() => false).then(ok => {
@@ -1089,6 +1091,30 @@ async function orderLabelCheck(raw){
   flash(false, '✕ 別の注文の送り状です', 'この送り状：' + name + '（' + (L.d.name || '') + (L.d.orderNo ? '・' + L.d.orderNo : '') + '）\n開いている注文：' + state.order + '\n貼る送り状を確かめてください（タップ・Escで閉じる）');
   return true;
 }
+// Shopeeのラベル（分割くんの検品書）：ラベルのバーコードは追跡番号（例：SG264349075528U）で、shipments には入っていない
+//   検品書のQRの l=（追跡番号）か o=（OrderID）と同じなら、この注文の送り状。Firestoreは読まない
+const SHOPEE_TRK = /^[A-Z]{2}\d{9,14}[A-Z]?$/;                 // Shopeeの追跡番号の形（SG…U・TW…・MY… など）
+const SHOPEE_SN = /^\d{6}(?=[0-9A-Z]*[A-Z])[0-9A-Z]{8}$/;       // ShopeeのOrderIDの形（例：261130MPCMG96F）
+function qrLabelCheck(raw){
+  const k = loose(raw); if (!k) return false;
+  const mine = loose(state.lbl), ord = loose(state.order);
+  if ((mine && k === mine) || (ord && k === ord && (state.lbl || state.src === 'medi' || SHOPEE_SN.test(ord)))) {
+    state.label = 'Shopee ' + (mine && k === mine ? state.lbl : 'OrderID ' + state.order);
+    beep(true);
+    const allOk = state.items.every(x => x.scanned === x.qty);
+    flash(true, '✓ 送り状OK', state.label + (allOk ? '\n梱包OK・次の検品シートへ' : '\n残りの商品を読んでください'), 1300);
+    render(); return true;
+  }
+  // Shopeeのラベルらしいが、この注文のものではない
+  const sameShape = mine && /^[A-Z]{2}/.test(mine) && k.slice(0, 2) === mine.slice(0, 2) && Math.abs(k.length - mine.length) <= 1;
+  if (SHOPEE_TRK.test(k) || sameShape || (ord && SHOPEE_SN.test(k) && SHOPEE_SN.test(ord))) {
+    beep(false);
+    if (!mine && !SHOPEE_SN.test(k)) flash(false, '検品書に送り状番号が入っていません', '読んだコード：' + raw + '\nこの検品書では、Shopeeのラベルの追跡番号を照合できません。ラベルのOrderIDのバーコードを読むか、目で確かめてください（タップ・Escで閉じる）');
+    else flash(false, '✕ 別の注文の送り状です', '読んだラベル：' + raw + '\n開いている注文：' + state.order + (state.lbl ? '（' + state.lbl + '）' : '') + '\n貼る送り状を確かめてください（タップ・Escで閉じる）');
+    return true;
+  }
+  return false;
+}
 // 依頼まとめ管理で「キャンセル済み」にした受注番号か（shipCancels/{受注番号を詰めたもの}・読み取り1回）
 const cxKey = v => ShipKeys.cancelKey(v);
 // キャンセル済みの一覧（settings/ship_cancels）は、開いたときに1回読み、変更があったときだけ届く
@@ -1104,8 +1130,9 @@ function watchCancels(){
     if (!state.us && state.order && !state.canceled) checkOrderCanceled();
   }, e => { console.warn('ship_cancels', e); cxWatching = false; });
 }
-/* ---------- 欠品で保留（settings/ship_holds） ----------
+/* ---------- 欠品で保留・出荷保留（settings/ship_holds） ----------
    holds.{受注番号}：保留中（出荷通知CSVに入らない）
+     kind:'manual' … 分割くん・コックピットで「出荷保留」にした注文（ship-hold.js）。reason に理由
    carry.{受注番号}：保留を解除した注文。送り状を作った日のあとでも、次の出荷通知CSVに自動で入る
      送り状が同じか作り直したかは、出荷通知のときに「取り消していない送り状のうち新しいほう」で決まる */
 let HOLDS = {};
@@ -1254,17 +1281,31 @@ function renderDayProg(){
   el.style.display = '';
   el.innerHTML = '<details style="background:' + (left.length ? '#eef4fa' : '#e4f3ea') + ';border-radius:8px;padding:8px 10px"><summary style="cursor:pointer;font-weight:700">'
     + (left.length ? '今日の残り <span style="font-size:20px">' + left.length + '</span> 件' : '✓ 今日の検品シートはすべて梱包済み')
-    + '<span style="font-weight:400;font-size:12px">（全' + keys.length + '・済み' + n + (held.length ? '・欠品保留' + held.length : '') + (cx.length ? '・キャンセル' + cx.length : '') + '）</span></summary>'
+    + '<span style="font-weight:400;font-size:12px">（全' + keys.length + '・済み' + n + (held.length ? '・保留' + held.length : '') + (cx.length ? '・キャンセル' + cx.length : '') + '）</span></summary>'
     + (left.length ? '<div style="margin-top:6px;font-size:12px;line-height:1.7">' + left.map(k => esc(plan[k].orderNo) + (plan[k].shop ? '<span style="color:#66727c">（' + esc(plan[k].shop) + '）</span>' : '')).join('<br>') + '</div>' : '')
     + '</details>';
 }
 const holdOf = () => (!state.us && state.order) ? HOLDS[cxKey(state.order)] : null;
 const holdWho = () => (authUser && authUser.email) || '';
+function holdFlash(){
+  const h = holdOf(); if (!h) return;
+  beep(false);
+  if (h.kind === 'manual') flash(false, '⏸ 出荷保留の注文です', '受注番号 ' + state.order + (h.reason ? '\n理由：' + h.reason : '') + '\n梱包しないでください。商品は検品書と一緒に保管してください（タップ・Escで閉じる）');
+  else flash(false, '⚠ 欠品で保留中の注文です', '受注番号 ' + state.order + '\n商品がそろったら、上のボタンで保留を解除してください（タップ・Escで閉じる）');
+}
 function renderHold(allOk){
   const box = $('holdBox'); if (!box) return;
   const h = holdOf();
   if (state.us || !state.items.length || !authUser) { box.style.display = 'none'; return; }
   box.style.display = '';
+  if (h && h.kind === 'manual') {   // 分割くん・コックピットで「出荷保留」にした注文
+    box.innerHTML = '<div style="background:#c0392b;color:#fff;border-radius:8px;padding:12px;font-size:15px"><div style="font-size:20px;font-weight:800">⏸ 出荷保留中の注文です。梱包しないでください</div>'
+      + (h.reason ? '<div style="margin-top:4px">理由：' + esc(h.reason) + '</div>' : '')
+      + '<div style="font-size:12px;margin-top:4px">' + esc(String(h.at || '').slice(0, 16).replace('T', ' ')) + ' ' + esc(h.by || '') + (h.srcName ? '（' + esc(h.srcName) + '）' : '') + '</div>'
+      + '<div style="margin-top:8px"><button type="button" id="holdOk" style="width:100%;padding:10px;border-radius:8px;border:0;font-weight:700">保留を解除して梱包する（確認が取れたときだけ）</button></div></div>';
+    $('holdOk').onclick = () => holdRelease();
+    return;
+  }
   if (h) {
     const miss = (h.missing || []).map(m => esc(m.name || m.code) + ' ' + m.got + '/' + m.need).join('、');
     box.innerHTML = '<div style="background:#d68910;color:#fff;border-radius:8px;padding:10px;font-size:14px"><b>⚠ 欠品で保留中</b>（' + esc(String(h.at || '').slice(0, 16).replace('T', ' ')) + ' ' + esc(h.by || '') + '）' + (miss ? '<br>足りない商品：' + miss : '') +
@@ -1291,10 +1332,15 @@ async function holdSet(){
 //   作り直したときは、まとまるくんの出荷通知の画面で「送り状が2つ以上ある注文」に出るので、そこで選べる
 async function holdRelease(){
   const k = cxKey(state.order), h = holdOf(); if (!h) return;
-  if (!confirm('商品がそろったので、保留を解除して梱包しますか？\n解除した注文は、次の出荷通知CSVに自動で入ります。')) return;
+  const manual = h.kind === 'manual';
+  if (!confirm(manual ? '受注番号 ' + state.order + ' の出荷保留を解除して梱包しますか？' + (h.reason ? '\n保留の理由：' + h.reason : '') + '\n（解除してよいか確認が取れているときだけ）'
+                      : '商品がそろったので、保留を解除して梱包しますか？\n解除した注文は、次の出荷通知CSVに自動で入ります。')) return;
   try {
     const now = new Date();
-    await setDoc(doc(db, 'settings', 'ship_holds'), { holds: { [k]: deleteField() }, carry: { [k]: { orderNo: state.order, at: now.toISOString(), by: holdWho(), date: h.date || todayStr() } }, updatedAt: now.toISOString() }, { merge: true });
+    const upd = { holds: { [k]: deleteField() }, updatedAt: now.toISOString() };
+    // 出荷通知CSVを使わない注文（ShopeeのOrderIDなど notify:false）は carry に入れない
+    if (h.notify !== false) upd.carry = { [k]: { orderNo: state.order, at: now.toISOString(), by: holdWho(), date: h.date || todayStr() } };
+    await setDoc(doc(db, 'settings', 'ship_holds'), upd, { merge: true });
     beep(true); flash(true, '保留を解除しました', '商品を読んで梱包し、送り状を貼ってください', 1800);
   } catch (e) { alert('解除できませんでした：' + e.message); }
 }
