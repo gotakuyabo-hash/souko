@@ -1,6 +1,6 @@
 const { onDocumentWritten } = require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
-const { onRequest } = require("firebase-functions/v2/https");
+const { onRequest, onCall, HttpsError } = require("firebase-functions/v2/https");
 const { logger } = require("firebase-functions");
 const { defineSecret } = require("firebase-functions/params");
 const admin = require("firebase-admin");
@@ -9,13 +9,6 @@ if (!admin.apps.length) {
     admin.initializeApp();
 }
 
-// ==========================================
-// 社内アプリから呼ばれたか確認する（FirebaseのIDトークン）
-// ・トークンは Authorization ヘッダー／本文の idToken／URLの ?idToken= のどれで送ってもよい
-//   （ヘッダーを使わない形なら、画面と関数のデプロイ順がずれても通信が止まらない）
-// ・使ってよい人は SHOP_EDIT_ALLOWED_EMAILS / SHOP_EDIT_ALLOWED_DOMAINS と同じ（両方空ならログインしている人全員）
-// ・確認できなければ 401/403 を返して null を返す
-// ==========================================
 async function requireAppUser(req, res) {
     const h = String(req.get('Authorization') || "").match(/^Bearer\s+(.+)$/i);
     const token = (h && h[1]) || (req.body && typeof req.body === "object" && req.body.idToken) || (req.query && req.query.idToken) || "";
@@ -23,8 +16,6 @@ async function requireAppUser(req, res) {
     try {
         if (!token) throw new Error("no token");
         const decoded = await admin.auth().verifyIdToken(String(token));
-        // 合言葉ログイン（コックピット・着払い伝票スキャナーなどの通行証）はメールがない。
-        // 同じパソコンでそれらを開くと、まとまるくんもこのログインになるので、社内の人として通す
         if (decoded.cockpit === true) {
             if (SHOP_EDIT_ALLOWED_EMAILS.length || SHOP_EDIT_ALLOWED_DOMAINS.length) {
                 res.status(403).json({ success: false, error: "合言葉ログインではzaicoを使えません。Googleでログインし直してください" });
@@ -47,21 +38,25 @@ async function requireAppUser(req, res) {
     return email;
 }
 
-// zaicoの会社ID（トークンはSecret Managerで管理）
 const COMPANY_ID = "220891";
 const zaicoApiTokenSecret = defineSecret("ZAICO_API_TOKEN");
-
-// ==========================================
-// Slack Webhook設定（セキュアな環境変数から取得）
-// ==========================================
 const slackWebhookUrlSecret = defineSecret("SLACK_WEBHOOK_URL");
 
-// ==========================================
-// クールダウン管理（Firestoreで保持）
-// インスタンスが入れ替わっても、同時に複数起動しても
-// 「最後に通知した時刻」を共有できるようにしています。
-// ==========================================
-const COOLDOWN_TIME_MS = 15 * 60 * 1000; // 15分間
+const shopeemateUserSecret = defineSecret("SHOPEEMATE_USER");
+const shopeematePassSecret = defineSecret("SHOPEEMATE_PASS");
+const mercariUserSecret = defineSecret("MERCARI_USER");
+const yahooAppIdSecret = defineSecret("YAHOO_APPID");
+const teishaAllowedEmailsSecret = defineSecret("TEISHA_ALLOWED_EMAILS");
+
+const SHUKKA_SECRETS = [
+    shopeemateUserSecret,
+    shopeematePassSecret,
+    mercariUserSecret,
+    yahooAppIdSecret,
+    teishaAllowedEmailsSecret
+];
+
+const COOLDOWN_TIME_MS = 15 * 60 * 1000;
 const COOLDOWN_COLLECTION = "notification_cooldowns";
 
 async function canSendNotification(uniqueKey) {
@@ -69,8 +64,6 @@ async function canSendNotification(uniqueKey) {
     const ref = db.collection(COOLDOWN_COLLECTION).doc(uniqueKey);
 
     try {
-        // トランザクションで「確認」と「記録」を同時に行うため、
-        // ほぼ同時に2回呼ばれても通知は1回だけになります。
         return await db.runTransaction(async (tx) => {
             const snap = await tx.get(ref);
             const now = Date.now();
@@ -87,13 +80,11 @@ async function canSendNotification(uniqueKey) {
             return true;
         });
     } catch (error) {
-        // 判定に失敗したときは、通知漏れを防ぐため送信する側に倒します
         logger.error(`クールダウン判定でエラーが発生しました (${uniqueKey}):`, error);
         return true;
     }
 }
 
-// Webhookを使った通知関数（ボタン付き）
 async function sendSlackNotification(text, webhookUrl, actionUrl = null, actionButtonText = "アプリを開く") {
     try {
         if (!webhookUrl) {
@@ -153,7 +144,6 @@ async function sendSlackNotification(text, webhookUrl, actionUrl = null, actionB
     }
 }
 
-// 2. 共有ノートの更新通知 -> notes.html
 exports.notifySharedNotes = onDocumentWritten(
     { document: "shared_notes/{docId}", region: "asia-northeast1", secrets: [slackWebhookUrlSecret] },
     async (event) => {
@@ -162,8 +152,6 @@ exports.notifySharedNotes = onDocumentWritten(
         const docId = event.params.docId;
         const data = snap.after.data();
 
-        // 更新前と比べて、タイトル・カテゴリ・内容が変わっていなければ通知しない
-        // （並び順や更新日時だけの保存、全件の一括保存などで通知が大量に飛ぶのを防ぐ）
         if (snap.before.exists) {
             const before = snap.before.data();
             const isSame =
@@ -186,14 +174,12 @@ exports.notifySharedNotes = onDocumentWritten(
     }
 );
 
-// 4. スタッフからの新しい依頼の通知 -> notes.html（依頼・伝言タブ）
-//    ・新規登録のときだけ通知（更新・完了・削除では通知しない）
 exports.notifyStaffRequests = onDocumentWritten(
     { document: "staff_requests/{docId}", region: "asia-northeast1", secrets: [slackWebhookUrlSecret] },
     async (event) => {
         const snap = event.data;
-        if (!snap || !snap.after.exists) return; // 削除
-        if (snap.before.exists) return;          // 更新（完了への変更も含む）
+        if (!snap || !snap.after.exists) return;
+        if (snap.before.exists) return;
 
         const docId = event.params.docId;
         const data = snap.after.data();
@@ -203,7 +189,6 @@ exports.notifyStaffRequests = onDocumentWritten(
     }
 );
 
-// 5. 日次報告チェックリストの更新通知 -> checklist.html
 exports.notifyWarehouseReports = onDocumentWritten(
     { document: "warehouse_reports/{dateId}", region: "asia-northeast1", secrets: [slackWebhookUrlSecret] },
     async (event) => {
@@ -221,11 +206,6 @@ exports.notifyWarehouseReports = onDocumentWritten(
     }
 );
 
-// ==========================================
-// 定時まとめ通知・チェック機能
-// ==========================================
-
-// A. 未発注の資材発注通知 -> material.html
 exports.checkUnorderedMaterials = onSchedule(
     {
         schedule: "0 12,15 * * *",
@@ -276,7 +256,6 @@ exports.checkUnorderedMaterials = onSchedule(
     }
 );
 
-// B. 総出荷件数の定期通知 -> checklist.html
 exports.reportTotalShukkaCounts = onSchedule(
     {
         schedule: "0 12,15,17 * * *",
@@ -314,7 +293,6 @@ exports.reportTotalShukkaCounts = onSchedule(
     }
 );
 
-// C. 日次報告チェックリストの定時未完了チェック -> checklist.html
 exports.checkDailyIncompleteTasks = onSchedule(
     {
         schedule: "30 17 * * *",
@@ -366,7 +344,6 @@ exports.checkDailyIncompleteTasks = onSchedule(
     }
 );
 
-// zaico出庫指示用API
 exports.apiCreateZaicoShipment = onRequest(
     { region: "asia-northeast1", timeoutSeconds: 300, secrets: [zaicoApiTokenSecret] },
     async (req, res) => {
@@ -379,7 +356,6 @@ exports.apiCreateZaicoShipment = onRequest(
             res.status(204).send('');
             return;
         }
-        // ログインした社内の人だけ出庫指示を作れる
         const caller = await requireAppUser(req, res);
         if (!caller) return;
 
@@ -395,8 +371,6 @@ exports.apiCreateZaicoShipment = onRequest(
             const codeToInventoryIdMap = new Map();
             const zaicoHeaders = { "Authorization": `Bearer ${ZAICO_API_TOKEN}` };
 
-            // ① 画面から zaicoの商品ID（inventoryId）が届いた商品は、IDで1件ずつ確認する（全件を探すより速い）
-            //    念のため、zaico側のバーコードが一致したときだけ使う（違えば②で探し直す）
             const withId = [];
             const seen = new Set();
             for (const item of items) {
@@ -421,7 +395,6 @@ exports.apiCreateZaicoShipment = onRequest(
                 }));
             }
 
-            // ② IDがない・確認できなかった商品だけ、在庫一覧をページ順に探す
             const targetBarcodes = new Set(items.map(item => String(item.barcode).trim()).filter(bc => !codeToInventoryIdMap.has(bc)));
             logger.info(`出荷対象 ${items.length} 件：IDで確認 ${idHits} 件／一覧から探す ${targetBarcodes.size} 件`);
             let foundInScan = 0;
@@ -429,7 +402,7 @@ exports.apiCreateZaicoShipment = onRequest(
             let page = 1;
             let hasMore = targetBarcodes.size > 0;
             const perPage = 100;
-            const MAX_PAGES = 1000; // 最大10万件まで検索
+            const MAX_PAGES = 1000;
 
             while (hasMore && foundInScan < targetBarcodes.size) {
                 const url = `https://web.zaico.co.jp/api/v2/orgs/companies/${COMPANY_ID}/inventories.json?page=${page}&per_page=${perPage}`;
@@ -456,7 +429,6 @@ exports.apiCreateZaicoShipment = onRequest(
                     }
                 }
 
-                // 最終ページまで読み切ったら終了（MAX_PAGESは無限ループ防止の安全装置）
                 if (inventoryList.length < perPage || page >= MAX_PAGES) {
                     if (page >= MAX_PAGES) {
                         logger.warn(`在庫検索が安全上限 (${MAX_PAGES}ページ) に達しました。`);
@@ -467,7 +439,6 @@ exports.apiCreateZaicoShipment = onRequest(
                 }
             }
 
-            // 出庫予定日：画面から届いた日付（YYYY-MM-DD）を使い、なければ日本時間の当日
             const jstToday = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
             const reqDate = String(req.body.estimatedDeliveryDate || '').trim();
             const scheduledDate = /^\d{4}-\d{2}-\d{2}$/.test(reqDate) ? reqDate : jstToday;
@@ -483,7 +454,7 @@ exports.apiCreateZaicoShipment = onRequest(
                     deliveries.push({
                         inventory_id: String(inventoryId),
                         quantity: String(item.pickCount),
-                        estimated_delivery_date: scheduledDate // 出庫予定日
+                        estimated_delivery_date: scheduledDate
                     });
                 } else {
                     missingBarcodes.push(bc);
@@ -552,15 +523,12 @@ exports.apiCreateZaicoShipment = onRequest(
     }
 );
 
-// zaico在庫一覧API（まとまるくん「zaicoから選ぶ」・商品マスタ登録用）
-// apiCreateZaicoShipment と同じ v2 API・会社ID・トークンを使う。
-// 全件を1回で読むと時間切れになるため、?page=1 から数ページ分ずつ返し、画面側が nextPage を順に呼ぶ
 const pickText = (v) => {
     if (v === null || v === undefined) return "";
     if (typeof v === "object") return String(v.name || v.title || "");
     return String(v);
 };
-// zaicoの商品画像のURL（梱包くん pack.html で使う）。APIのバージョンで項目名が違っても拾えるようにしておく
+
 const pickImage = (inv) => {
     const cands = [inv.item_image, inv.image, inv.inventory_image, inv.photo, inv.image_url, inv.item_image_url,
                    Array.isArray(inv.images) ? inv.images[0] : null, Array.isArray(inv.item_images) ? inv.item_images[0] : null];
@@ -582,14 +550,13 @@ exports.apiListZaicoInventories = onRequest(
             res.status(204).send('');
             return;
         }
-        // ログインした社内の人だけ在庫一覧を見られる
         if (!(await requireAppUser(req, res))) return;
 
         try {
             const ZAICO_API_TOKEN = zaicoApiTokenSecret.value();
             const perPage = 100;
             const startPage = Math.max(1, parseInt(req.query.page, 10) || 1);
-            const pagesPerCall = Math.min(20, Math.max(1, parseInt(req.query.pages, 10) || 10)); // 1回で最大1,000件程度
+            const pagesPerCall = Math.min(20, Math.max(1, parseInt(req.query.pages, 10) || 10));
             const items = [];
             let nextPage = null;
             let fields = null;
@@ -608,19 +575,16 @@ exports.apiListZaicoInventories = onRequest(
                     items.push({
                         id: inv.id || inv.inventory_id,
                         title: pickText(inv.title || inv.name),
-                        code: String(inv.code || inv.inventory_code || "").trim(), // 出庫登録と同じ項目で照合
+                        code: String(inv.code || inv.inventory_code || "").trim(),
                         place: pickText(inv.place || inv.location),
                         quantity: inv.quantity ?? inv.logical_quantity ?? "",
                         unit: pickText(inv.unit),
                         category: pickText(inv.category),
-                        // 依頼まとめ管理（irai.html）の「zaico在庫」でショップごとに分けるため
-                        // グループと追加項目（「ショップ名」など）もそのまま返す
                         user_group: inv.user_group ?? inv.group ?? inv.user_groups ?? inv.groups ?? null,
                         optional_attributes: inv.optional_attributes ?? inv.optional_attribute_values ?? inv.custom_fields ?? null,
-                        // 梱包くん（pack.html）で商品画像を出すため
                         item_image: { url: pickImage(inv) }
                     });
-                    if (!fields) fields = Object.keys(inv); // zaicoが返す項目名（うまく分けられないときの確認用）
+                    if (!fields) fields = Object.keys(inv);
                 }
                 if (list.length < perPage) { nextPage = null; break; }
                 nextPage = page + 1;
@@ -634,20 +598,10 @@ exports.apiListZaicoInventories = onRequest(
     }
 );
 
-// ==========================================
-// zaicoの商品1件の「ショップ名」（追加項目）と「数量」を書き換えるAPI（依頼まとめ管理 irai.html の「zaico在庫」から使う）
-// ・ログインした社内の人だけが使えるように、FirebaseのIDトークンを確認する
-// ・送られてきた項目だけを書き換える（ショップ名だけ／数量だけ／両方）。ほかの追加項目はそのまま
-// ・数量は「画面で見ていた数量（expectQuantity）」とzaicoの今の数量が違えば書き換えない（その間の入出庫を消さないため）
-// ・書き換えたあと、zaicoから読み直して本当に変わったか確かめてから返事をする
-// ・delete: true のときは商品を削除する。削除の直前の内容を Firestore の zaico_deleted_inventories に残す
-//   （在庫が残っている商品は、画面で見ていた数量 expectQuantity と今の数量が同じときだけ削除する）
-// ==========================================
 const ZAICO_DELETED_COL = "zaico_deleted_inventories";
 const SHOP_ATTR_NAME = "ショップ名";
-// 使ってよい人（どちらかに当てはまる人だけ）。両方とも空のときは、ログインしている人なら誰でも使える
-const SHOP_EDIT_ALLOWED_EMAILS = [];   // 例: ["taro@example.com"]
-const SHOP_EDIT_ALLOWED_DOMAINS = [];  // 例: ["logex.jp"]
+const SHOP_EDIT_ALLOWED_EMAILS = [];
+const SHOP_EDIT_ALLOWED_DOMAINS = [];
 
 const attrName = (a) => String((a && (a.name ?? a.title ?? a.label ?? a.optional_attribute_name ?? a.key)) || "").trim();
 const attrValue = (a) => {
@@ -660,18 +614,14 @@ function readShop(inv) {
     if (a && typeof a === "object") return String(a[SHOP_ATTR_NAME] ?? "").trim();
     return "";
 }
-// zaicoのエラーを、画面でわかる日本語にする
 const zaicoErrJa = (t) => /stocktaking/i.test(String(t)) ? "zaicoで棚卸の最中のため、変更・削除できません。zaicoで棚卸を終えてから、もう一度お試しください" : "";
 const readCode = (inv) => String(inv.code ?? inv.inventory_code ?? "").trim();
 const ZAICO_CODE_LOG_COL = "zaico_code_changes";
-// バーコード（QRコード・バーコードの値）を変えたら、まとまるくんの商品マスタ（product_masters）も新しい値に直す
-// ・単品：barcode が前の値のSKU
-// ・セット品：中身（components）の barcode が前の値のもの
-// ・前の値がほかのzaico商品にも付いているときは、この商品のIDでつながっているものだけ（別の商品を書き換えないため）
+
 async function fixProductMasters(oldCode, newCode, inventoryId, oldShared) {
     const db = admin.firestore();
     const col = db.collection("product_masters");
-    const touched = new Map();   // ドキュメントID → { ref, data }
+    const touched = new Map();
     const mine = (bc, zid) => !!oldCode && bc === oldCode && (!oldShared || String(zid || "") === String(inventoryId));
     const singles = [];
     if (oldCode) (await col.where("barcode", "==", oldCode).get()).forEach(d => singles.push(d));
@@ -713,7 +663,6 @@ exports.apiUpdateZaicoShop = onRequest(
         if (req.method === 'OPTIONS') { res.status(204).send(''); return; }
         if (req.method !== 'POST') { res.status(405).json({ success: false, error: "POSTで送ってください" }); return; }
 
-        // ① ログインの確認
         let email = "";
         try {
             const m = String(req.get('Authorization') || "").match(/^Bearer\s+(.+)$/i);
@@ -760,11 +709,9 @@ exports.apiUpdateZaicoShop = onRequest(
                 return d.inventory || d.data || d;
             };
 
-            // ② 今の内容を読む
             const inv = await getInv();
             const beforeShop = readShop(inv), beforeQty = readQty(inv), beforeCode = readCode(inv);
 
-            // ── 削除 ──
             if (wantDelete) {
                 const expect = b.expectQuantity;
                 if (expect !== undefined && expect !== null && expect !== "" && Number(expect) !== beforeQty) {
@@ -772,7 +719,6 @@ exports.apiUpdateZaicoShop = onRequest(
                         error: `zaicoの在庫数が ${expect} から ${beforeQty} に変わっています（その間に入出庫がありました）。内容を確かめてから、もう一度削除してください` });
                     return;
                 }
-                // 削除の前に、今の内容をまるごと残す（間違えて消したときに作り直せるように）
                 const db = admin.firestore();
                 const logRef = db.collection(ZAICO_DELETED_COL).doc();
                 await logRef.set({
@@ -786,7 +732,6 @@ exports.apiUpdateZaicoShop = onRequest(
                     await logRef.update({ status: "failed", error: dt.slice(0, 500) });
                     throw new Error(zaicoErrJa(dt) || `zaicoで削除できませんでした (${dr.status}): ${dt.slice(0, 300)}`);
                 }
-                // 本当に消えたか確かめる
                 const chk = await fetch(url, { method: "GET", headers });
                 const gone = chk.status === 404;
                 await logRef.update({ status: gone ? "deleted" : "unconfirmed" });
@@ -801,7 +746,6 @@ exports.apiUpdateZaicoShop = onRequest(
             }
             const payload = {};
             if (wantQty && beforeQty !== qty) {
-                // 画面を開いてからzaicoの数量が変わっていたら、上書きしない
                 if (b.expectQuantity !== undefined && b.expectQuantity !== null && b.expectQuantity !== "" && Number(b.expectQuantity) !== beforeQty) {
                     res.status(409).json({ success: false, conflict: true, inventoryId: id, currentQuantity: beforeQty,
                         error: `zaicoの在庫数が ${b.expectQuantity} から ${beforeQty} に変わっています（その間に入出庫がありました）。読み直してから、もう一度入れてください` });
@@ -810,7 +754,6 @@ exports.apiUpdateZaicoShop = onRequest(
                 payload.quantity = String(qty);
             }
             if (wantCode && beforeCode !== code) {
-                // 画面を開いてからzaicoのバーコードが変わっていたら、上書きしない
                 if (b.expectCode !== undefined && b.expectCode !== null && String(b.expectCode).trim() !== beforeCode) {
                     res.status(409).json({ success: false, conflict: true, inventoryId: id, currentQuantity: beforeQty, currentCode: beforeCode,
                         error: `zaicoのバーコードが「${b.expectCode}」から「${beforeCode}」に変わっています。読み直してから、もう一度入れてください` });
@@ -819,8 +762,6 @@ exports.apiUpdateZaicoShop = onRequest(
                 payload.code = code;
             }
             if (wantShop && beforeShop !== shop) {
-                // ショップ名だけ差し替える（ほかの追加項目はそのまま送り返す）
-                // ※zaico v2 の書き込みは { "項目名": "値" } のオブジェクト形式（配列だと400エラー）
                 const cur = inv.optional_attributes ?? inv.optional_attribute_values ?? null;
                 const attrs = {};
                 if (Array.isArray(cur)) cur.forEach(a => { const k = attrName(a); if (k) attrs[k] = attrValue(a); });
@@ -833,14 +774,12 @@ exports.apiUpdateZaicoShop = onRequest(
                 return;
             }
 
-            // ③ 書き換え（PUTが使えなければPATCHで）
             const body = JSON.stringify(payload);
             let r = await fetch(url, { method: "PUT", headers, body });
             if (r.status === 404 || r.status === 405) r = await fetch(url, { method: "PATCH", headers, body });
             const rt = await r.text();
             if (!r.ok) throw new Error(zaicoErrJa(rt) || `zaicoで書き換えられませんでした (${r.status}): ${rt.slice(0, 300)}`);
 
-            // ④ 読み直して確かめる
             const afterInv = await getInv();
             const afterShop = readShop(afterInv), afterQty = readQty(afterInv), afterCode = readCode(afterInv);
             const ng = [];
@@ -856,8 +795,7 @@ exports.apiUpdateZaicoShop = onRequest(
                     error: `zaicoは受け付けましたが、${ng.join("・")}でした。送り方を調整する必要があります`, zaicoResponse: rt.slice(0, 500) });
                 return;
             }
-            await writeInvPatch(id, slimInv(afterInv), email);   // 在庫の写しにもすぐ反映
-            // バーコードを変えたら、まとまるくんの商品マスタも直して、変更の記録を残す
+            await writeInvPatch(id, slimInv(afterInv), email);
             let masters = null, masterError = "";
             if (payload.code !== undefined) {
                 try { masters = await fixProductMasters(beforeCode, code, id, b.oldCodeShared === true); }
@@ -878,15 +816,8 @@ exports.apiUpdateZaicoShop = onRequest(
     }
 );
 
-// ==========================================
-// zaicoの在庫一覧の「写し」を Firestore に置く（まとまるくん・依頼まとめ管理・配送管理アプリが同じものを見る）
-//   zaico_inventory_cache/current            … { v, parts, count, at, by }（v は作り始めた時刻のミリ秒）
-//   zaico_inventory_cache/current/parts/p0… … 一覧をJSONにして分けて入れる（1つのドキュメントは1MBまでのため）
-//   zaico_inventory_cache/current/patches/{在庫ID} … 写しを作ったあとに変えた商品（item が null なら削除）
-// アプリは parts を読んだあと、v より新しい patches を上から当てて使う
-// ==========================================
 const ZINV_COL = "zaico_inventory_cache";
-const ZINV_PART = 200000;   // 1つに入れる文字数（日本語が多くても1MBを超えないように）
+const ZINV_PART = 200000;
 const zinvRef = () => admin.firestore().collection(ZINV_COL).doc("current");
 function slimInv(inv) {
     return {
@@ -894,7 +825,7 @@ function slimInv(inv) {
         code: String(inv.code || inv.inventory_code || "").trim(), place: pickText(inv.place || inv.location),
         quantity: inv.quantity ?? inv.logical_quantity ?? "", unit: pickText(inv.unit), category: pickText(inv.category),
         shop: readShop(inv),
-        img: pickImage(inv)   // 商品画像のURL（梱包くん pack.html で使う）
+        img: pickImage(inv)
     };
 }
 async function syncZaicoInventory(by) {
@@ -913,7 +844,6 @@ async function syncZaicoInventory(by) {
     const json = JSON.stringify(items);
     const n = Math.max(1, Math.ceil(json.length / ZINV_PART));
     const db = admin.firestore(), ref = zinvRef();
-    // 前回と中身が同じなら書き込まない（書き込むと、開いている全アプリが写しを読み直すため）
     const h = require("crypto").createHash("md5").update(json).digest("base64");
     const metaSnap = await ref.get();
     const prev = metaSnap.exists ? metaSnap.data() : null;
@@ -924,10 +854,9 @@ async function syncZaicoInventory(by) {
     const batch = db.batch();
     for (let i = 0; i < n; i++) batch.set(ref.collection("parts").doc("p" + i), { v: start, i, s: json.slice(i * ZINV_PART, (i + 1) * ZINV_PART) });
     const prevParts = prev ? Number(prev.parts || 0) : n + 10;
-    for (let i = n; i < prevParts; i++) batch.delete(ref.collection("parts").doc("p" + i));   // 前より短くなったときの残りを消す
+    for (let i = n; i < prevParts; i++) batch.delete(ref.collection("parts").doc("p" + i));
     batch.set(ref, { v: start, h, parts: n, count: items.length, at: new Date().toISOString(), by: by || "" });
     await batch.commit();
-    // 写しに入った変更（作り始める前の patches）は片付ける
     const old = await ref.collection("patches").where("at", "<=", start).get();
     for (let i = 0; i < old.docs.length; i += 400) {
         const b = db.batch();
@@ -937,14 +866,12 @@ async function syncZaicoInventory(by) {
     logger.info(`zaico在庫の写しを更新しました：${items.length}件（${n}分割）by ${by || ""}`);
     return { count: items.length, v: start };
 }
-// 在庫修正・削除のあと、その商品だけ写しに反映する（item が null なら削除）
 async function writeInvPatch(id, item, by) {
     try {
         await zinvRef().collection("patches").doc(String(id)).set({ at: Date.now(), item: item || null, by: by || "" });
     } catch (e) { logger.warn("在庫の写しに反映できませんでした:", e.message); }
 }
 
-// 定期更新（朝7時〜夜9時のあいだ、10分ごと）
 exports.scheduledZaicoInventorySync = onSchedule(
     { schedule: "every 10 minutes from 07:00 to 21:00", timeZone: "Asia/Tokyo", region: "asia-northeast1",
       timeoutSeconds: 540, memory: "512MiB", secrets: [zaicoApiTokenSecret] },
@@ -954,7 +881,6 @@ exports.scheduledZaicoInventorySync = onSchedule(
     }
 );
 
-// 手動更新（各アプリの「zaicoから読み直す」）。30秒以内に更新したばかりなら、作り直さずにそのまま返す
 exports.apiSyncZaicoInventory = onRequest(
     { region: "asia-northeast1", timeoutSeconds: 540, memory: "512MiB", secrets: [zaicoApiTokenSecret] },
     async (req, res) => {
@@ -976,17 +902,6 @@ exports.apiSyncZaicoInventory = onRequest(
     }
 );
 
-// ==========================================
-// zaicoへの入庫・新規商品登録API（依頼まとめ管理 irai.html の「zaico在庫」→「＋入庫を登録」から使う）
-// ・apiUpdateZaicoShop と同じく、FirebaseのIDトークンで社内の人か確認する
-// ・mode: "add"    … zaicoにある商品に入庫する（zaicoの「入庫（仕入れ）」として記録するので、入出庫の履歴に残る）
-//      { inventoryId, quantity: 入庫する数, expectQuantity: 画面で見ていた在庫数, memo }
-//      入庫の記録を作れなかったときは、何もせずにエラーを返す（画面から「在庫数を直接足す」を選べる）
-// ・mode: "create" … zaicoにない商品を新しく作る
-//      { title, code, quantity, shop, place, unit }
-//      同じバーコードの商品がすでにあるときは作らない（二重登録を防ぐ）
-// ・どちらも、zaicoから読み直して本当に反映されたか確かめてから返事をする。在庫の写し（patches）にもすぐ反映
-// ==========================================
 exports.apiZaicoInbound = onRequest(
     { region: "asia-northeast1", timeoutSeconds: 120, secrets: [zaicoApiTokenSecret] },
     async (req, res) => {
@@ -996,7 +911,6 @@ exports.apiZaicoInbound = onRequest(
         if (req.method === 'OPTIONS') { res.status(204).send(''); return; }
         if (req.method !== 'POST') { res.status(405).json({ success: false, error: "POSTで送ってください" }); return; }
 
-        // ① ログインの確認（apiUpdateZaicoShop と同じ）
         let email = "";
         try {
             const m = String(req.get('Authorization') || "").match(/^Bearer\s+(.+)$/i);
@@ -1031,7 +945,6 @@ exports.apiZaicoInbound = onRequest(
             const b = req.body || {};
             const mode = String(b.mode || "");
 
-            // ── zaicoにある商品に入庫 ──
             if (mode === "add") {
                 const id = String(b.inventoryId || "").trim();
                 if (!/^\d+$/.test(id)) { res.status(400).json({ success: false, error: "在庫IDがありません" }); return; }
@@ -1046,7 +959,6 @@ exports.apiZaicoInbound = onRequest(
                     return;
                 }
 
-                // zaicoの「入庫（仕入れ）」を、入庫済みとして1件作る
                 const num = "IN-" + Date.now();
                 const payload = {
                     num,
@@ -1065,7 +977,6 @@ exports.apiZaicoInbound = onRequest(
                     return;
                 }
 
-                // 読み直して、在庫数が増えたか確かめる
                 const after = await getInv(id);
                 const afterQty = readQty(after);
                 const ok = afterQty === beforeQty + n;
@@ -1080,7 +991,6 @@ exports.apiZaicoInbound = onRequest(
                 return;
             }
 
-            // ── zaicoにない商品を新しく作る ──
             if (mode === "create") {
                 const title = String(b.title || "").trim();
                 const code = String(b.code || "").trim();
@@ -1092,7 +1002,6 @@ exports.apiZaicoInbound = onRequest(
                 if (title.length > 200 || code.length > 100 || shop.length > 100 || place.length > 100) { res.status(400).json({ success: false, error: "入力が長すぎます" }); return; }
                 if (!isFinite(n) || n < 0) { res.status(400).json({ success: false, error: "数量は0以上で入れてください" }); return; }
 
-                // 同じバーコードの商品がすでにないか、zaicoの一覧で確かめる（二重登録を防ぐ）
                 if (code) {
                     for (let page = 1; page <= 1000; page++) {
                         const r = await fetch(`${base}/inventories.json?page=${page}&per_page=100`, { method: "GET", headers });
@@ -1113,7 +1022,7 @@ exports.apiZaicoInbound = onRequest(
                 if (code) payload.code = code;
                 if (place) payload.place = place;
                 if (unit) payload.unit = unit;
-                if (shop) payload.optional_attributes = { [SHOP_ATTR_NAME]: shop };   // v2 の書き込みはオブジェクト形式
+                if (shop) payload.optional_attributes = { [SHOP_ATTR_NAME]: shop };
                 const r = await fetch(`${base}/inventories.json`, { method: "POST", headers, body: JSON.stringify(payload) });
                 const rt = await r.text();
                 if (!r.ok) throw new Error(zaicoErrJa(rt) || `zaicoに商品を作れませんでした (${r.status}): ${rt.slice(0, 300)}`);
@@ -1139,6 +1048,706 @@ exports.apiZaicoInbound = onRequest(
         } catch (error) {
             logger.error("zaicoの入庫・新規登録でエラーが発生しました:", error);
             res.status(500).json({ success: false, error: error.message });
+        }
+    }
+);
+
+const SHUKKA_CFG = {
+    DAYS: 3,
+    CLIENT_ID: "cf_shukka",
+    SM_BASE: "https://crossborder-auto.magitech-tool-lab.com",
+    SM_MAX_PAGES: 40,
+    SM_LOOKBACK_DAYS: 14,
+    MER_API: "https://rex-server.f5.si/api/rex/delivery/get",
+    MER_MODE: "shipdate",
+    MER_DAYS: 7,
+    TEISHA_KEYWORD: "定者",
+    TEISHA_STATUS: "1",
+    TEISHA_DOC: "settings/teisha_remarks",
+    JAN_CACHE_DOC: "settings/jan_image_cache"
+};
+
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function formatJstIso(dateObj) {
+    const y = dateObj.getUTCFullYear();
+    const m = String(dateObj.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(dateObj.getUTCDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+}
+
+function recentDatesJst(n) {
+    const out = [];
+    const now = Date.now();
+    for (let i = 0; i < n; i++) {
+        out.push(formatJstIso(new Date(now - i * 86400000 + 9 * 60 * 60 * 1000)));
+    }
+    return out;
+}
+
+function shiftDateIso(iso, days) {
+    const [y, m, d] = iso.split("-").map(Number);
+    return formatJstIso(new Date(Date.UTC(y, m - 1, d + days)));
+}
+
+function toIsoDate(s) {
+    const m = String(s || "").match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    return m ? `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : "";
+}
+
+function stripCellHtml(html) {
+    return html
+        .replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, " ")
+        .replace(/&nbsp;/g, " ")
+        .replace(/&amp;/g, "&")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+function collectCookies(res, jar) {
+    const cookies = typeof res.headers.getSetCookie === "function"
+        ? res.headers.getSetCookie()
+        : (res.headers.get("set-cookie") ? [res.headers.get("set-cookie")] : []);
+    cookies.forEach((c) => {
+        const kv = String(c).split(";")[0];
+        const i = kv.indexOf("=");
+        if (i > 0) jar[kv.slice(0, i).trim()] = kv.slice(i + 1).trim();
+    });
+}
+
+function buildCookieHeader(jar) {
+    return Object.entries(jar)
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; ");
+}
+
+async function loginShopeeMate() {
+    const user = shopeemateUserSecret.value().trim();
+    const pass = shopeematePassSecret.value().trim();
+    if (!user || !pass) {
+        throw new Error("シークレット SHOPEEMATE_USER / SHOPEEMATE_PASS を設定してください");
+    }
+
+    const jar = {};
+    const loginUrl = SHUKKA_CFG.SM_BASE + "/daikoLogin/";
+    const r1 = await fetch(loginUrl, { redirect: "manual" });
+    collectCookies(r1, jar);
+    const html = await r1.text();
+    const m =
+        html.match(/name=["']csrfmiddlewaretoken["'][^>]*value=["']([^"']+)/i) ||
+        html.match(/value=["']([^"']+)["'][^>]*name=["']csrfmiddlewaretoken["']/i);
+    const token = m ? m[1] : jar.csrftoken;
+    if (!token) throw new Error("ShopeeMateのログイン画面を読めませんでした");
+
+    const body = new URLSearchParams({
+        csrfmiddlewaretoken: token,
+        username: user,
+        password: pass
+    });
+
+    const r2 = await fetch(loginUrl, {
+        method: "POST",
+        body: body.toString(),
+        redirect: "manual",
+        headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Cookie: buildCookieHeader(jar),
+            Referer: loginUrl
+        }
+    });
+    collectCookies(r2, jar);
+    if (r2.status !== 302 || !jar.sessionid) {
+        throw new Error("ShopeeMateにログインできませんでした（ユーザー名・パスワードを確認してください）");
+    }
+    return jar;
+}
+
+function parseSmColumns(html) {
+    const thead = (html.replace(/<!--[\s\S]*?-->/g, "").match(/<thead[\s\S]*?<\/thead>/i) || [""])[0];
+    const ths = (thead.match(/<th[\s\S]*?<\/th>/gi) || []).map(stripCellHtml);
+    const find = (label, def) => {
+        const i = ths.findIndex((t) => t.indexOf(label) >= 0);
+        return i >= 0 ? i : def;
+    };
+    return {
+        orderNo: find("注文番号", 2),
+        requested: find("依頼日", 8),
+        shipped: find("発送日", 11),
+        status: find("ｽﾃｰﾀｽ", 21)
+    };
+}
+
+function parseSmRows(html, cols) {
+    const body = html.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<!--[\s\S]*?-->/g, "");
+    const parts = body.split(/<tr\s+data-order-id=/i).slice(1);
+    const out = [];
+    parts.forEach((p) => {
+        p = p.split(/<\/tbody>/i)[0];
+        const tds = p.match(/<td[^>]*>[\s\S]*?<\/td>/gi) || [];
+        if (tds.length < 20) return;
+        const t = tds.map(stripCellHtml);
+        const orderNo = (t[cols.orderNo] || "").split(" ")[0];
+        if (!orderNo) return;
+        out.push({
+            orderNo,
+            requested: toIsoDate(t[cols.requested]),
+            shipped: toIsoDate(t[cols.shipped]),
+            status: t[cols.status] || ""
+        });
+    });
+    return out;
+}
+
+async function fetchShopeeMateCounts(dates) {
+    const jar = await loginShopeeMate();
+    const want = new Set(dates);
+    const perDay = {};
+    dates.forEach((d) => (perDay[d] = new Set()));
+    const cutoff = shiftDateIso(dates[dates.length - 1], -SHUKKA_CFG.SM_LOOKBACK_DAYS);
+    const listBase = SHUKKA_CFG.SM_BASE + "/orders/daiko/?search=&status=3";
+    let cols = null;
+
+    for (let page = 1; page <= SHUKKA_CFG.SM_MAX_PAGES; page++) {
+        const r = await fetch(listBase + "&page=" + page, {
+            redirect: "manual",
+            headers: { Cookie: buildCookieHeader(jar) }
+        });
+        if (r.status === 302) {
+            throw new Error("ShopeeMateのログインが切れました（ユーザー名・パスワードを確認してください）");
+        }
+        if (r.status === 404 && page > 1) break;
+        if (r.status !== 200) {
+            throw new Error(`ShopeeMateの一覧を読めませんでした（${r.status}）`);
+        }
+
+        const html = await r.text();
+        cols = cols || parseSmColumns(html);
+        const rows = parseSmRows(html, cols);
+        if (!rows.length) break;
+
+        rows.forEach((x) => {
+            if (x.status && x.status.indexOf("発送済") < 0) return;
+            if (want.has(x.shipped)) perDay[x.shipped].add(x.orderNo);
+        });
+
+        if (rows.every((x) => x.requested && x.requested < cutoff)) break;
+        await sleepMs(300);
+    }
+
+    const out = {};
+    dates.forEach((d) => (out[d] = perDay[d].size));
+    return out;
+}
+
+async function fetchMercariCounts(dates) {
+    const user = mercariUserSecret.value().trim();
+    if (!user) throw new Error("シークレット MERCARI_USER を設定してください");
+    const today = dates[0];
+    const days = SHUKKA_CFG.MER_MODE === "shipdate" ? recentDatesJst(SHUKKA_CFG.MER_DAYS) : [today];
+    const months = [...new Set(days.map((d) => d.slice(0, 7)))];
+    const list = [];
+
+    for (const m of months) {
+        const r = await fetch(SHUKKA_CFG.MER_API, {
+            method: "POST",
+            headers: {
+                "Content-Type": "text/plain;charset=UTF-8",
+                Referer: "https://rex-v1.blueash-tools.net/"
+            },
+            body: JSON.stringify({ userName: user, date: m, type: "shipper" })
+        });
+        if (r.status !== 200) {
+            throw new Error(`メルカリの一覧を読めませんでした（${r.status}）`);
+        }
+        let arr;
+        try {
+            arr = await r.json();
+        } catch (e) {
+            throw new Error("メルカリの一覧の形が想定と違います");
+        }
+        if (!Array.isArray(arr)) throw new Error("メルカリの一覧の形が想定と違います");
+        list.push(...arr);
+    }
+
+    const seen = new Set();
+    const rows = list.filter((x) => x && !seen.has(x.id) && seen.add(x.id));
+
+    if (SHUKKA_CFG.MER_MODE === "nyuko") {
+        return { [today]: rows.filter((x) => String(x.status || "").indexOf("入庫済") === 0).length };
+    }
+
+    const out = {};
+    days.forEach((d) => (out[d] = 0));
+    rows.forEach((x) => {
+        const st = String(x.status || "");
+        if (st === "破棄" || st === "未入荷") return;
+        const d = toIsoDate(x.shippedDate);
+        if (d in out) out[d]++;
+    });
+    return out;
+}
+
+function hashServiceId(str) {
+    let h = 5381;
+    for (const ch of str) h = ((h << 5) + h + ch.codePointAt(0)) >>> 0;
+    return "n_" + h.toString(36);
+}
+
+function parseIntOrZero(v) {
+    const n = parseInt(v, 10);
+    return isNaN(n) ? 0 : n;
+}
+
+function reconcileShukkaServices(d) {
+    const items = Array.isArray(d && d.items)
+        ? d.items.filter((x) => x && x.id && typeof x.name === "string")
+        : null;
+    const names = Array.isArray(d && d.services)
+        ? d.services.filter((x) => typeof x === "string" && x.trim())
+        : null;
+    if (items && (!names || items.map((x) => x.name).join("\u0000") === names.join("\u0000"))) {
+        return items.map((x) => ({ id: x.id, name: x.name }));
+    }
+    const DEFAULT_SERVICES = [
+        "サービス1",
+        "サービス2",
+        "サービス3",
+        "サービス4",
+        "サービス5",
+        "サービス6",
+        "サービス7",
+        "サービス8"
+    ];
+    const src = names && names.length ? names : items ? items.map((x) => x.name) : DEFAULT_SERVICES;
+    const used = new Set();
+    return src.map((name) => {
+        const hit = items && items.find((x) => x.name === name && !used.has(x.id));
+        const id = hit ? hit.id : hashServiceId(name);
+        used.add(id);
+        return { id, name };
+    });
+}
+
+function readShukkaAutoMap(d, list) {
+    const ids = new Set(list.map((s) => s.id));
+    const m = {};
+    if (d && d.autoMap && typeof d.autoMap === "object") {
+        for (const [cid, sid] of Object.entries(d.autoMap)) {
+            if (sid && ids.has(sid)) m[cid] = sid;
+        }
+        return m;
+    }
+    (Array.isArray(d && d.items) ? d.items : []).forEach((x) => {
+        if (x && x.auto && ids.has(x.id)) m[x.auto] = x.id;
+    });
+    return m;
+}
+
+async function loadShukkaServices() {
+    const db = admin.firestore();
+    const snap = await db.doc("settings/shukka_services").get();
+    const d = snap.exists ? snap.data() : null;
+    const list = reconcileShukkaServices(d);
+    return { services: list, autoMap: readShukkaAutoMap(d, list) };
+}
+
+function sumAutoForService(s, auto, ctx) {
+    return Object.keys(ctx.autoMap)
+        .filter((cid) => ctx.autoMap[cid] === s.id)
+        .reduce((a, cid) => a + (auto && auto[cid] != null ? parseIntOrZero(auto[cid]) : 0), 0);
+}
+
+function recordToServiceCounts(data, ctx) {
+    const out = {};
+    if (data && data._meta && data._meta.counts) {
+        for (const [id, v] of Object.entries(data._meta.counts)) out[id] = parseIntOrZero(v);
+        return out;
+    }
+    for (const [k, v] of Object.entries(data || {})) {
+        if (k.startsWith("_")) continue;
+        const s = ctx.services.find((x) => x.name === k);
+        if (s) out[s.id] = v === "" || v == null ? "" : parseIntOrZero(v);
+    }
+    return out;
+}
+
+function extractManualCounts(data, ctx) {
+    const meta = data && data._meta;
+    const out = recordToServiceCounts(data, ctx);
+    if (meta && meta.manual) {
+        for (const [id, v] of Object.entries(meta.manual)) {
+            out[id] = v === "" || v == null ? "" : parseIntOrZero(v);
+        }
+        return out;
+    }
+    if (meta && meta.auto) {
+        ctx.services.forEach((s) => {
+            if (typeof out[s.id] !== "number") return;
+            const v = out[s.id] - sumAutoForService(s, meta.auto, ctx);
+            out[s.id] = v > 0 ? v : "";
+        });
+    }
+    return out;
+}
+
+function buildShukkaRecord(manual, auto, ctx) {
+    const top = {};
+    const counts = {};
+    const names = {};
+    const man = {};
+    ctx.services.forEach((s) => {
+        const m = manual[s.id];
+        const a = sumAutoForService(s, auto, ctx);
+        const mv = typeof m === "number" && !isNaN(m) ? m : "";
+        names[s.id] = s.name;
+        man[s.id] = mv;
+        if (mv === "" && !a) {
+            top[s.name] = "";
+            return;
+        }
+        const t = (mv === "" ? 0 : mv) + a;
+        counts[s.id] = t;
+        top[s.name] = t;
+    });
+    return Object.assign(top, {
+        _meta: {
+            counts,
+            manual: man,
+            auto: Object.assign({}, auto),
+            names,
+            updatedAt: new Date().toISOString(),
+            updatedBy: SHUKKA_CFG.CLIENT_ID
+        }
+    });
+}
+
+async function writeAutoShukkaCount(date, cid, n, ctx) {
+    const db = admin.firestore();
+    const ref = db.doc("shukka_records/" + date);
+    await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists && n === 0) return;
+        const data = snap.exists ? snap.data() : null;
+        const prevAuto = (data && data._meta && data._meta.auto) || {};
+        if (data && data._meta && data._meta.manual && prevAuto[cid] === n) return;
+        const auto = Object.assign({}, prevAuto, { [cid]: n });
+        const rec = buildShukkaRecord(extractManualCounts(data, ctx), auto, ctx);
+        tx.set(ref, rec);
+    });
+}
+
+async function registerShukkaSource(cid, name, error) {
+    const db = admin.firestore();
+    await db.doc("settings/shukka_auto_sources").set(
+        {
+            [cid]: {
+                name,
+                via: "cloud_functions",
+                lastRunAt: new Date().toISOString(),
+                lastError: error || ""
+            }
+        },
+        { merge: true }
+    );
+}
+
+async function executeShukkaImport() {
+    const dates = recentDatesJst(SHUKKA_CFG.DAYS);
+    const ctx = await loadShukkaServices();
+    const sources = {
+        gas_shopee: { name: "Shopee（自動）", fetch: fetchShopeeMateCounts },
+        gas_mercari: { name: "メルカリ（自動）", fetch: fetchMercariCounts }
+    };
+    const report = [];
+
+    for (const [cid, src] of Object.entries(sources)) {
+        try {
+            const counts = await src.fetch(dates);
+            for (const d of Object.keys(counts)) {
+                await writeAutoShukkaCount(d, cid, counts[d] || 0, ctx);
+            }
+            await registerShukkaSource(cid, src.name, "");
+            const summary = Object.keys(counts)
+                .map((d) => `${d} ${counts[d]}件`)
+                .join("、");
+            report.push(`✅ ${src.name}：${summary}`);
+        } catch (e) {
+            logger.error(e);
+            try {
+                await registerShukkaSource(cid, src.name, String(e.message || e));
+            } catch (e2) {}
+            report.push(`❌ ${src.name}：${e.message || e}`);
+        }
+    }
+    const text = report.join("\n");
+    logger.info(text);
+    return text;
+}
+
+function parseTeishaColumns(html) {
+    const thead = (html.replace(/<!--[\s\S]*?-->/g, "").match(/<thead[\s\S]*?<\/thead>/i) || [""])[0];
+    const ths = (thead.match(/<th[\s\S]*?<\/th>/gi) || []).map(stripCellHtml);
+    const exact = (label, def) => {
+        const i = ths.findIndex((t) => t === label);
+        return i >= 0 ? i : def;
+    };
+    const find = (label, def) => {
+        const i = ths.findIndex((t) => t.indexOf(label) >= 0);
+        return i >= 0 ? i : def;
+    };
+    return {
+        user: find("ﾕｰｻﾞｰ名", 1),
+        orderNo: find("注文番号", 2),
+        remark: exact("備考", 3),
+        country: exact("国", 4),
+        product: find("商品名", 6),
+        qty: find("販売数", 7),
+        requested: find("依頼日", 8)
+    };
+}
+
+function parseTeishaRows(html, cols) {
+    const body = html.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<!--[\s\S]*?-->/g, "");
+    const out = [];
+    body
+        .split(/<tr\s+data-order-id=/i)
+        .slice(1)
+        .forEach((p) => {
+            p = p.split(/<\/tbody>/i)[0];
+            const tds = p.match(/<td[^>]*>[\s\S]*?<\/td>/gi) || [];
+            if (tds.length < 15) return;
+            const t = tds.map(stripCellHtml);
+            const orderNo = (t[cols.orderNo] || "").split(" ")[0];
+            if (!orderNo) return;
+            out.push({
+                orderNo,
+                user: t[cols.user] || "",
+                remark: (t[cols.remark] || "").slice(0, 300),
+                country: t[cols.country] || "",
+                product: (t[cols.product] || "").slice(0, 120),
+                qty: parseInt(String(t[cols.qty] || "").replace(/[^0-9]/g, ""), 10) || 1,
+                requested: toIsoDate(t[cols.requested])
+            });
+        });
+    return out;
+}
+
+async function attachJanImagesToTeisha(items) {
+    const appid = yahooAppIdSecret.value().trim();
+    if (!appid || appid.toLowerCase() === "none") {
+        items.forEach((x) => (x.images = []));
+        return;
+    }
+
+    const db = admin.firestore();
+    const cacheRef = db.doc(SHUKKA_CFG.JAN_CACHE_DOC);
+    const cacheSnap = await cacheRef.get();
+    const cache = cacheSnap.exists ? cacheSnap.data() || {} : {};
+    let dirty = false;
+    const now = Date.now();
+
+    for (const item of items) {
+        const codes = [...new Set(String(item.remark || "").match(/\d{8,14}/g) || [])];
+        const imgs = [];
+        for (const code of codes) {
+            const hit = cache[code];
+            if (hit && (hit.url || now - hit.at < 7 * 86400000)) {
+                if (hit.url) imgs.push({ code, url: hit.url });
+                continue;
+            }
+            let url = "";
+            try {
+                const apiUrl =
+                    "https://shopping.yahooapis.jp/ShoppingWebService/V3/itemSearch?appid=" +
+                    encodeURIComponent(appid) +
+                    "&jan_code=" +
+                    encodeURIComponent(code) +
+                    "&results=5&image_size=300";
+                const r = await fetch(apiUrl);
+                if (r.status === 200) {
+                    const data = await r.json();
+                    const hits = data.hits || [];
+                    const h = hits.find((x) => x && ((x.exImage && x.exImage.url) || (x.image && x.image.medium)));
+                    if (h) url = (h.exImage && h.exImage.url) || h.image.medium || "";
+                    cache[code] = { url, at: now };
+                    dirty = true;
+                } else {
+                    logger.warn("Yahoo!ショッピングAPI", r.status);
+                }
+            } catch (e) {
+                logger.warn("Yahoo!ショッピングAPI", e);
+            }
+            if (url) imgs.push({ code, url });
+            await sleepMs(200);
+        }
+        item.images = imgs;
+    }
+
+    if (dirty) {
+        await cacheRef.set(cache, { merge: true });
+    }
+}
+
+async function fetchTeishaRemarksList() {
+    const jar = await loginShopeeMate();
+    const url =
+        SHUKKA_CFG.SM_BASE +
+        "/orders/daiko/?search=" +
+        encodeURIComponent(SHUKKA_CFG.TEISHA_KEYWORD) +
+        "&status=" +
+        SHUKKA_CFG.TEISHA_STATUS;
+    const out = [];
+    const seen = new Set();
+    let cols = null;
+
+    for (let page = 1; page <= 10; page++) {
+        const r = await fetch(url + "&page=" + page, {
+            redirect: "manual",
+            headers: { Cookie: buildCookieHeader(jar) }
+        });
+        if (r.status === 302) throw new Error("ShopeeMateのログインが切れました");
+        if (r.status === 404 && page > 1) break;
+        if (r.status !== 200) throw new Error(`ShopeeMateの一覧を読めませんでした（${r.status}）`);
+
+        const html = await r.text();
+        cols = cols || parseTeishaColumns(html);
+        const rows = parseTeishaRows(html, cols);
+        if (!rows.length) break;
+
+        rows.forEach((x) => {
+            if (!x.remark || seen.has(x.orderNo)) return;
+            if (x.user && x.user.indexOf(SHUKKA_CFG.TEISHA_KEYWORD) < 0) return;
+            seen.add(x.orderNo);
+            out.push(x);
+        });
+
+        if (html.indexOf("page=" + (page + 1)) < 0) break;
+        await sleepMs(300);
+    }
+
+    await attachJanImagesToTeisha(out);
+    return out.sort(
+        (a, b) => String(a.requested).localeCompare(String(b.requested)) || a.orderNo.localeCompare(b.orderNo)
+    );
+}
+
+async function executeTeishaRefresh(force) {
+    const db = admin.firestore();
+    const now = new Date();
+    const docRef = db.doc(SHUKKA_CFG.TEISHA_DOC);
+    try {
+        const items = await fetchTeishaRemarksList();
+        const curSnap = await docRef.get();
+        const cur = curSnap.exists ? curSnap.data() : null;
+        const same = cur && JSON.stringify(cur.items || []) === JSON.stringify(items);
+
+        if (
+            !force &&
+            same &&
+            cur.at &&
+            now - new Date(cur.at) < 55 * 60 * 1000 &&
+            !cur.error
+        ) {
+            logger.info(`変化なし（${items.length}件）`);
+            return { count: items.length };
+        }
+
+        await docRef.set({
+            items,
+            count: items.length,
+            at: now.toISOString(),
+            error: ""
+        });
+        logger.info(`備考つきの依頼：${items.length}件`);
+        return { count: items.length };
+    } catch (e) {
+        logger.error(e);
+        try {
+            await docRef.set(
+                {
+                    error: String(e.message || e).slice(0, 200),
+                    errorAt: now.toISOString()
+                },
+                { merge: true }
+            );
+        } catch (writeError) {
+            logger.error(writeError);
+        }
+        if (force) throw e;
+        return { count: 0 };
+    }
+}
+
+exports.scheduledShukkaImport = onSchedule(
+    {
+        schedule: "0 9,17 * * *",
+        timeZone: "Asia/Tokyo",
+        region: "asia-northeast1",
+        timeoutSeconds: 300,
+        memory: "256MiB",
+        secrets: SHUKKA_SECRETS
+    },
+    async () => {
+        await executeShukkaImport();
+    }
+);
+
+exports.scheduledTeishaRemarks = onSchedule(
+    {
+        schedule: "0 8,12 * * 1-5",
+        timeZone: "Asia/Tokyo",
+        region: "asia-northeast1",
+        timeoutSeconds: 300,
+        memory: "256MiB",
+        secrets: SHUKKA_SECRETS
+    },
+    async () => {
+        await executeTeishaRefresh(false);
+    }
+);
+
+exports.refreshTeisha = onCall(
+    {
+        region: "asia-northeast1",
+        timeoutSeconds: 120,
+        memory: "256MiB",
+        secrets: SHUKKA_SECRETS
+    },
+    async (request) => {
+        if (!request.auth || !request.auth.token || !request.auth.token.email) {
+            throw new HttpsError("unauthenticated", "ログインが必要です");
+        }
+        const email = String(request.auth.token.email).toLowerCase();
+        if (request.auth.token.email_verified === false) {
+            throw new HttpsError("unauthenticated", "メール認証が必要です");
+        }
+
+        const secretAllowed = (teishaAllowedEmailsSecret.value() || "")
+            .split(",")
+            .map((s) => s.trim().toLowerCase())
+            .filter((s) => s && s !== "none");
+
+        if (secretAllowed.length > 0) {
+            if (!secretAllowed.includes(email)) {
+                throw new HttpsError("permission-denied", "このアカウントには実行権限がありません");
+            }
+        } else if (SHOP_EDIT_ALLOWED_EMAILS.length || SHOP_EDIT_ALLOWED_DOMAINS.length) {
+            const okEmail = SHOP_EDIT_ALLOWED_EMAILS.map((x) => x.toLowerCase()).includes(email);
+            const okDomain = SHOP_EDIT_ALLOWED_DOMAINS.some((d) => email.endsWith("@" + d.toLowerCase()));
+            if (!okEmail && !okDomain) {
+                throw new HttpsError("permission-denied", "このアカウントには実行権限がありません");
+            }
+        }
+
+        try {
+            const result = await executeTeishaRefresh(true);
+            return { ok: true, count: result.count };
+        } catch (error) {
+            logger.error(error);
+            throw new HttpsError(
+                "internal",
+                "注文を更新できませんでした。ログを確認してください。"
+            );
         }
     }
 );
