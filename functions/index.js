@@ -9,6 +9,35 @@ if (!admin.apps.length) {
     admin.initializeApp();
 }
 
+// ==========================================
+// 社内アプリから呼ばれたか確認する（FirebaseのIDトークン）
+// ・トークンは Authorization ヘッダー／本文の idToken／URLの ?idToken= のどれで送ってもよい
+//   （ヘッダーを使わない形なら、画面と関数のデプロイ順がずれても通信が止まらない）
+// ・使ってよい人は SHOP_EDIT_ALLOWED_EMAILS / SHOP_EDIT_ALLOWED_DOMAINS と同じ（両方空ならログインしている人全員）
+// ・確認できなければ 401/403 を返して null を返す
+// ==========================================
+async function requireAppUser(req, res) {
+    const h = String(req.get('Authorization') || "").match(/^Bearer\s+(.+)$/i);
+    const token = (h && h[1]) || (req.body && typeof req.body === "object" && req.body.idToken) || (req.query && req.query.idToken) || "";
+    let email = "";
+    try {
+        if (!token) throw new Error("no token");
+        const decoded = await admin.auth().verifyIdToken(String(token));
+        email = String(decoded.email || "").toLowerCase();
+        if (!email || decoded.email_verified === false) throw new Error("no email");
+    } catch (e) {
+        res.status(401).json({ success: false, error: "ログインを確認できませんでした。画面を読み込み直して、ログインし直してください" });
+        return null;
+    }
+    const okEmail = SHOP_EDIT_ALLOWED_EMAILS.map(x => x.toLowerCase()).includes(email);
+    const okDomain = SHOP_EDIT_ALLOWED_DOMAINS.some(d => email.endsWith("@" + d.toLowerCase()));
+    if ((SHOP_EDIT_ALLOWED_EMAILS.length || SHOP_EDIT_ALLOWED_DOMAINS.length) && !okEmail && !okDomain) {
+        res.status(403).json({ success: false, error: `${email} にはzaicoを使う許可がありません` });
+        return null;
+    }
+    return email;
+}
+
 // zaicoの会社ID（トークンはSecret Managerで管理）
 const COMPANY_ID = "220891";
 const zaicoApiTokenSecret = defineSecret("ZAICO_API_TOKEN");
@@ -335,12 +364,15 @@ exports.apiCreateZaicoShipment = onRequest(
         const ZAICO_API_TOKEN = zaicoApiTokenSecret.value();
         res.set('Access-Control-Allow-Origin', '*');
         res.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        res.set('Access-Control-Allow-Headers', 'Content-Type');
+        res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
         if (req.method === 'OPTIONS') {
             res.status(204).send('');
             return;
         }
+        // ログインした社内の人だけ出庫指示を作れる
+        const caller = await requireAppUser(req, res);
+        if (!caller) return;
 
         try {
             const items = req.body.items;
@@ -536,11 +568,13 @@ exports.apiListZaicoInventories = onRequest(
     async (req, res) => {
         res.set('Access-Control-Allow-Origin', '*');
         res.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
-        res.set('Access-Control-Allow-Headers', 'Content-Type');
+        res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
         if (req.method === 'OPTIONS') {
             res.status(204).send('');
             return;
         }
+        // ログインした社内の人だけ在庫一覧を見られる
+        if (!(await requireAppUser(req, res))) return;
 
         try {
             const ZAICO_API_TOKEN = zaicoApiTokenSecret.value();

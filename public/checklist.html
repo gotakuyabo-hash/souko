@@ -393,7 +393,7 @@ a.linkbtn:has(.req-badge)::after{content:none}
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
-import { getFirestore, doc, setDoc, updateDoc, serverTimestamp, getDoc, getDocs, collection, onSnapshot, query, orderBy, where, limit, documentId, runTransaction, deleteField, Timestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, setDoc, updateDoc, serverTimestamp, getDoc, getDocs, collection, onSnapshot, query, orderBy, where, limit, documentId, runTransaction, deleteField, Timestamp, or } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 // 品名・記事の欄から受注番号を取り出す：「No:受注番号」は短くても記号（#など）があってもそのまま（例：No:#1163）。それ以外は欄まるごとが番号のときだけ
 const segOrderNo = (t => { t = String(t).trim(); const m = t.match(/^No[:：]\s*(\S.{0,60})$/i); if (m) return m[1].trim(); return /^(No\.?\s*)?[0-9A-Za-z][0-9A-Za-z\-]{5,}$/i.test(t) ? t : ''; });
 
@@ -2238,7 +2238,11 @@ async function watchIraiLive() {
     console.warn('irai live', e);
     unsubs.forEach(u => u()); REQ.live = false;
   };
-  unsubs.push(onSnapshot(collection(db, 'irai_requests'), snap => {
+  // 数えるのは「未対応の件数」と「今日の件数」だけなので、未対応の依頼と、昨日0時以降の依頼だけを読む
+  // （以前は全件を読んでいた。done は true/false、t は受付時刻の数字で同期GASが必ず書いている）
+  const [ty, tm, td] = todayJST().split('-').map(Number);
+  const since = Date.UTC(ty, tm - 1, td) - 9 * 3600000 - 86400000;   // 日本時間の昨日0時
+  unsubs.push(onSnapshot(query(collection(db, 'irai_requests'), or(where('done', '==', false), where('t', '>=', since))), snap => {
     snap.docChanges().forEach(c => c.type === 'removed' ? reqs.delete(c.doc.id) : reqs.set(c.doc.id, c.doc.data()));
     loaded.reqs = true; update();
   }, fail));

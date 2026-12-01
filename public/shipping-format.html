@@ -757,6 +757,12 @@ async function registerFrozen(orderNos) {
 }
 const URL_CREATE_SHIPMENT = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiCreateZaicoShipment";
 const URL_LIST_ZAICO_INVENTORIES = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiListZaicoInventories";
+// zaicoの関数はログインした人だけ使える。ログインのしるし（IDトークン）を付けて送る
+async function zaicoIdToken() {
+  const u = getAuth(app).currentUser;
+  if (!u) throw new Error('ログインしていないため、zaicoにつなげません。ログインしてから、もう一度お試しください');
+  return u.getIdToken();
+}
 // 検品シートのQRを読んだときに開く梱包チェックページ（Firebase Hostingに置いた pack.html）
 const PACK_URL = "https://souko-2de57.web.app/pack.html";
 
@@ -1997,10 +2003,11 @@ async function loadZaicoInventoriesDirect(force = false) {
   zaicoInvLoading = (async () => {
     const all = [];
     let page = 1;
+    const idToken = await zaicoIdToken();
     for (let guard = 0; page && guard < 200; guard++) {
       let res;
       try {
-        res = await fetch(`${URL_LIST_ZAICO_INVENTORIES}?page=${page}&pages=10`);
+        res = await fetch(`${URL_LIST_ZAICO_INVENTORIES}?page=${page}&pages=10&idToken=${encodeURIComponent(idToken)}`);
       } catch (err) {
         throw new Error('zaico在庫一覧の関数につながりませんでした（Failed to fetch）。関数がデプロイされているか、外から呼び出せる設定になっているか確認してください。');
       }
@@ -2631,10 +2638,11 @@ window.resendZaicoProblems = async (id) => {
   resendBusy = true;
   let data;
   try {
+    const idToken = await zaicoIdToken();
     const res = await fetch(URL_CREATE_SHIPMENT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: validItems, customerName: log.customerName })
+      body: JSON.stringify({ items: validItems, customerName: log.customerName, idToken })
     });
     data = await res.json();
   } catch (err) {
@@ -2718,10 +2726,11 @@ window.sendToZaico = async () => {
   btn.disabled = true;
   document.getElementById('zaicoHint').textContent = '送信中…';
   try {
+    const idToken = await zaicoIdToken();
     const res = await fetch(URL_CREATE_SHIPMENT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: validItems, customerName })
+      body: JSON.stringify({ items: validItems, customerName, idToken })
     });
     const data = await res.json();
     if (data.success) {

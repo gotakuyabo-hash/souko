@@ -3501,10 +3501,13 @@ async function zcLoadDirect(){
   ZC.err = '';
   ZC.loading = (async () => {
     const all = []; let page = 1;
+    // zaicoの関数はログインした人だけ使える。ログインのしるし（IDトークン）を付けて送る
+    if (!state.user) throw new Error('ログインしていないため、zaicoにつなげません');
+    const idToken = await state.user.getIdToken();
     for (let guard = 0; page && guard < 200; guard++) {
       $('#zcMeta').textContent = 'zaicoから読み込み中…（'+all.length+'件）';
       let res, data;
-      try { res = await fetch(ZC_LIST_URL + '?page=' + page + '&pages=10'); }
+      try { res = await fetch(ZC_LIST_URL + '?page=' + page + '&pages=10&idToken=' + encodeURIComponent(idToken)); }
       catch(e){ throw new Error('zaico在庫一覧の関数につながりませんでした'); }
       try { data = await res.json(); } catch(e){ throw new Error('zaico在庫一覧の関数から正しい返事がありませんでした（'+res.status+'）'); }
       if (!data.success) throw new Error(data.error || 'zaicoの在庫一覧を取得できませんでした');
@@ -3639,12 +3642,16 @@ $('#zcSend').onclick = async () => {
   lsSet('us_zc_customer', customerName);
   // まとまるくんと同じ形で送る（棚番がzaicoにない商品は「-」）
   const items = lines.map(({ x, n }) => ({ barcode:x.code, productName:x.title, orderQty:n, multiplier:1, shelfNumber:x.place || '-', pickCount:n, inventoryId:x.id, status:'REGISTERED' }));
+  // zaicoの関数はログインした人だけ使える（送る前にログインのしるしを用意。ここで失敗しても何も送っていない）
+  let idToken;
+  try { if (!state.user) throw new Error('ログインしていません'); idToken = await state.user.getIdToken(); }
+  catch(e){ alert('ログインを確認できないため、送信していません：' + e.message + '\nログインし直してから、もう一度押してください。'); return; }
   ZC.sending = true;
   const b = $('#zcSend'); b.disabled = true; b.textContent = '送信中…';
   try{
     let res, data;
     try {
-      res = await fetch(ZC_SHIP_URL, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ items, customerName }) });
+      res = await fetch(ZC_SHIP_URL, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ items, customerName, idToken }) });
       data = await res.json();
     } catch(err) {
       await zcSaveLog({ kind:'network', customerName, items, errorMessage:'通信エラー：'+err.message });
