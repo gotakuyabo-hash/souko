@@ -1529,7 +1529,7 @@
                     sheetBtn('💬', 'LINEのチャット画面で開く（過去のやり取りをすべて見る）', `openLineChat('${rid}')`) +
                     sheetBtn(later ? '↩️' : '⏳', later ? '「後で対応」から外す' : '「後で対応」に入れる', `toggleLaterRoom('${rid}'); closeAllModals();`) +
                     sheetBtn('📮', 'まとまるくんに送り状を依頼（宛先を読み取る）', `openMatomaruForm('${key}')`) +
-                    sheetBtn('🚫', '受注番号でキャンセル（出荷を止める）', `openCancelForm('${key}')`) +
+                    sheetBtn('🚫', '受注番号でキャンセル・出荷保留（出荷を止める）', `openCancelForm('${key}')`) +
                     sheetBtn('🔗', 'ほかのサイトを開く（Robot-in など）', `openLinkSheet('', '')`) +
                     sheetBtn('🧾', '請求に記録（補填・イレギュラー発送など）', `openBillingForm('${key}')`) +
                     sheetBtn('🚨', '誤出荷に記録', `openMisshipForm('${key}')`) +
@@ -1548,7 +1548,7 @@
                 sheetBtn('🎮', 'Discordでエンジニアに聞く', `askDiscord('${key}')`) +
                 sheetBtn('📦', 'USアプリに出荷依頼（No.を送る）', `openUsRequest('${key}')`) +
                 sheetBtn('📮', 'まとまるくんに送り状を依頼（宛先を読み取る）', `openMatomaruForm('${key}')`) +
-                sheetBtn('🚫', '受注番号でキャンセル（出荷を止める）', `openCancelForm('${key}')`) +
+                sheetBtn('🚫', '受注番号でキャンセル・出荷保留（出荷を止める）', `openCancelForm('${key}')`) +
                 (isUsRoom(rid) ? sheetBtn('🚫', 'このルームでは「USアプリ」ボタンを出さない', `toggleUsRoom('${rid}')`) : '') +
                 sheetBtn('🔗', 'ほかのサイトを開く（Robot-in など）', `openLinkSheet('', '')`) +
                 sheetBtn('🚀', 'スタッフ連絡に登録', `openStaffAppModal('${key}')`) +
@@ -2963,7 +2963,7 @@
             document.getElementById('sheetActionsBody').innerHTML =
                 (num ? `<div id="linkShipResult" class="px-4 pt-3 pb-2"></div>` : '') +
                 (num ? sheetBtn('📋', '番号だけコピー', `copyNum('${esc(num)}'); closeAllModals();`) : '') +
-                (num ? sheetBtn('🚫', 'この番号でキャンセル（出荷を止める）', `openCancelForm('', '${esc(num)}')`) : '') +
+                (num ? sheetBtn('🚫', 'この番号でキャンセル・出荷保留（出荷を止める）', `openCancelForm('', '${esc(num)}')`) : '') +
                 (links.length ? links.map((l, i) => {
                     const direct = num && l.url.indexOf('{番号}') !== -1;
                     const note = !num ? '' : direct ? '' : '<span class="text-xs text-slate-400 ml-1">（番号をコピーして開く）</span>';
@@ -3167,7 +3167,7 @@
             const m = key ? (window.messageStore[key] || {}) : {};
             cxCtx = { roomId: m.roomId || '', roomName: m.roomName || '' };
             const nos = num ? [num] : cxPickNos(m.rawBody || m.body || '');
-            document.getElementById('sheetActionsTitle').textContent = '🚫 受注番号でキャンセル';
+            document.getElementById('sheetActionsTitle').textContent = '🚫 受注番号でキャンセル・⏸ 出荷保留';
             document.getElementById('sheetActionsBody').innerHTML = `
                 <div class="p-5 space-y-3">
                     ${m.roomName ? `<div class="text-sm font-bold text-slate-700">${esc(m.roomName)}</div>` : ''}
@@ -3177,9 +3177,11 @@
                         <div class="text-xs text-slate-500 mt-1">${num ? '' : nos.length ? `チャットから ${nos.length} 件拾いました。違うものは消してください。` : 'チャットから受注番号が見つかりませんでした。入力してください。'}</div></div>
                     <button onclick="cxSearch(this)" class="btn btn-main w-full">🔍 探す</button>
                     <div id="cx_result"></div>
-                    <div class="text-xs text-slate-500">キャンセル済みにした受注番号は、出荷通知CSVに入らず、梱包くんでも止まります（まとまるくん・依頼まとめ管理と同じ記録）。</div>
+                    <div class="text-xs text-slate-500">キャンセル済みにした受注番号は、出荷通知CSVに入らず、梱包くんでも止まります（まとまるくん・依頼まとめ管理と同じ記録）。<br>出荷保留は、解除するまで梱包くんで止まります（分割くんの出荷保留と同じ記録。ShopeeのOrderIDもOK）。</div>
+                    <div id="hold_list"></div>
                 </div>`;
             openSheet('sheetActions');
+            holdLoadList();
         };
         // 部分一致の候補：受注CSV（まとまるくんで読み込んだ14日分）とキャンセル済みの一覧から
         async function cxCandidates(f, cxMap) {
@@ -3225,6 +3227,8 @@
                 const f = await loadFirestore();
                 const cxd = await f.getDoc(f.doc(f.db, 'settings', 'ship_cancels'));
                 const cxMap = (cxd.exists() && cxd.data().keys) || {};
+                const hdd = await f.getDoc(f.doc(f.db, 'settings', 'ship_holds')).catch(() => null);   // 出荷保留（読み取り1回）
+                const holdMap = (hdd && hdd.exists() && hdd.data().holds) || {};
                 // 入れた番号ごとに送り状を探す。見つからなければ、受注CSVから部分一致で探す
                 const items = [], picks = [];
                 let cands = null, candErr = '';
@@ -3250,7 +3254,7 @@
                     const id = new Date(Date.now() - i * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
                     try { const nd = await f.getDoc(f.doc(f.db, 'robotinNotified', id)); if (nd.exists()) (nd.data().keys || []).forEach(x => { if (!sent.has(x)) sent.set(x, id); }); } catch (e) { break; }
                 }
-                items.forEach(it => { it.cx = cxMap[it.key] || null; it.sentOn = sent.get(cxNormSent(it.word)) || ''; });
+                items.forEach(it => { it.cx = cxMap[it.key] || null; it.sentOn = sent.get(cxNormSent(it.word)) || ''; it.holdKey = holdKeyOf(it.word); it.hold = holdMap[it.holdKey] || null; });
                 cxCtx.items = items;
                 const candLine = c => c ? [c.name, c.item ? (c.item.length > 24 ? c.item.slice(0, 24) + '…' : c.item) : '', c.date ? c.date.slice(5).replace('-', '/') + '受注CSV' : ''].filter(Boolean).join('／') : '';
                 const tag = (cls, t) => `<span class="text-xs font-bold ${cls}">${esc(t)}</span>`;
@@ -3263,7 +3267,8 @@
                         ${p.more > 0 ? `<div class="text-xs text-slate-500 mt-1">ほか ${p.more}件。もう少し長く入れてください</div>` : ''}</div>`).join('') +
                     items.map((it, i) => `<div class="border border-slate-200 rounded-xl p-3 mt-2">
                         <div class="flex items-center gap-2 flex-wrap"><b class="font-mono">${esc(it.word)}</b>
-                            ${it.cx ? tag('text-red-600', 'キャンセル済み') : ''}${it.cand && it.cand.status ? tag('text-amber-700', it.cand.status) : ''}</div>
+                            ${it.cx ? tag('text-red-600', 'キャンセル済み') : ''}${it.hold ? tag('text-amber-700', it.hold.kind === 'manual' ? '出荷保留中' : '欠品で保留中') : ''}${it.cand && it.cand.status ? tag('text-amber-700', it.cand.status) : ''}</div>
+                        ${it.hold ? `<div class="text-xs text-amber-800 mt-1">${it.hold.reason ? '理由：' + esc(it.hold.reason) + '　' : ''}${esc(String(it.hold.at || '').slice(0, 16).replace('T', ' '))} ${esc(it.hold.by || '')}${it.hold.srcName ? '（' + esc(it.hold.srcName) + '）' : ''}</div>` : ''}
                         ${it.fromPart ? `<div class="text-xs text-slate-500">「${esc(it.fromPart)}」から見つけた受注番号です</div>` : ''}
                         ${it.cand && candLine(it.cand) ? `<div class="text-xs text-slate-600 mt-1">${esc(candLine(it.cand))}</div>` : ''}
                         ${it.cx ? `<div class="text-xs text-slate-500 mt-1">${esc(String(it.cx.at || '').slice(0, 16).replace('T', ' '))} ${esc(it.cx.by || '')}</div>` : ''}
@@ -3271,7 +3276,10 @@
                         <div class="text-xs text-slate-500 mt-1">${it.ships.length ? '送り状：' + it.ships.map(x => `${x.carrier === 'sagawa' ? '佐川' : 'ヤマト'} ${esc(fmtTrk(x.tracking))}（${esc(shipDateStr(x.date) || x.date || '')}）${x.canceled ? '【取り消し済み】' : ''}`).join('、') : '送り状の記録はまだありません（このあと送り状を取り込んでも、出荷通知には入りません）'}</div>
                         <div class="mt-2">${it.cx
                             ? `<button onclick="cxSet(${i}, false, this)" class="btn btn-sub w-full" style="height:38px">↺ キャンセル済みを戻す</button>`
-                            : `<button onclick="cxSet(${i}, true, this)" class="btn w-full" style="height:40px;background:#dc2626;color:#fff">🚫 キャンセル済みにする</button>`}</div>
+                            : `<button onclick="cxSet(${i}, true, this)" class="btn w-full" style="height:40px;background:#dc2626;color:#fff">🚫 キャンセル済みにする</button>`}
+                            ${it.hold
+                            ? `<button onclick="holdSet(${i}, false, this)" class="btn btn-sub w-full mt-2" style="height:38px">▶ 出荷保留を解除する</button>`
+                            : it.cx ? '' : `<button onclick="holdSet(${i}, true, this)" class="btn w-full mt-2" style="height:40px;background:#f59e0b;color:#fff">⏸ 出荷保留にする（梱包くんで止める）</button>`}</div>
                     </div>`).join('');
             } catch (e) {
                 handleFsDenied(e);
@@ -3309,6 +3317,81 @@
                 btn.disabled = false;
                 btn.textContent = on ? '🚫 キャンセル済みにする' : '↺ キャンセル済みを戻す';
             }
+        };
+
+        // ===== 受注番号で出荷保留（分割くん・梱包くんと同じ記録：settings/ship_holds の holds） =====
+        //   holds.{キー}：{ orderNo, at, atSec, by, date, kind:'manual', reason, src:'cockpit', srcName, notify }
+        //   キーは ShipKeys.cancelKey（梱包くんと同じ）。ShopeeのOrderID（例：261130MPCMG96F）は出荷通知CSVを使わないので notify:false
+        //   → 梱包くんで赤く止まり、解除するまで梱包OKにならない。出荷通知CSVにも入らない
+        function holdKeyOf(v) { return (window.ShipKeys && ShipKeys.cancelKey) ? ShipKeys.cancelKey(v) : ''; }
+        const SHOPEE_SN_RE = /^\d{6}(?=[0-9A-Z]*[A-Z])[0-9A-Z]{8}$/;
+        async function holdWrite(word, on, reason, rec, key) {
+            const f = await loadFirestore();
+            const k = key || holdKeyOf(word); if (!k) throw new Error('受注番号が読めません');
+            const now = new Date(), by = getStaffName();
+            const upd = { updatedAt: now.toISOString() };
+            if (on) {
+                upd.holds = { [k]: { orderNo: word, at: now.toISOString(), atSec: Math.floor(now / 1000), by, date: now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' }),
+                    kind: 'manual', reason: String(reason || '').trim().slice(0, 200), src: 'cockpit', srcName: 'コックピット', notify: !SHOPEE_SN_RE.test(k) } };
+            } else {
+                upd.holds = { [k]: f.deleteField() };
+                // 出荷通知CSVを使う注文だけ、次の出荷通知に入れる（梱包くんの解除と同じ）
+                if (rec && rec.notify !== false) upd.carry = { [k]: { orderNo: rec.orderNo || word, at: now.toISOString(), by, date: rec.date || now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' }) } };
+            }
+            await f.setDoc(f.doc(f.db, 'settings', 'ship_holds'), upd, { merge: true });
+        }
+        window.holdSet = async function(i, on, btn) {
+            const it = cxCtx && cxCtx.items && cxCtx.items[i];
+            if (!it) return;
+            let reason = '';
+            if (on) {
+                const r = prompt(`受注番号 ${it.word} を出荷保留にします。\n理由（空欄でもOK）：`, '');
+                if (r === null) return;
+                reason = r;
+            } else if (!confirm(`受注番号 ${it.word} の${it.hold && it.hold.kind === 'manual' ? '出荷保留' : '欠品の保留'}を解除しますか？\n解除すると梱包くんで梱包できるようになります。`)) return;
+            btn.disabled = true; btn.textContent = '保存中…';
+            try {
+                await holdWrite(it.word, on, reason, it.hold);
+                showToast(on ? `${it.word} を出荷保留にしました` : `${it.word} の保留を解除しました`);
+                cxSearch(null);
+                holdLoadList();
+            } catch (e) {
+                handleFsDenied(e);
+                alert('保存できませんでした：' + fsErrText(e) + (e && e.code === 'permission-denied' ? '\nFirestoreのルールで、コックピットのログインから settings/ship_holds を読み書きできるようにしてください。' : ''));
+                btn.disabled = false; btn.textContent = on ? '⏸ 出荷保留にする（梱包くんで止める）' : '▶ 出荷保留を解除する';
+            }
+        };
+        // 保留中の一覧（キャンセル・出荷保留の画面の下）。読み取り1回
+        let holdListCache = {};
+        async function holdLoadList() {
+            const box = document.getElementById('hold_list'); if (!box) return;
+            try {
+                const f = await loadFirestore();
+                const d = await f.getDoc(f.doc(f.db, 'settings', 'ship_holds'));
+                holdListCache = (d.exists() && d.data().holds) || {};
+                const ks = Object.keys(holdListCache).sort((a, b) => String(holdListCache[b].at || '').localeCompare(String(holdListCache[a].at || '')));
+                box.innerHTML = !ks.length ? '<div class="text-xs text-slate-400 border-t border-slate-200 pt-3">保留中の注文はありません</div>' :
+                    `<div class="border-t border-slate-200 pt-3"><div class="text-sm font-bold text-slate-700 mb-1">保留中の注文 ${ks.length}件</div><div class="divide-y divide-slate-100">` + ks.map(k => {
+                        const h = holdListCache[k];
+                        return `<div class="flex items-center gap-2 py-2"><div class="flex-1 min-w-0"><b class="font-mono text-sm">${esc(h.orderNo || k)}</b> <span class="text-xs font-bold ${h.kind === 'manual' ? 'text-red-600' : 'text-amber-700'}">${h.kind === 'manual' ? '出荷保留' : '欠品で保留'}</span>
+                            <div class="text-xs text-slate-500 truncate">${h.reason ? esc(h.reason) + '　' : ''}${esc(String(h.at || '').slice(5, 16).replace('T', ' ').replace('-', '/'))} ${esc(h.by || '')}${h.srcName ? '（' + esc(h.srcName) + '）' : ''}</div></div>
+                            <button onclick="holdRelease('${esc(k)}', this)" class="btn btn-sub shrink-0" style="height:36px;padding:0 12px">解除</button></div>`;
+                    }).join('') + '</div></div>';
+            } catch (e) {
+                handleFsDenied(e);
+                box.innerHTML = `<div class="text-xs text-red-600 border-t border-slate-200 pt-3">保留中の一覧を読めませんでした：${esc(fsErrText(e))}${e && e.code === 'permission-denied' ? '（Firestoreのルールで settings/ship_holds の読み書きを許可してください）' : ''}</div>`;
+            }
+        }
+        window.holdRelease = async function(k, btn) {
+            const h = holdListCache[k]; if (!h) return;
+            if (!confirm(`受注番号 ${h.orderNo || k} の${h.kind === 'manual' ? '出荷保留' : '欠品の保留'}を解除しますか？\n解除すると梱包くんで梱包できるようになります。`)) return;
+            btn.disabled = true;
+            try {
+                await holdWrite(h.orderNo || k, false, '', h, k);
+                showToast(`${h.orderNo || k} の保留を解除しました`);
+                holdLoadList();
+                if (document.getElementById('cx_result') && cxCtx && cxCtx.items) cxSearch(null);
+            } catch (e) { handleFsDenied(e); alert('解除できませんでした：' + fsErrText(e)); btn.disabled = false; }
         };
 
         // USアプリを使うルーム（USアプリに一度でも送ったルーム。この端末に保存）

@@ -15,6 +15,9 @@
     <!-- Firebase SDK (Modular v10) -->
     <!-- 出荷件数の自動加算（共通部品）：同じフォルダに shukka-auto.js を置いてください -->
     <script src="shukka-auto.js"></script>
+    <!-- 出荷保留（共通部品）：同じフォルダに ship-keys.js・ship-hold.js を置いてください -->
+    <script src="ship-keys.js"></script>
+    <script src="ship-hold.js"></script>
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
         import { getFirestore, collection, getDocs, setDoc, doc, deleteDoc, getDoc, writeBatch, query, where, orderBy, limit, documentId, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -174,6 +177,8 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
         
         <!-- 受注処理タブ -->
         <div id="tabContentOrders" class="space-y-6">
+            <!-- 出荷保留（OrderIDで止める）：中身は ship-hold.js -->
+            <div id="shipHoldPanel"></div>
             <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 space-y-4">
                 <div class="flex justify-between items-center">
                     <h2 class="text-lg font-semibold"><i class="fa-solid fa-file-excel text-slate-400 mr-2"></i>パッキングリスト（複数Excel一括）</h2>
@@ -198,6 +203,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
             </div>
 
             <div id="resultSection" class="hidden space-y-6">
+                <div id="shipHoldBanner" class="hidden"></div>
                 <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 flex flex-wrap justify-between items-center gap-4">
                     <div>
                         <h3 class="text-lg font-bold" id="resultTitle">処理完了</h3>
@@ -512,6 +518,14 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
 
         window.addEventListener('DOMContentLoaded', () => {
             setupFileHandlers();
+            // 出荷保留：Shopeeの注文は出荷通知CSVを使わないので notify:false
+            if (window.ShipHold) {
+                ShipHold.mount({ panel: document.getElementById('shipHoldPanel'), banner: document.getElementById('shipHoldBanner'), src: 'medi', srcName: '分割くん Medicarry', notify: false });
+                ShipHold.onChange(() => {
+                    if (processedDataRows.length) renderResults();
+                    if (!document.getElementById('inspectionModal').classList.contains('hidden')) openInspectionModal();
+                });
+            }
         });
 
         function copyToClipboard(text) {
@@ -1061,6 +1075,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
 
         function renderResults() {
             document.getElementById('resultSection').classList.remove('hidden');
+            if (window.ShipHold) ShipHold.setOrders(processedDataRows.map(r => String(r.orderSn ?? '').trim()));
             document.getElementById('resultSubtitle').innerText = `合計 ${processedDataRows.length} 行`;
             document.getElementById('rowCountBadge').innerText = `全 ${processedDataRows.length} 行`;
 
@@ -1082,7 +1097,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 tr.innerHTML = `
                     <td class="px-2 py-2 text-center text-slate-400">${i+1}</td>
                     <td class="px-4 py-2 font-mono text-xs">${escapeHtml(row.trackingNum)}</td>
-                    <td class="px-4 py-2 font-mono text-xs">${escapeHtml(row.orderSn)}</td>
+                    <td class="px-4 py-2 font-mono text-xs">${escapeHtml(row.orderSn)}${window.ShipHold && ShipHold.isHeld(row.orderSn) ? '<div class="mt-0.5"><span class="text-[10px] font-bold bg-red-600 text-white px-1.5 py-0.5 rounded">出荷保留</span></div>' : ''}</td>
                     <td class="px-4 py-2">${skuCellHtml}</td>
                     <td class="px-4 py-2 space-y-1">
                         <div class="flex items-center space-x-2">
@@ -1417,6 +1432,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 </tr>`).join('');
 
             slip.innerHTML = `
+                ${window.ShipHold ? ShipHold.slipHtml(sn) : ''}
                 <div class="flex gap-3 items-start border-b-2 border-slate-800 pb-3">
                     <div class="shrink-0" style="width:32mm;height:32mm">${packQrHtml(sn)}</div>
                     <div class="min-w-0 flex-grow space-y-1.5">
@@ -1954,6 +1970,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
             document.getElementById('fileListContainer').classList.add('hidden');
             document.getElementById('loadingState').classList.add('hidden');
             document.getElementById('resultSection').classList.add('hidden');
+            if (window.ShipHold) ShipHold.setOrders([]);
         }
     </script>
 </body>
