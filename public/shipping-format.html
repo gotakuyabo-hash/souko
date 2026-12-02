@@ -443,6 +443,7 @@ details.help p{margin:6px 0 0;padding:10px 12px;background:#f4f6f7;border-radius
                 <select id="okiInvoiceType">
                   <option value="auto">ヤマトCSVに合わせる</option>
                   <option value="0">発払い（宅急便）</option>
+                  <option value="1">EAZY</option>
                   <option value="8">宅急便コンパクト</option>
                   <option value="A">ネコポス</option>
                 </select>
@@ -2997,7 +2998,7 @@ function cleanPhone(phoneStr) {
 const OKI_KEY = 'oki_yamato_settings';
 // ヤマトB2の列番号（0始まり）
 const B2 = { MGMT: 0, TYPE: 1, COOL: 2, SHIP_DATE: 4, DELIV_DATE: 5, TIME: 6, TEL: 8, ZIP: 10, ADDR: 11, APT: 12, CO1: 13, CO2: 14, NAME: 15,
-  S_TEL: 19, S_ZIP: 21, S_ADDR: 22, S_APT: 23, S_NAME: 24, ITEM1: 27, ITEM2: 29, BILL_CODE: 39, BILL_CLASS: 40, FARE_NO: 41 };
+  S_TEL: 19, S_ZIP: 21, S_ADDR: 22, S_APT: 23, S_NAME: 24, ITEM1: 27, ITEM2: 29, BILL_CODE: 39, BILL_CLASS: 40, FARE_NO: 41, DROP_LOC: 95 };
 // 佐川e飛伝CSVの列番号（0始まり）
 const SG = { TEL: 2, ZIP: 3, ADDR1: 4, ADDR2: 5, ADDR3: 6, NAME1: 7, NAME2: 8, MGMT: 9, S_TEL: 17, S_ZIP: 18, S_ADDR1: 19, S_ADDR2: 20,
   S_NAME1: 21, ITEM1: 24, ITEM2: 25, COOL: 43, DATE: 44, TIME: 45 };
@@ -3104,7 +3105,7 @@ function addrWarn(split, who, label = '住所') {
 }
 
 function convertSagawaRowToB2(s, template, settings, addrOverride) {
-  const len = Math.max(42, template ? template.length : 0);
+  const len = Math.max(B2.DROP_LOC + 1, template ? template.length : 0);
   const row = Array(len).fill('');
   const warns = [];
   const tpl = (i) => template && template[i] !== undefined ? String(template[i]).trim() : '';
@@ -3462,7 +3463,7 @@ function zipsStillLoading() {
 
 /* ---------- 送り状を確認する（英語住所のまとめて確認） ---------- */
 // （状態の変数はファイルの先頭で宣言しています）
-const TYPE_NAMES = { '0': '宅急便', '8': '宅急便コンパクト', 'A': 'ネコポス', '7': 'ネコポス（ゆうパケット）', '2': 'コレクト', '3': 'クロネコゆうメール', '4': 'タイム', '5': '着払い', '6': '発払い（複数口）', '9': 'コンパクトコレクト' };
+const TYPE_NAMES = { '0': '宅急便', '1': 'EAZY', '8': '宅急便コンパクト', 'A': 'ネコポス', '7': 'ネコポス（ゆうパケット）', '2': 'コレクト', '3': 'クロネコゆうメール', '4': 'タイム', '5': '着払い', '6': '発払い（複数口）', '9': 'コンパクトコレクト' };
 function typeName(t) { return TYPE_NAMES[t] || (t ? '種類' + t : '—'); }
 
 function findRowByOrder(rows, oNum) { return rows.find(r => r.some(c => cleanOrderNoNormalized(c) === oNum)); }
@@ -3492,12 +3493,29 @@ function getShipTargets() {
   return out;
 }
 
-// 出力のときに送り状種類を差し替える。ネコポスは日時指定できないので外す
+// 出力時に送り状種類ごとの制限を適用する
 function applyTypeOverride(row, oNum, who, warnLines) {
   if (typeOverrides.has(oNum)) row[B2.TYPE] = typeOverrides.get(oNum);
-  if (NEKOPOS_TYPES.has(String(row[B2.TYPE] || '').trim().toUpperCase()) && (normText(row[B2.DELIV_DATE]) || normText(row[B2.TIME]))) {
+  const type = String(row[B2.TYPE] || '').trim().toUpperCase();
+  if (NEKOPOS_TYPES.has(type) && (normText(row[B2.DELIV_DATE]) || normText(row[B2.TIME]))) {
     row[B2.DELIV_DATE] = ''; row[B2.TIME] = '';
     warnLines.push(`・${who}：ネコポスは日時指定できないため、指定日・時間帯を外しました`);
+  }
+  while (row.length <= B2.DROP_LOC) row.push('');
+  if (type === '1') {
+    const cool = String(row[B2.COOL] || '').trim();
+    if (cool && cool !== '0') row[B2.COOL] = '0';
+    const rawDrop = String(row[B2.DROP_LOC] || '').trim();
+    if (rawDrop) {
+      const code = /^\d+$/.test(rawDrop) ? rawDrop.padStart(2, '0') : '';
+      if (/^0[0-7]$/.test(code)) row[B2.DROP_LOC] = code;
+      else {
+        row[B2.DROP_LOC] = '';
+        warnLines.push(`・${who}：EAZYの置き場所コード「${rawDrop}」が不正なため空欄にしました`);
+      }
+    }
+  } else if (String(row[B2.DROP_LOC] || '').trim()) {
+    row[B2.DROP_LOC] = '';
   }
 }
 
@@ -4567,7 +4585,7 @@ function renderCwRequests() {
       const items = (r.items && r.items.length) ? r.items : [];
       const chaku = r.payment === 'chaku' || r.invoiceType === '5';
       const carrier = (r.carrier === 'sagawa' ? '佐川・' + (chaku ? '着払い' : '元払い')
-        : 'ヤマト・' + (chaku ? '着払い' : ({ '0': '発払い', '8': 'コンパクト', 'A': 'ネコポス' }[r.invoiceType] || '発払い')));
+        : 'ヤマト・' + (chaku ? '着払い' : ({ '0': '発払い', '1': 'EAZY', '8': 'コンパクト', 'A': 'ネコポス' }[r.invoiceType] || '発払い')));
       return `<div class="cw-req" ${chaku ? 'style="border-left-color:var(--danger)"' : ''}>
         <div class="cw-req-head">${chaku ? '<span class="badge" style="background:var(--danger);color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:700">着払い</span>' : ''}<b>${escapeHtml(rc.name || '')}${rc.company ? '（' + escapeHtml(rc.company) + '）' : ''}</b>
           <code>${escapeHtml(r.id)}</code><span class="cw-req-meta">${escapeHtml(carrier)}・${escapeHtml(r.shop || '')}・${escapeHtml(r.roomName || '')}・${escapeHtml(r.by || '')}</span></div>
@@ -4660,7 +4678,7 @@ window.importCwRequest = async function (i) {
   } else {
     const tpl = getAllYamatoRows().find(x => /^[0-9A-Z]$/.test(String(x[1] || '').trim())) || null;
     const tv = c => tpl && tpl[c] !== undefined ? String(tpl[c]).trim() : '';
-    const row = Array(Math.max(42, tpl ? tpl.length : 0)).fill('');
+    const row = Array(Math.max(B2.DROP_LOC + 1, tpl ? tpl.length : 0)).fill('');
     row[B2.MGMT] = orderNo;
     row[B2.TYPE] = (r.payment === 'chaku' || r.invoiceType === '5') ? '5' : (r.invoiceType || '0');   // 5＝着払い
     row[B2.COOL] = '0';
