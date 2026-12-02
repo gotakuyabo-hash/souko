@@ -729,7 +729,7 @@ function usCheck(raw){
   const nos = usNosOf(raw);
   if (nos) {
     if (nos.length === 1 && US.rows[nos[0]]) { US.sel = nos[0]; usRender(); window.scrollTo({ top:0, behavior:'smooth' }); return; }
-    usOpenNos(nos); return;
+    guardNextSheet(() => usOpenNos(nos), '別の注文'); return;
   }
   const hits = usFindPkg(raw);
   if (!hits.length) {
@@ -740,7 +740,14 @@ function usCheck(raw){
       usLearnCode(sel0.no, raw).then(ok => { if (ok) usCheck(raw); else { beep(false); flash(false, '覚えませんでした', '目で確かめて「箱に入れた」を押してください（タップ・Escで閉じる）'); } });
       return;
     }
-    usLabelCheck(raw).then(done => done || usTryTracking(raw)).then(async ok => {
+    usLabelCheck(raw).then(done => {
+      if (done) return true;
+      if (!isCurrentPackComplete() && trkCode(raw)) {
+        guardNextSheet(() => usTryTracking(raw), '次の荷物の伝票');
+        return true;
+      }
+      return usTryTracking(raw);
+    }).then(async ok => {
       if (ok) return;
       // 選んでいる商品にバーコードがまだないときは、読んだコードをその商品のバーコードとして覚える
       const sel = US.sel && US.rows[US.sel];
@@ -1006,13 +1013,42 @@ function findItem(code) {
   const l = loose(code);
   return l ? state.items.find(x => !x.unknown && loose(x.code) === l) || null : null;
 }
+function isCurrentPackComplete() {
+  if (state.us) {
+    const rows = Object.values(US.rows);
+    if (!rows.length) return true;
+    return rows.every(r => usPacked(r.no) || usStop(r.no));
+  }
+  if (!state.items.length) return true;
+  if (state.canceled || holdOf()) return true;
+  return state.items.every(x => x.scanned === x.qty);
+}
+function incompleteSummary() {
+  if (state.us) {
+    const left = Object.values(US.rows).filter(r => !usPacked(r.no) && !usStop(r.no)).length;
+    return `現在の検品書（残り ${left} 件）`;
+  }
+  const left = state.items.reduce((s, x) => s + Math.max(0, x.qty - x.scanned), 0);
+  return `受注番号 ${state.order || '（不明）'}（残り ${left} 点）`;
+}
+function guardNextSheet(nextAction, nextLabel) {
+  if (isCurrentPackComplete()) { nextAction(); return; }
+  beep(false);
+  flash(false, '✕ 梱包が完了していません', `${incompleteSummary()} の梱包を完了してから次の検品書を読んでください\n（タップ・Escで閉じる）`);
+  setTimeout(() => {
+    if (confirm(`【警告】${incompleteSummary()} の梱包がまだ完了していません。\n\n原則、梱包完了まで次の検品書は読み込めません。\nどうしても中断して${nextLabel || '次の検品書'}へ切り替えますか？`)) {
+      $('flash').className = '';
+      nextAction();
+    }
+  }, 150);
+}
 function check(code) {
   const raw = String(code || '').trim();
   if (!raw) return;
   if (state.us) { usCheck(raw); return; }
   if (!state.items.length) {
     const nos = usNosOf(raw);
-    if (nos) { usOpenNos(nos); return; }   // 何も開いていないときにNo.を入れた → 配送管理アプリ（USくん）の注文を開く
+    if (nos) { guardNextSheet(() => usOpenNos(nos), '別の注文'); return; }   // 何も開いていないときにNo.を入れた → 配送管理アプリ（USくん）の注文を開く
     usTryTracking(raw).then(async ok => {
       if (ok) return;
       // 送り状を読んだ場合は、どの注文の送り状かを出す（照合は検品シートを開いてから）
@@ -1401,7 +1437,11 @@ async function startCamera() {
         if ($('flash').classList.contains('ng')) return;          // 赤いエラーを閉じるまでは読まない
         if (text === lastCode && now - lastAt < 1500) return;   // 同じシールを続けて読まない
         lastCode = text; lastAt = now;
-        if (/#o=.*&i=/.test(text) || /#u=.*&n=/.test(text)) { openOrder(text.slice(text.indexOf('#') + 1)); return; }   // 検品シートのQR → その注文を開く
+        if (/#o=.*&i=/.test(text) || /#u=.*&n=/.test(text)) {
+          const nextHash = text.slice(text.indexOf('#') + 1);
+          if (location.hash.replace(/^#/, '') !== nextHash) guardNextSheet(() => openOrder(nextHash), '次の検品書');
+          return;
+        }
         check(text);
       }, () => {});
   } catch (e) {
@@ -1429,7 +1469,10 @@ function handleTyped(v) {
   v = String(v || '').trim();
   if (!v) return;
   const q = fixLayout(v);
-  if (/#o=.*&i=/.test(q) || /#u=.*&n=/.test(q)) openOrder(q.slice(q.indexOf('#') + 1));
+  if (/#o=.*&i=/.test(q) || /#u=.*&n=/.test(q)) {
+    const nextHash = q.slice(q.indexOf('#') + 1);
+    if (location.hash.replace(/^#/, '') !== nextHash) guardNextSheet(() => openOrder(nextHash), '次の検品書');
+  }
   else check(v);
 }
 $('manualInput').addEventListener('keydown', e => {
