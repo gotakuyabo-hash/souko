@@ -6,6 +6,7 @@
 <title>棚卸くん</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📋</text></svg>">
 <script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <style>
   body { background:#0f172a; color:#f8fafc; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
   input[type=number]::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
@@ -25,6 +26,7 @@
       <p id="dataInfo" class="text-[11px] text-slate-500 mt-0.5"></p>
     </div>
     <div class="flex flex-col gap-1.5 shrink-0">
+      <button id="openAddBtn" class="bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold px-3 py-1.5 rounded-full">＋ 商品登録</button>
       <label class="bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold px-3 py-1.5 rounded-full cursor-pointer text-center">
         在庫CSV読込
         <input type="file" id="csvFile" accept=".csv" class="hidden">
@@ -37,6 +39,67 @@
       <button id="resetBtn" class="bg-slate-700 hover:bg-slate-600 text-slate-300 text-[11px] px-3 py-1.5 rounded-full">入力クリア</button>
     </div>
   </header>
+
+  <div id="addPanel" class="hidden bg-slate-900 border border-slate-700 rounded-2xl p-3 mb-3">
+    <div class="flex justify-between items-center mb-2">
+      <h2 class="text-sm font-bold text-amber-300">商品登録（新規／上書き）</h2>
+      <button id="closeAddBtn" class="text-xs text-slate-400 hover:text-white px-2 py-0.5">✕ 閉じる</button>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs mb-2">
+      <div>
+        <label class="block text-slate-400 mb-1">品番 *</label>
+        <input id="regCode" type="text" placeholder="例: sellerB-01" class="w-full bg-slate-800 border border-slate-600 rounded-lg p-2">
+      </div>
+      <div>
+        <label class="block text-slate-400 mb-1">バーコード（JAN / EAN / CODE128）</label>
+        <div class="flex gap-1">
+          <input id="regBarcode" type="text" placeholder="スキャンまたは手入力" class="flex-1 bg-slate-800 border border-slate-600 rounded-lg p-2">
+          <button id="scanForRegBtn" type="button" class="bg-cyan-600 hover:bg-cyan-500 text-white font-bold px-2.5 rounded-lg shrink-0">📷</button>
+        </div>
+      </div>
+      <div class="sm:col-span-2">
+        <label class="block text-slate-400 mb-1">品名 *</label>
+        <input id="regName" type="text" placeholder="商品名を入力" class="w-full bg-slate-800 border border-slate-600 rounded-lg p-2">
+      </div>
+      <div>
+        <label class="block text-slate-400 mb-1">理論在庫数（総在庫数）</label>
+        <input id="regTotal" type="number" min="0" value="0" class="w-full bg-slate-800 border border-slate-600 rounded-lg p-2">
+      </div>
+      <div>
+        <label class="block text-slate-400 mb-1">ロケーション</label>
+        <input id="regLoc" type="text" placeholder="例: B1-02" class="w-full bg-slate-800 border border-slate-600 rounded-lg p-2">
+      </div>
+      <div>
+        <label class="block text-slate-400 mb-1">初期カウント実数（任意）</label>
+        <input id="regCount" type="number" min="0" placeholder="未入力なら空欄" class="w-full bg-slate-800 border border-slate-600 rounded-lg p-2">
+      </div>
+      <div>
+        <label class="block text-slate-400 mb-1">メモ（任意）</label>
+        <input id="regMemo" type="text" placeholder="破損・期限など" class="w-full bg-slate-800 border border-slate-600 rounded-lg p-2">
+      </div>
+    </div>
+    <div class="flex justify-end gap-2">
+      <button id="saveItemBtn" class="bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold px-4 py-2 rounded-lg">登録して一覧へ反映</button>
+    </div>
+  </div>
+
+  <div id="scannerPanel" class="hidden bg-slate-900 border border-cyan-700/70 rounded-2xl p-3 mb-3">
+    <div class="flex justify-between items-center mb-2">
+      <div class="flex items-center gap-2">
+        <span class="text-sm font-bold text-cyan-300">📷 バーコードスキャナー</span>
+        <select id="scanActionSel" class="bg-slate-800 border border-slate-600 rounded-lg px-2 py-1 text-[11px]">
+          <option value="inc">読取時にカウント +1</option>
+          <option value="focus">読取時に該当行へ移動</option>
+          <option value="reg">読取値を商品登録欄へ入力</option>
+        </select>
+      </div>
+      <button id="stopScanBtn" class="bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold px-3 py-1 rounded-lg">停止</button>
+    </div>
+    <div class="relative rounded-xl overflow-hidden bg-black aspect-video max-h-60 mx-auto">
+      <video id="scanVideo" class="w-full h-full object-cover" playsinline muted></video>
+    </div>
+    <p id="scanStatus" class="text-[11px] text-cyan-200 mt-2 text-center">カメラを起動中...</p>
+  </div>
 
   <!-- 切り替えタブ -->
   <div class="grid grid-cols-2 gap-1 bg-slate-800/70 rounded-xl p-1 mb-3 text-sm font-bold">
@@ -55,8 +118,11 @@
 
   <!-- 検索・絞り込み -->
   <div class="sticky top-0 z-10 bg-[#0f172a] pb-2 pt-1">
-    <input id="search" type="text" placeholder="🔍 品番・品名・バーコードで検索（バーコードスキャンもOK）"
-      class="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-sm mb-2 focus:outline-none focus:border-blue-500">
+    <div class="flex gap-1.5 mb-2">
+      <input id="search" type="text" placeholder="🔍 品番・品名・バーコードで検索（スキャナ入力・Enter対応）"
+        class="flex-1 bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-sm focus:outline-none focus:border-blue-500">
+      <button id="startScanBtn" type="button" class="bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold px-3 rounded-lg shrink-0">📷 スキャン</button>
+    </div>
     <select id="sortSel" class="w-full bg-slate-800 border border-slate-700 rounded-lg p-2 text-xs mb-2 focus:outline-none focus:border-blue-500">
       <option value="totalAsc">↑ 在庫の少ない順</option>
       <option value="totalDesc">↓ 在庫の多い順</option>
@@ -94,17 +160,12 @@
 </div>
 
 <script>
-// =========================================================
-// 初期データ：商品別在庫情報（2026/11/27 11:35 時点）
-// 「在庫CSV読込」で新しいCSVを読み込むと置き換わります
-// =========================================================
-const DEFAULT_ITEMS = [{"code":"apple","name":"コンディションスティック グリーンアップル味 1本","barcode":"4573310502527","total":750,"avail":750,"loc":"A5"},{"code":"apple-10","name":"コンディションスティック 10本セット グリーンアップル味","barcode":"X001BV1GHD","total":51,"avail":51,"loc":"A5"},{"code":"apple-10-box","name":"コンディションスティック 10本セット グリーンアップル味 (箱入り)","barcode":"4573310502602","total":31,"avail":21,"loc":"A5"},{"code":"apple-10-fl","name":"チラシ　10本セット グリーンアップル味","barcode":"2065186000003","total":1881,"avail":1881,"loc":"A5"},{"code":"apple-20","name":"コンディションスティック 20本セット グリーンアップル味","barcode":"X001BV1H3V","total":197,"avail":197,"loc":"A5"},{"code":"apple-20-fl","name":"チラシ　20本セット グリーンアップル味","barcode":"2065186000007","total":1655,"avail":1655,"loc":"A5"},{"code":"apple-40","name":"コンディションスティック 40本セット グリーンアップル味","barcode":"X001BV7D2F","total":31,"avail":31,"loc":"A5"},{"code":"apple-50","name":"コンディションスティック 50本セット グリーンアップル味","barcode":"X001DCRV5V","total":10,"avail":10,"loc":"A5"},{"code":"apple-80","name":"コンディションスティック 80本セット グリーンアップル味","barcode":"X001DCQ6NT","total":35,"avail":35,"loc":"A5"},{"code":"assort-4","name":"コンディションスティック 4種 お試しセット (4種各1本)","barcode":"X001BV1H2H","total":52,"avail":52,"loc":"A5"},{"code":"assort-4-fl","name":"チラシ　4種 お試しセット (4種各1本)","barcode":"2065186000001","total":2280,"avail":2180,"loc":"A5"},{"code":"assort-40","name":"コンディションスティック 箱入り 4種 アソートセット (4種各10本)","barcode":"X001BUZ30P","total":8,"avail":5,"loc":"A5"},{"code":"assort-80","name":"コンディションスティック 箱入り 4種 アソートセット (4種各20本)","barcode":"B0GYWMH44C","total":1,"avail":1,"loc":"A5"},{"code":"bag-40set","name":"40本セット用袋","barcode":"2065186000010","total":266,"avail":266,"loc":"A5"},{"code":"mango","name":"コンディションスティック マンゴー味 1本","barcode":"4573310502534","total":160,"avail":160,"loc":"A5"},{"code":"mango-10","name":"コンディションスティック 10本セット マンゴー味","barcode":"X001BUZ3I7","total":82,"avail":82,"loc":"A5"},{"code":"mango-10-box","name":"コンディションスティック 10本セット マンゴー味 (箱入り)","barcode":"4573310502619","total":18,"avail":18,"loc":"A5"},{"code":"mango-10-fl","name":"チラシ　10本セット マンゴー味","barcode":"2065186000004","total":1367,"avail":1367,"loc":"A5"},{"code":"mango-20","name":"コンディションスティック 20本セット マンゴー味","barcode":"X001BUZU53","total":107,"avail":107,"loc":"A5"},{"code":"mango-20-fl","name":"チラシ　20本セット マンゴー味","barcode":"2065186000008","total":1939,"avail":1939,"loc":"A5"},{"code":"mango-40","name":"コンディションスティック 40本セット マンゴー味","barcode":"X001BUZ4ZT","total":31,"avail":31,"loc":"A5"},{"code":"mango-50","name":"コンディションスティック 50本セット マンゴー味","barcode":"X001DCV1CP","total":12,"avail":12,"loc":"A5"},{"code":"mango-80","name":"コンディションスティック 80本セット マンゴー味","barcode":"B0GYWHZJ9N","total":3,"avail":3,"loc":"A5"},{"code":"original","name":"コンディションスティック オリジナル味（エナジードリンク味） 1本","barcode":"4573310502510","total":300,"avail":300,"loc":"A5"},{"code":"original-10","name":"コンディションスティック 10本セット オリジナル味","barcode":"X001BV7CWV","total":35,"avail":35,"loc":"A5"},{"code":"original-10-box","name":"コンディションスティック 10本セット オリジナル味 (箱入り)","barcode":"4573310502596","total":17,"avail":17,"loc":"A5"},{"code":"original-10-fl","name":"チラシ　10本セット オリジナル味","barcode":"2065186000002","total":1368,"avail":1368,"loc":"A5"},{"code":"original-20","name":"コンディションスティック 20本セット オリジナル味","barcode":"X001BUZTTP","total":270,"avail":270,"loc":"A5"},{"code":"original-20-fl","name":"チラシ　20本セット オリジナル味","barcode":"2065186000006","total":1220,"avail":1220,"loc":"A5"},{"code":"original-40","name":"コンディションスティック 40本セット オリジナル味","barcode":"X001BUU9HR","total":29,"avail":29,"loc":"A5"},{"code":"original-50","name":"コンディションスティック 50本セット オリジナル味","barcode":"X001DCYNE3","total":15,"avail":15,"loc":"A5"},{"code":"original-80","name":"コンディションスティック 80本セット オリジナル味","barcode":"X001DCRT6H","total":8,"avail":8,"loc":"A5"},{"code":"plum","name":"コンディションスティック プラム味 1本","barcode":"4573310502541","total":300,"avail":300,"loc":"A5"},{"code":"plum-10","name":"コンディションスティック 10本セット プラム味","barcode":"X001BUZTSL","total":124,"avail":124,"loc":"A5"},{"code":"plum-10-box","name":"コンディションスティック 10本セット プラム味 (箱入り)","barcode":"4573310502626","total":117,"avail":117,"loc":"A5"},{"code":"plum-10-fl","name":"チラシ　10本セット プラム味","barcode":"2065186000005","total":1332,"avail":1332,"loc":"A5"},{"code":"plum-20","name":"コンディションスティック 20本セット プラム味","barcode":"X001BV1H1X","total":109,"avail":109,"loc":"A5"},{"code":"plum-20-fl","name":"チラシ　20本セット プラム味","barcode":"2065186000009","total":1895,"avail":1895,"loc":"A5"},{"code":"plum-40","name":"コンディションスティック 40本セット プラム味","barcode":"X001BV7CPX","total":30,"avail":30,"loc":"A5"},{"code":"plum-50","name":"コンディションスティック 50本セット プラム味","barcode":"X001DCEU3R","total":13,"avail":13,"loc":"A5"},{"code":"plum-80","name":"コンディションスティック 80本セット プラム味","barcode":"B0GYWJSW9N","total":2,"avail":2,"loc":"A5"}];
-const DEFAULT_INFO = '在庫データ：2026/11/27 11:35 時点';
+const DEFAULT_INFO = '在庫データ：新規セラー棚卸（未読込・登録待ち）';
 
 const KEY_ITEMS  = 'tanaoroshi_items_v1';
 const KEY_COUNTS = 'tanaoroshi_counts_v1';
 
-let items  = load(KEY_ITEMS) || { info: DEFAULT_INFO, list: DEFAULT_ITEMS };
+let items  = load(KEY_ITEMS) || { info: DEFAULT_INFO, list: [] };
 let counts = load(KEY_COUNTS) || {};   // { 品番: 実数 }
 const KEY_MEMOS = 'tanaoroshi_memos_v1';
 const KEY_META  = 'tanaoroshi_meta_v1';
@@ -118,6 +179,11 @@ function touch(source){
 let filter = 'all';
 const KEY_SORT = 'tanaoroshi_sort_v1';
 let sortMode = load(KEY_SORT) || 'totalAsc';
+let scanStream = null;
+let scanLoopId = null;
+let zxingReader = null;
+let lastScannedCode = '';
+let lastScannedAt = 0;
 
 function load(k){ try { return JSON.parse(localStorage.getItem(k)); } catch(e){ return null; } }
 function save(k,v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch(e){} }
@@ -144,6 +210,30 @@ function sorted(){
 }
 function hasCount(code){ return counts[code] !== undefined && counts[code] !== ''; }
 function diffOf(it){ return hasCount(it.code) ? Number(counts[it.code]) - it.total : null; }
+function setCountValue(code, val){
+  if (val === '' || val === null || val === undefined) delete counts[code];
+  else counts[code] = Math.max(0, parseInt(val, 10) || 0);
+  save(KEY_COUNTS, counts);
+  touch('この端末で入力');
+}
+function stepCount(code, delta){
+  const current = hasCount(code) ? (parseInt(counts[code], 10) || 0) : 0;
+  counts[code] = Math.max(0, current + delta);
+  save(KEY_COUNTS, counts);
+  touch('この端末で入力');
+  render();
+  highlightRow(code);
+}
+function highlightRow(code){
+  const row = document.getElementById('row-' + CSS.escape(code));
+  if (!row) return;
+  row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  row.classList.remove('flash');
+  void row.offsetWidth;
+  row.classList.add('flash');
+  const input = row.querySelector('input[data-code]');
+  if (input) { input.focus(); input.select(); }
+}
 
 function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
@@ -158,57 +248,91 @@ function render(){
   const q = document.getElementById('search').value.trim().toLowerCase();
   const list = document.getElementById('list');
   list.innerHTML = '';
-  let shown = 0;
-
-  sorted().forEach((it, i) => {
+  const filtered = sorted().filter(it => {
     const d = diffOf(it);
-    if (filter === 'todo' && d !== null) return;
-    if (filter === 'diff' && (d === null || d === 0)) return;
-    if (filter === 'ok'   && d !== 0) return;
-    if (q && !(it.code.toLowerCase().includes(q) || it.name.toLowerCase().includes(q) || String(it.barcode).toLowerCase() === q || String(it.barcode).toLowerCase().includes(q))) return;
-    shown++;
+    if (filter === 'todo' && d !== null) return false;
+    if (filter === 'diff' && (d === null || d === 0)) return false;
+    if (filter === 'ok' && d !== 0) return false;
+    if (!q) return true;
+    const code = String(it.code || '').toLowerCase();
+    const name = String(it.name || '').toLowerCase();
+    const barcode = String(it.barcode || '').toLowerCase();
+    return code.includes(q) || name.includes(q) || barcode.includes(q);
+  });
+  if (q) {
+    filtered.sort((a, b) => {
+      const aExact = String(a.barcode || '').toLowerCase() === q || String(a.code || '').toLowerCase() === q ? 0 : 1;
+      const bExact = String(b.barcode || '').toLowerCase() === q || String(b.code || '').toLowerCase() === q ? 0 : 1;
+      return aExact - bExact;
+    });
+  }
 
+  filtered.forEach((it, i) => {
+    const d = diffOf(it);
     const row = document.createElement('div');
     row.id = 'row-' + it.code;
     row.className = 'bg-slate-900/60 border border-slate-800 rounded-xl p-2.5 flex items-center gap-2 ' + (d !== null ? 'row-done' : '');
-    const allocNote = it.avail !== it.total
+    const allocNote = Number(it.avail) !== Number(it.total)
       ? `<span class="text-amber-400">（引当後 ${it.avail}）</span>` : '';
+    const barcode = it.barcode ? `<span class="text-[10px] text-cyan-400/90 font-mono">${esc(it.barcode)}</span>` : '';
+    const memo = memos[it.code] || '';
     row.innerHTML = `
       <div class="flex-1 min-w-0">
-        <div class="flex items-baseline gap-2">
+        <div class="flex items-baseline gap-2 flex-wrap">
           <span class="text-[10px] text-slate-500">${i+1}</span>
           <span class="font-bold text-sm">${esc(it.code)}</span>
           <span class="text-[10px] text-slate-500">${esc(it.loc||'')}</span>
+          ${barcode}
         </div>
         <div class="text-[11px] text-slate-400 truncate">${esc(it.name)}</div>
         <div class="text-[11px] text-slate-300 mt-0.5">理論 <b>${it.total}</b> ${allocNote}</div>
+        <input type="text" placeholder="メモ（任意）" data-memo-code="${esc(it.code)}" value="${esc(memo)}"
+          class="mt-1 w-full bg-slate-800/70 border border-slate-800 focus:border-slate-600 rounded px-2 py-0.5 text-[11px] text-amber-200 placeholder:text-slate-600 focus:outline-none">
       </div>
-      <input type="number" inputmode="numeric" min="0" placeholder="実数"
-        class="w-20 bg-slate-800 border border-slate-600 rounded-lg p-2 text-center text-base font-bold focus:outline-none focus:border-blue-500"
-        value="${hasCount(it.code) ? counts[it.code] : ''}" data-code="${esc(it.code)}">
-      <div class="w-12 text-right text-sm diff-cell">${diffHtml(d)}</div>
+      <div class="flex items-center gap-1 shrink-0">
+        <button type="button" data-step="-1" data-code="${esc(it.code)}" class="w-7 h-9 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm font-bold">－</button>
+        <input type="number" inputmode="numeric" min="0" placeholder="実数"
+          class="w-16 bg-slate-800 border border-slate-600 rounded-lg p-2 text-center text-base font-bold focus:outline-none focus:border-blue-500"
+          value="${hasCount(it.code) ? counts[it.code] : ''}" data-code="${esc(it.code)}">
+        <button type="button" data-step="1" data-code="${esc(it.code)}" class="w-7 h-9 rounded-lg bg-blue-700 hover:bg-blue-600 border border-blue-500/50 text-sm font-bold">＋</button>
+      </div>
+      <div class="w-12 text-right text-sm diff-cell shrink-0">${diffHtml(d)}</div>
     `;
     list.appendChild(row);
   });
 
-  document.getElementById('empty').classList.toggle('hidden', shown > 0);
+  document.getElementById('empty').classList.toggle('hidden', filtered.length > 0);
   updateSummary();
   updateFilterButtons();
 }
 
 // 入力したら保存して差異だけ更新（再描画しないので入力が途切れない）
+document.getElementById('list').addEventListener('click', e => {
+  const button = e.target.closest('button[data-step][data-code]');
+  if (!button) return;
+  stepCount(button.dataset.code, parseInt(button.dataset.step, 10));
+});
+
 document.getElementById('list').addEventListener('input', e => {
+  const memoInput = e.target.closest('input[data-memo-code]');
+  if (memoInput) {
+    const code = memoInput.dataset.memoCode;
+    if (memoInput.value.trim() === '') delete memos[code];
+    else memos[code] = memoInput.value;
+    save(KEY_MEMOS, memos);
+    touch('この端末で入力');
+    return;
+  }
   const inp = e.target.closest('input[data-code]');
   if (!inp) return;
   const code = inp.dataset.code;
-  if (inp.value === '') delete counts[code];
-  else counts[code] = Math.max(0, parseInt(inp.value, 10) || 0);
-  save(KEY_COUNTS, counts);
-  touch('この端末で入力');
+  setCountValue(code, inp.value);
   const it = items.list.find(x => x.code === code);
   const row = inp.closest('[id^="row-"]');
-  row.querySelector('.diff-cell').innerHTML = diffHtml(diffOf(it));
-  row.classList.toggle('row-done', hasCount(code));
+  if (it && row) {
+    row.querySelector('.diff-cell').innerHTML = diffHtml(diffOf(it));
+    row.classList.toggle('row-done', hasCount(code));
+  }
   updateSummary();
 });
 
@@ -250,6 +374,15 @@ document.getElementById('search').addEventListener('input', render);
 document.getElementById('search').addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
+  const q = e.target.value.trim().toLowerCase();
+  if (!q) return;
+  const exact = items.list.find(it => String(it.barcode || '').toLowerCase() === q || String(it.code || '').toLowerCase() === q);
+  if (exact) {
+    filter = 'all';
+    render();
+    highlightRow(exact.code);
+    return;
+  }
   const first = document.querySelector('#list input[data-code]');
   if (first) {
     first.focus(); first.select();
@@ -257,6 +390,167 @@ document.getElementById('search').addEventListener('keydown', e => {
     row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash');
   }
 });
+
+document.getElementById('openAddBtn').addEventListener('click', () => {
+  document.getElementById('addPanel').classList.toggle('hidden');
+  document.getElementById('regCode').focus();
+});
+document.getElementById('closeAddBtn').addEventListener('click', () => {
+  document.getElementById('addPanel').classList.add('hidden');
+});
+document.getElementById('scanForRegBtn').addEventListener('click', () => {
+  document.getElementById('scanActionSel').value = 'reg';
+  startScanner();
+});
+document.getElementById('saveItemBtn').addEventListener('click', () => {
+  const code = document.getElementById('regCode').value.trim();
+  const name = document.getElementById('regName').value.trim();
+  const barcode = document.getElementById('regBarcode').value.trim();
+  const total = Math.max(0, parseInt(document.getElementById('regTotal').value, 10) || 0);
+  const loc = document.getElementById('regLoc').value.trim();
+  const initialCount = document.getElementById('regCount').value.trim();
+  const memo = document.getElementById('regMemo').value.trim();
+  if (!code || !name) {
+    alert('品番と品名を入力してください。');
+    return;
+  }
+  const item = { code, name, barcode, total, avail: total, loc };
+  const index = items.list.findIndex(existing => existing.code === code);
+  if (index >= 0) items.list[index] = item;
+  else items.list.push(item);
+  if (initialCount !== '') {
+    counts[code] = Math.max(0, parseInt(initialCount, 10) || 0);
+    save(KEY_COUNTS, counts);
+  }
+  if (memo !== '') {
+    memos[code] = memo;
+    save(KEY_MEMOS, memos);
+  }
+  save(KEY_ITEMS, items);
+  touch('商品登録');
+  ['regCode', 'regName', 'regBarcode', 'regLoc', 'regCount', 'regMemo'].forEach(id => {
+    document.getElementById(id).value = '';
+  });
+  document.getElementById('regTotal').value = '0';
+  filter = 'all';
+  setView('input');
+  render();
+  highlightRow(code);
+});
+
+async function startScanner(){
+  const panel = document.getElementById('scannerPanel');
+  const status = document.getElementById('scanStatus');
+  const video = document.getElementById('scanVideo');
+  panel.classList.remove('hidden');
+  status.textContent = 'カメラを起動中...';
+  await stopScanner(true);
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    status.textContent = 'この端末・ブラウザではカメラが使えません。検索欄または商品登録欄へ直接入力してください。';
+    return;
+  }
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } },
+      audio: false
+    });
+    video.srcObject = scanStream;
+    await video.play();
+    status.textContent = 'バーコードを枠内に映してください';
+    if ('BarcodeDetector' in window) {
+      const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'qr_code'] });
+      const tick = async () => {
+        if (!scanStream) return;
+        try {
+          const codes = await detector.detect(video);
+          if (codes.length && codes[0].rawValue) handleScannedValue(String(codes[0].rawValue).trim());
+        } catch (error) {
+          console.warn('バーコードを読み取れませんでした', error);
+        }
+        if (scanStream) scanLoopId = requestAnimationFrame(tick);
+      };
+      scanLoopId = requestAnimationFrame(tick);
+    } else if (window.ZXing && window.ZXing.BrowserMultiFormatReader) {
+      zxingReader = new window.ZXing.BrowserMultiFormatReader();
+      zxingReader.decodeFromVideoElementContinuously(video, result => {
+        if (result && result.getText()) handleScannedValue(String(result.getText()).trim());
+      });
+    } else {
+      status.textContent = 'バーコード読取ライブラリ非対応ブラウザです。検索欄にスキャナ入力してください。';
+    }
+  } catch (error) {
+    await stopScanner(true);
+    status.textContent = 'カメラの起動に失敗しました（権限許可またはHTTPS環境を確認してください）。';
+  }
+}
+
+async function stopScanner(keepPanel){
+  if (scanLoopId) { cancelAnimationFrame(scanLoopId); scanLoopId = null; }
+  if (zxingReader) {
+    try { zxingReader.reset(); } catch (error) { console.warn('スキャナーを停止できませんでした', error); }
+    zxingReader = null;
+  }
+  if (scanStream) {
+    scanStream.getTracks().forEach(track => track.stop());
+    scanStream = null;
+  }
+  const video = document.getElementById('scanVideo');
+  if (video) video.srcObject = null;
+  if (!keepPanel) document.getElementById('scannerPanel').classList.add('hidden');
+}
+
+function handleScannedValue(raw){
+  const now = Date.now();
+  if (raw === lastScannedCode && now - lastScannedAt < 1200) return;
+  lastScannedCode = raw;
+  lastScannedAt = now;
+  const status = document.getElementById('scanStatus');
+  const action = document.getElementById('scanActionSel').value;
+  if (action === 'reg') {
+    document.getElementById('addPanel').classList.remove('hidden');
+    document.getElementById('regBarcode').value = raw;
+    const found = items.list.find(item => String(item.barcode || '').trim() === raw);
+    if (found) {
+      document.getElementById('regCode').value = found.code;
+      document.getElementById('regName').value = found.name;
+      document.getElementById('regTotal').value = found.total;
+      document.getElementById('regLoc').value = found.loc || '';
+      status.textContent = `既存商品を反映: ${found.code} (${raw})`;
+    } else {
+      status.textContent = `新規バーコード読取: ${raw} → 品番・品名を入力して登録してください`;
+      document.getElementById('regCode').focus();
+    }
+    return;
+  }
+  const matched = items.list.find(item =>
+    String(item.barcode || '').trim().toLowerCase() === raw.toLowerCase() ||
+    String(item.code || '').trim().toLowerCase() === raw.toLowerCase()
+  );
+  if (!matched) {
+    status.textContent = `未登録バーコード: ${raw} → 商品登録パネルを開きました`;
+    document.getElementById('addPanel').classList.remove('hidden');
+    document.getElementById('regBarcode').value = raw;
+    document.getElementById('regCode').focus();
+    return;
+  }
+  setView('input');
+  filter = 'all';
+  if (action === 'inc') {
+    const current = hasCount(matched.code) ? (parseInt(counts[matched.code], 10) || 0) : 0;
+    counts[matched.code] = current + 1;
+    save(KEY_COUNTS, counts);
+    touch('バーコードスキャン');
+    render();
+    highlightRow(matched.code);
+    status.textContent = `${matched.code} を +1（現在 ${counts[matched.code]}）`;
+  } else {
+    render();
+    highlightRow(matched.code);
+    status.textContent = `${matched.code} へ移動しました`;
+  }
+}
+document.getElementById('startScanBtn').addEventListener('click', startScanner);
+document.getElementById('stopScanBtn').addEventListener('click', () => stopScanner(false));
 
 // ---------- 在庫CSVの読み込み（商品別在庫情報_YYYYMMDDHHMMSS.csv、Shift-JIS） ----------
 function parseCSV(text){
@@ -285,20 +579,21 @@ document.getElementById('csvFile').addEventListener('change', async e => {
   const buf = await file.arrayBuffer();
   let text = new TextDecoder('shift-jis').decode(buf);
   if (!text.includes('品番')) text = new TextDecoder('utf-8').decode(buf); // UTF-8のCSVにも対応
+  text = text.replace(/^\uFEFF/, '');
   const rows = parseCSV(text);
-  const h = rows[0] || [];
+  const h = (rows[0] || []).map(value => value.trim());
   const ix = name => h.indexOf(name);
   if (ix('品番') < 0 || ix('総在庫数') < 0) {
     alert('「品番」「総在庫数」の列が見つかりません。商品別在庫情報のCSVを選んでください。');
     e.target.value = ''; return;
   }
   const list = rows.slice(1).filter(r => r[ix('品番')]).map(r => ({
-    code: r[ix('品番')],
-    name: ix('品名') >= 0 ? r[ix('品名')] : '',
-    barcode: ix('バーコード') >= 0 ? r[ix('バーコード')] : '',
+    code: String(r[ix('品番')]).trim(),
+    name: ix('品名') >= 0 ? String(r[ix('品名')] || '').trim() : '',
+    barcode: ix('バーコード') >= 0 ? String(r[ix('バーコード')] || '').trim() : '',
     total: parseInt(r[ix('総在庫数')], 10) || 0,
     avail: ix('在庫数') >= 0 ? (parseInt(r[ix('在庫数')], 10) || 0) : (parseInt(r[ix('総在庫数')], 10) || 0),
-    loc: ix('ロケーション') >= 0 ? r[ix('ロケーション')] : ''
+    loc: ix('ロケーション') >= 0 ? String(r[ix('ロケーション')] || '').trim() : ''
   }));
   const keep = Object.keys(counts).length > 0 &&
     confirm(`${list.length}商品を読み込みます。\n\n入力済みの実数を残しますか？\n（OK：残す ／ キャンセル：クリアする）`);
@@ -332,6 +627,7 @@ document.getElementById('exportBtn').addEventListener('click', () => {
 document.getElementById('resetBtn').addEventListener('click', () => {
   if (!confirm('入力した実数をすべてクリアしますか？')) return;
   counts = {}; memos = {}; save(KEY_COUNTS, counts); save(KEY_MEMOS, memos); touch(''); render();
+  if (view === 'result') renderResult();
 });
 
 // ---------- 棚卸結果CSVの読み込み（このアプリの「結果CSV出力」と同じ形式） ----------
@@ -339,32 +635,47 @@ document.getElementById('resultFile').addEventListener('change', async e => {
   const file = e.target.files[0];
   if (!file) return;
   const buf = await file.arrayBuffer();
-  let text = new TextDecoder('utf-8').decode(buf).replace(/^﻿/, '');
+  let text = new TextDecoder('utf-8').decode(buf).replace(/^\uFEFF/, '');
   if (!text.includes('品番')) text = new TextDecoder('shift-jis').decode(buf);
+  text = text.replace(/^\uFEFF/, '');
   const rows = parseCSV(text);
-  const h = rows[0] || [];
+  const h = (rows[0] || []).map(value => value.trim());
   const ic = h.indexOf('品番'), ir = h.indexOf('実数'), im = h.indexOf('メモ');
+  const iname = h.indexOf('品名'), ibarcode = h.indexOf('バーコード');
+  const iloc = h.indexOf('ロケーション'), itotal = h.indexOf('総在庫数');
   if (ic < 0 || ir < 0) {
     alert('「品番」「実数」の列が見つかりません。棚卸結果のCSVを選んでください。');
     e.target.value = ''; return;
   }
   const newCounts = {}, newMemos = {};
-  let n = 0, unknown = [];
+  const importedItems = items.list.map(item => ({ ...item }));
+  let n = 0, added = 0;
   rows.slice(1).forEach(r => {
-    const code = r[ic]; if (!code) return;
-    if (!items.list.some(it => it.code === code)) { unknown.push(code); return; }
+    const code = String(r[ic] || '').trim(); if (!code) return;
+    if (!importedItems.some(it => it.code === code)) {
+      const total = itotal >= 0 ? (parseInt(r[itotal], 10) || 0) : 0;
+      importedItems.push({
+        code,
+        name: iname >= 0 ? String(r[iname] || code).trim() : code,
+        barcode: ibarcode >= 0 ? String(r[ibarcode] || '').trim() : '',
+        total,
+        avail: total,
+        loc: iloc >= 0 ? String(r[iloc] || '').trim() : ''
+      });
+      added++;
+    }
     const v = String(r[ir] ?? '').replace(/,/g,'').trim();
     if (v !== '') { newCounts[code] = Math.max(0, parseInt(v, 10) || 0); n++; }
-    if (im >= 0 && r[im]) newMemos[code] = r[im];
+    if (im >= 0 && r[im]) newMemos[code] = String(r[im]);
   });
-  if (!confirm(`${file.name}\n\n${n}商品の実数を読み込みます。\n今この端末に入力されている実数は、読み込んだ内容に置き換わります。よろしいですか？`)) {
+  if (!confirm(`${file.name}\n\n${n}商品の実数を読み込みます（新規追加 ${added}件）。\n今この端末に入力されている実数は、読み込んだ内容に置き換わります。よろしいですか？`)) {
     e.target.value = ''; return;
   }
+  items = { ...items, list: importedItems };
   counts = newCounts; memos = newMemos;
-  save(KEY_COUNTS, counts); save(KEY_MEMOS, memos);
+  save(KEY_ITEMS, items); save(KEY_COUNTS, counts); save(KEY_MEMOS, memos);
   touch(file.name);
   e.target.value = '';
-  if (unknown.length) alert('在庫データにない品番は読み飛ばしました：\n' + unknown.join(', '));
   render(); renderResult(); setView('result');
 });
 
