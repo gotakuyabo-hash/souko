@@ -1277,7 +1277,7 @@ const TEISHA_WHO = { '定者': { label: '定者さん', search: '定者' }, '野
 const whoOf = x => (x && x.who && TEISHA_WHO[x.who]) ? x.who : '定者';
 const LZ_API_URL = 'https://script.google.com/macros/s/AKfycbzY5useeP498fwPPMOqw4QYXyHfMP59-uXi8aeR_6XpMrIJ67pTFmqPlFFVbxGO3y95bg/exec';
 const TEISHA_SELLER_WORD = '定者';
-const TEISHA = { data: null, loaded: false, readError: false, refreshing: false, refreshMessage: '', refreshError: false, outs: {}, busy: '', qty: {}, stockData: null, stockSid: '', stockVer: null, stockUnsub: null };
+const TEISHA = { data: null, loaded: false, readError: false, refreshing: false, refreshMessage: '', refreshError: false, refreshNeedsLogin: false, outs: {}, busy: '', qty: {}, stockData: null, stockSid: '', stockVer: null, stockUnsub: null };
 const normCode = v => String(v == null ? '' : v).replace(/[０-９Ａ-Ｚａ-ｚ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\s/g, '');
 
 function teishaLines(x) {
@@ -1341,7 +1341,9 @@ function renderTeisha() {
   const readState = TEISHA.readError ? '⚠️ 注文一覧を読み込めませんでした。画面を再読み込みしてください。'
     : !TEISHA.loaded ? '注文一覧を読み込み中…' : !d ? '注文データがまだありません。' : !items.length && !d.error ? '対象の依頼はありません。' : '';
   const state = readState ? h('p', { class: 'teisha-state' + (TEISHA.readError ? ' is-error' : '') }, readState) : null;
-  const message = TEISHA.refreshMessage ? h('p', { class: 'teisha-state ' + (TEISHA.refreshError ? 'is-error' : 'is-success'), role: 'status' }, TEISHA.refreshMessage) : null;
+  const message = TEISHA.refreshMessage ? h('div', { class: 'teisha-state ' + (TEISHA.refreshError ? 'is-error' : 'is-success'), role: 'status' },
+    h('p', { style: 'margin:0' }, TEISHA.refreshMessage),
+    TEISHA.refreshNeedsLogin ? h('button', { type: 'button', class: 'btn btn-primary', style: 'margin-top:8px', onclick: showTeishaLogin }, 'Googleでログイン') : null) : null;
   box.replaceChildren(...[head, links, err, state, message, items.length ? list : null].filter(Boolean));
 }
 function watchTeisha() {
@@ -1354,10 +1356,14 @@ function watchTeisha() {
 
 async function refreshTeisha() {
   if (TEISHA.refreshing) return;
-  TEISHA.refreshing = true; TEISHA.refreshMessage = ''; TEISHA.refreshError = false; renderTeisha();
+  TEISHA.refreshing = true; TEISHA.refreshMessage = ''; TEISHA.refreshError = false; TEISHA.refreshNeedsLogin = false; renderTeisha();
   try {
     const user = await signedInUser();
-    if (!user) throw new Error('ログインが必要です。画面を読み込み直してください。');
+    if (!user) {
+      const error = new Error('ログインが必要です。');
+      error.code = 'unauthenticated';
+      throw error;
+    }
     const res = await refreshTeishaFn();
     const result = res.data;
     if (!result || result.ok !== true || !Number.isInteger(result.count) || result.count < 0) {
@@ -1367,6 +1373,7 @@ async function refreshTeisha() {
   } catch (e) {
     console.error('ShopeeMate注文の更新', e);
     TEISHA.refreshError = true;
+    TEISHA.refreshNeedsLogin = /unauthenticated/.test(e.code || '');
     TEISHA.refreshMessage = '注文を更新できませんでした：' + (e.message || e);
   } finally {
     TEISHA.refreshing = false; renderTeisha();
@@ -2050,6 +2057,7 @@ setInterval(() => { if (CL.state && !CL.edit && !isTyping('tab-checklist') && CL
 async function ensureLogin() {
   if (!REQUIRE_LOGIN) return;
   const m = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js");
+  authModule = m;
   const auth = m.getAuth(app);
   try { await m.getRedirectResult(auth); } catch (e) { console.warn(e); }
   await new Promise(resolve => {
@@ -2059,18 +2067,46 @@ async function ensureLogin() {
       $('loginModal').hidden = false;
       $('loginBtn').onclick = async () => {
         $('loginErr').textContent = '';
-        const provider = new m.GoogleAuthProvider();
-        try { await m.signInWithPopup(auth, provider); }
-        catch (e) {
-          if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/cancelled-popup-request'].includes(e.code)) await m.signInWithRedirect(auth, provider);
-          else $('loginErr').textContent = `ログインできませんでした（${e.code}）`;
-        }
+        try { await signInGoogle(); }
+        catch (e) { $('loginErr').textContent = `ログインできませんでした（${e.code || e.message}）`; }
       };
     });
   });
 }
 
 let signedInPromise = null;
+let authModule = null;
+async function signInGoogle() {
+  const m = authModule || (authModule = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js"));
+  const auth = m.getAuth(app);
+  const provider = new m.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  try { return await m.signInWithPopup(auth, provider); }
+  catch (e) {
+    if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/cancelled-popup-request'].includes(e.code)) {
+      await m.signInWithRedirect(auth, provider);
+      return null;
+    }
+    throw e;
+  }
+}
+async function loginAndRefreshTeisha() {
+  $('loginErr').textContent = '';
+  try {
+    const result = await signInGoogle();
+    if (!result) return;
+    signedInPromise = Promise.resolve(result.user);
+    $('loginModal').hidden = true;
+    await refreshTeisha();
+  } catch (e) {
+    $('loginErr').textContent = `ログインできませんでした（${e.code || e.message}）`;
+  }
+}
+function showTeishaLogin() {
+  $('loginModal').hidden = false;
+  $('loginErr').textContent = '';
+  $('loginBtn').onclick = loginAndRefreshTeisha;
+}
 function signedInUser() {
   signedInPromise ||= (async () => {
     try {
