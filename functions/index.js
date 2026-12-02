@@ -1751,3 +1751,163 @@ exports.refreshTeisha = onCall(
         }
     }
 );
+exports.apiCreateZaicoPackingSlip = onRequest(
+    { region: "asia-northeast1", timeoutSeconds: 300, secrets: [zaicoApiTokenSecret] },
+    async (req, res) => {
+        const ZAICO_API_TOKEN = zaicoApiTokenSecret.value();
+        res.set('Access-Control-Allow-Origin', '*');
+        res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+        res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        if (req.method === 'OPTIONS') { res.status(204).send(''); return; }
+        const caller = await requireAppUser(req, res);
+        if (!caller) return;
+
+        try {
+            const items = req.body.items || [];
+            const customerName = req.body.customerName || "受注一括出荷";
+            if (!Array.isArray(items) || items.length === 0) {
+                res.status(400).json({ success: false, error: "Invalid items data" });
+                return;
+            }
+
+            const codeToInventoryIdMap = new Map();
+            const zaicoHeaders = { "Authorization": `Bearer ${ZAICO_API_TOKEN}` };
+            const withId = [];
+            const seen = new Set();
+            for (const item of items) {
+                const bc = String(item.barcode || "").trim();
+                const id = String(item.inventoryId || "").trim();
+                if (id && bc && !seen.has(bc)) { seen.add(bc); withId.push({ bc, id }); }
+            }
+            for (let i = 0; i < withId.length; i += 5) {
+                await Promise.all(withId.slice(i, i + 5).map(async ({ bc, id }) => {
+                    try {
+                        const r = await fetch(`https://web.zaico.co.jp/api/v2/orgs/companies/${COMPANY_ID}/inventories/${encodeURIComponent(id)}.json`, { method: "GET", headers: zaicoHeaders });
+                        if (!r.ok) return;
+                        const d = await r.json();
+                        const inv = d.inventory || d.data || d;
+                        if (String(inv.code || inv.inventory_code || "").trim() === bc) {
+                            codeToInventoryIdMap.set(bc, inv.id || inv.inventory_id || id);
+                        }
+                    } catch (e) {}
+                }));
+            }
+
+            const targetBarcodes = new Set(items.map(i => String(i.barcode || "").trim()).filter(bc => bc && !codeToInventoryIdMap.has(bc)));
+            let page = 1;
+            while (targetBarcodes.size > 0 && page <= 1000) {
+                const r = await fetch(`https://web.zaico.co.jp/api/v2/orgs/companies/${COMPANY_ID}/inventories.json?page=${page}&per_page=100`, { method: "GET", headers: zaicoHeaders });
+                if (!r.ok) throw new Error(`zaico在庫検索エラー (${r.status})`);
+                const d = await r.json();
+                const list = d.inventories || d.data || [];
+                if (list.length === 0) break;
+                for (const inv of list) {
+                    const c = String(inv.code || inv.inventory_code || "").trim();
+                    if (targetBarcodes.has(c) && !codeToInventoryIdMap.has(c)) {
+                        codeToInventoryIdMap.set(c, inv.id || inv.inventory_id);
+                        targetBarcodes.delete(c);
+                    }
+                }
+                if (list.length < 100) break;
+                page++;
+            }
+
+            const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+            const reqDate = String(req.body.estimatedDeliveryDate || '').trim();
+            const scheduledDate = /^\d{4}-\d{2}-\d{2}$/.test(reqDate) ? reqDate : todayStr;
+
+            const deliveries = [];
+            const missingBarcodes = [];
+            for (const item of items) {
+                const bc = String(item.barcode || "").trim();
+                const inventoryId = codeToInventoryIdMap.get(bc);
+                if (inventoryId) {
+                    deliveries.push({
+                        inventory_id: String(inventoryId),
+                        quantity: String(item.pickCount),
+                        estimated_delivery_date: scheduledDate
+                    });
+                } else {
+                    missingBarcodes.push(bc);
+                }
+            }
+
+            if (deliveries.length === 0) {
+                res.status(400).json({ success: false, error: "zaico側に対応する在庫IDが見つかりませんでした", missingBarcodes });
+                return;
+            }
+
+            const slipNum = "SLIP-" + Date.now();
+            const zaicoRes = await fetch(`https://web.zaico.co.jp/api/v2/orgs/companies/${COMPANY_ID}/packing_slips.json`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "Authorization": `Bearer ${ZAICO_API_TOKEN}` },
+                body: JSON.stringify({
+                    num: slipNum,
+                    customer_name: customerName,
+                    status: "before_delivery",
+                    delivery_date: todayStr,
+                    date_of_issue: todayStr,
+                    deliveries
+                })
+            });
+
+            const zaicoData = await zaicoRes.json();
+            if (!zaicoRes.ok) {
+                res.status(500).json({ success: false, error: "zaico API Error: " + JSON.stringify(zaicoData) });
+                return;
+            }
+
+            const createdSlip = zaicoData.packing_slip || zaicoData.data || zaicoData;
+            const packingSlipId = createdSlip && createdSlip.id ? String(createdSlip.id) : "";
+
+            res.json({
+                success: true,
+                slipNum,
+                packingSlipId,
+                count: deliveries.length,
+                missingCount: missingBarcodes.length,
+                missingBarcodes,
+                inventoryIds: Object.fromEntries(codeToInventoryIdMap)
+            });
+        } catch (err) {
+            logger.error("apiCreateZaicoPackingSlip error:", err);
+            res.status(500).json({ success: false, error: err.message || "Internal Server Error" });
+        }
+    }
+);
+
+exports.apiCompleteZaicoPackingSlip = onRequest(
+    { region: "asia-northeast1", timeoutSeconds: 60, secrets: [zaicoApiTokenSecret] },
+    async (req, res) => {
+        const ZAICO_API_TOKEN = zaicoApiTokenSecret.value();
+        res.set('Access-Control-Allow-Origin', '*');
+        res.set('Access-Control-Allow-Methods', 'POST, PUT, OPTIONS');
+        res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        if (req.method === 'OPTIONS') { res.status(204).send(''); return; }
+        const caller = await requireAppUser(req, res);
+        if (!caller) return;
+
+        try {
+            const packingSlipId = String(req.body.packingSlipId || "").trim();
+            if (!packingSlipId) {
+                res.status(400).json({ success: false, error: "packingSlipId が指定されていません" });
+                return;
+            }
+            const url = `https://web.zaico.co.jp/api/v2/orgs/companies/${COMPANY_ID}/packing_slips/${encodeURIComponent(packingSlipId)}.json`;
+            const zaicoRes = await fetch(url, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json", "Authorization": `Bearer ${ZAICO_API_TOKEN}` },
+                body: JSON.stringify({ status: "completed_delivery" })
+            });
+            const zaicoData = await zaicoRes.json();
+            if (!zaicoRes.ok) {
+                res.status(500).json({ success: false, error: "zaico API Error: " + JSON.stringify(zaicoData) });
+                return;
+            }
+            res.json({ success: true, packingSlipId, data: zaicoData });
+        } catch (err) {
+            logger.error("apiCompleteZaicoPackingSlip error:", err);
+            res.status(500).json({ success: false, error: err.message || "Internal Server Error" });
+        }
+    }
+);
