@@ -154,7 +154,14 @@ const loose = s => norm(s).replace(/[^0-9A-Z]/g, '');
 /* ---------- QRの中身を読む： #o=受注番号&i=コード*数量,…
    ?コード:商品名*数量 ＝ マスタにあるがバーコードなし（おまけ等）、!コード:商品名*数量 ＝ マスタ未登録。どちらも目視で確認 ---------- */
 // QRの中身の読み方：pack-qr.js（作る側のアプリと同じ決まり）
-function parseHash() { return PackQr.parse(location.hash); }
+function parseHash() {
+  const st = PackQr.parse(location.hash);
+  if (!st.lbl) {
+    const m = location.hash.match(/(?:^#|&)l=([^&]*)/);
+    if (m) st.lbl = safeDecode(m[1]).trim();
+  }
+  return st;
+}
 function safeDecode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
 
 /* ---------- zaicoの在庫の写し（まとまるくんと同じ zaico_inventory_cache）から 名前・画像 を引く ----------
@@ -924,7 +931,11 @@ function render() {
   renderHold(allOk);
   if (holdOf()) { $('allok').classList.remove('show'); if (state.holdAlerted !== state.order) { state.holdAlerted = state.order; holdFlash(); } }
   lt.style.background = state.label ? '#e4f3ea' : '#fff4d6'; lt.style.color = state.label ? '#1e7a46' : '#8a5a00';
-  lt.textContent = state.label ? '✓ 送り状照合済み（' + state.label + '）' : '送り状 未照合：貼る送り状のバーコードを読むと、この注文の送り状か確かめます';
+  lt.textContent = state.label
+    ? '✓ 送り状照合済み（' + state.label + '）'
+    : state.lbl
+      ? '送り状 未照合（対象：' + state.lbl + '）：貼る送り状のバーコードを読んでください'
+      : '送り状 未照合（※QRに送り状番号なし：OrderIDバーコードで照合してください）';
   $('allokSub').textContent = state.label ? '次の検品シートのQRを読むと、次の注文に進みます' : '送り状のバーコードを読んで照合してください（そのあと次の検品シートへ）';
   renderPlanNote();
 
@@ -1129,7 +1140,7 @@ async function orderLabelCheck(raw){
 }
 // Shopeeのラベル（分割くんの検品書）：ラベルのバーコードは追跡番号（例：SG264349075528U）で、shipments には入っていない
 //   検品書のQRの l=（追跡番号）か o=（OrderID）と同じなら、この注文の送り状。Firestoreは読まない
-const SHOPEE_TRK = /^[A-Z]{2}\d{9,14}[A-Z]?$/;                 // Shopeeの追跡番号の形（SG…U・TW…・MY… など）
+const SHOPEE_TRK = /^[A-Z]{2}\d{8,15}[A-Z]{0,2}$/;                 // Shopeeの追跡番号の形（SG…U・TW…・MY… など）
 const SHOPEE_SN = /^\d{6}(?=[0-9A-Z]*[A-Z])[0-9A-Z]{8}$/;       // ShopeeのOrderIDの形（例：261130MPCMG96F）
 function qrLabelCheck(raw){
   const k = loose(raw); if (!k) return false;
