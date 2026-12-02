@@ -1609,16 +1609,35 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
             return results;
         }
 
+        function isHeaderRow(row) {
+            const c0 = String(row[0] ?? '').trim().toLowerCase();
+            const c1 = String(row[1] ?? '').trim().toLowerCase();
+            const c2 = String(row[2] ?? '').trim().toLowerCase();
+            if (!c0 && !c1 && !c2) return true;
+            if (/^(tracking\s*no\.?|tracking\s*number|寄件編號|物流單號|追跡番号)$/.test(c0)) return true;
+            if (/^(order\s*sn|order\s*id|訂單編號|受注番号)$/.test(c1)) return true;
+            if (/^(product\s*info|product\s*information|商品資訊|商品情報)$/.test(c2)) return true;
+            return false;
+        }
+
+        function normTracking(v) {
+            return String(v ?? '')
+                .replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+                .replace(/[\s\u3000\-‐‑‒–—―]+/g, '')
+                .toUpperCase()
+                .trim();
+        }
+
         function processAllData() {
             processedDataRows = [];
             allFilesRawData.forEach(fileObj => {
                 fileObj.rows.slice(1).forEach(row => {
-                    const trackingNum = row[0] !== undefined ? row[0] : "";
-                    const orderSn = row[1] !== undefined ? row[1] : "";
+                    if (isHeaderRow(row)) return;
+                    const trackingNum = row[0] !== undefined ? normTracking(row[0]) : "";
+                    const orderSn = row[1] !== undefined ? normTracking(row[1]) : "";
                     const productInfo = row[2] !== undefined ? String(row[2]) : "";
                     if (!productInfo.trim()) return;
 
-                    // 2. 改行区切り・「[1] … [2] …」の1行形式のどちらにも対応
                     productInfo.split(/\r?\n|(?=\[\d+\])/).forEach(item => {
                         if (item.trim()) processedDataRows.push(...processItemText(trackingNum, orderSn, item.trim()));
                     });
@@ -1900,9 +1919,10 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 const [code, name] = k.slice(1).split('\u0000');
                 return '?' + enc(code || name) + ':' + enc(name) + '*' + q;
             }).join(',');
-            // l=追跡番号：梱包くんで、貼るShopeeの送り状がこの注文のものか照合する
-            const trk = String((rows.find(r => String(r.trackingNum ?? '').trim()) || {}).trackingNum ?? '').trim();
-            const base = `${PACK_URL}#o=${encodeURIComponent(sn)}${trk ? '&l=' + encodeURIComponent(trk) : ''}&i=${items}`;
+            const rawTrk = (rows.find(r => normTracking(r.trackingNum)) || {}).trackingNum;
+            const trk = normTracking(rawTrk);
+            const cleanSn = normTracking(sn);
+            const base = `${PACK_URL}#o=${encodeURIComponent(cleanSn)}${trk ? '&l=' + encodeURIComponent(trk) : ''}&i=${items}`;
             // 長くなりすぎるとQRが細かくなるので、商品名を短く → それでも長ければ商品名なし
             if (!janName.size) return base;   // 名前を入れる商品がなければ t= は付けない（今までと同じ大きさのQR）
             for (const n of [20, 12, 6]) {
