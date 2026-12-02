@@ -26,7 +26,7 @@ const PALLET_RATE = 3500;
 const HOKAN_FORMS = ['shopee'];
 
 const FORM_ORDER = [['shopee', 'Shopee'], ['domestic', '国内EC'], ['rs', '注文配送']];
-const S = { packPlans: {}, cancels: {}, sellers: new Map(), lots: new Map(), skip: {}, lotsErr: '', view: 'req', sq: '', sfilter: 'have', billMonth: '', reqs: new Map(), acts: new Map(), form: 'all', status: 'open', type: 'all', q: '', limit: 100, user: null, unsubs: [], loaded: { reqs: false, acts: false } };
+const S = { packPlans: {}, cancels: {}, sellers: new Map(), lots: new Map(), skip: {}, lotsErr: '', view: 'req', sq: '', sfilter: 'have', openSellers: new Set(), billMonth: '', reqs: new Map(), acts: new Map(), form: 'all', status: 'open', type: 'all', q: '', limit: 100, user: null, unsubs: [], loaded: { reqs: false, acts: false } };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DAY = 86400000;
@@ -1415,17 +1415,21 @@ function renderStock(recs) {
     const itemMode = feeMode(seller) === 'item';
     const fee = itemMode ? lots.reduce((s, l) => s + billableRemainAt(l, today), 0) : 0;
     const title = (lots[0] && lots[0].sellerName) || sellerInfo(seller).name || seller;
-    if (!lots.length) return `<div class="seller"><div class="seller-h"><span><b>${esc(title)}</b> <span class="sum">${esc(seller)}</span></span>
-      <span class="sum">${lotsOf(seller).some(l => remain(l) > 0) ? '在庫あり' : lotsOf(seller).length ? '残りの在庫はありません' : '在庫はまだありません'}</span></div>
-      ${shareLine(seller)}</div>`;
-    return `<div class="seller"><div class="seller-h"><span><b>${esc(title)}</b> <span class="sum">${esc(seller)}</span></span>
-      <span class="sum">残り ${total}点${fee ? `／保管料対象 ${fee}点` : ''}</span></div>
+    const isOpen = !!q || S.openSellers.has(seller);
+    const arrow = `<span class="s-arrow" style="display:inline-block;width:1em;font-size:11px;color:var(--sub)">${isOpen ? '▼' : '▶'}</span>`;
+    if (!lots.length) return `<details class="seller" data-seller="${esc(seller)}" ${isOpen ? 'open' : ''}>
+      <summary class="seller-h" style="list-style:none;cursor:pointer"><span>${arrow}<b>${esc(title)}</b> <span class="sum">${esc(seller)}</span></span>
+        <span class="sum">${lotsOf(seller).some(l => remain(l) > 0) ? '在庫あり' : lotsOf(seller).length ? '残りの在庫はありません' : '在庫はまだありません'}</span></summary>
+      ${shareLine(seller)}</details>`;
+    return `<details class="seller" data-seller="${esc(seller)}" ${isOpen ? 'open' : ''}>
+      <summary class="seller-h" style="list-style:none;cursor:pointer"><span>${arrow}<b>${esc(title)}</b> <span class="sum">${esc(seller)}</span></span>
+        <span class="sum">残り ${total}点${fee ? `／保管料対象 ${fee}点` : ''}</span></summary>
       ${shareLine(seller)}
       ${total > 0 ? `<div style="margin:4px 0 6px"><button class="mini" data-packout="${esc(seller)}">📦 検品書で出庫</button></div>` : ''}
       ${lots.map(l => { const rem = remain(l), billable = billableRemainAt(l, today), nextFee = nextFeeStart(l, today);
         return `<button class="lot ${rem > 0 ? '' : 'zero'}" data-lot="${esc(l.id)}"><span class="pimg-wrap">${imgTag(l.jan)}<span class="p">${esc(l.product)}</span>
           <span class="d">${l.jan || l.model ? `${esc([l.jan && 'JAN ' + l.jan, l.model && '型番 ' + l.model].filter(Boolean).join('・'))} ` : ''}${l.orderId ? `<span class="badge cancel" style="margin:0 4px 0 0">キャンセル品 ${esc(l.orderId)}</span>` : ''}保管日 ${esc(l.inDate)}（${daysSince(l.inDate)}日）${l.expiry ? ` 賞味期限 ${esc(l.expiry)}` : ''}${rem > 0 ? expBadge(l.expiry) : ''}${rem > 0 && itemMode ? (billable ? `<span class="badge fee">保管料対象 ${billable}点</span>${nextFee ? `<span class="badge free">${esc(nextFee.slice(5).replace('-', '/'))}まで${rem - billable}点無料</span>` : ''}` : nextFee ? `<span class="badge free">${esc(nextFee.slice(5).replace('-', '/'))}まで無料</span>` : '') : ''}</span></span>
-          ${rem > 0 && reservedOf(l.id) ? `<span class="badge free">梱包待ち ${reservedOf(l.id)}点</span>` : ''}<span class="q">${rem}<small>／${l.qtyIn}点</small></span></button>`; }).join('')}</div>`;
+          ${rem > 0 && reservedOf(l.id) ? `<span class="badge free">梱包待ち ${reservedOf(l.id)}点</span>` : ''}<span class="q">${rem}<small>／${l.qtyIn}点</small></span></button>`; }).join('')}</details>`;
   }).join('');
 }
 
@@ -1961,6 +1965,16 @@ $('sq').oninput = e => { S.sq = e.target.value; render(); };
 $('sfilter').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.sfilter = b.dataset.s;
   document.querySelectorAll('#sfilter button').forEach(x => x.setAttribute('aria-pressed', x === b)); render(); };
 $('addLot').onclick = openNewLotSheet;
+$('stockList').addEventListener('toggle', e => {
+  const det = e.target.closest('details.seller');
+  if (!det) return;
+  const k = det.dataset.seller;
+  if (!S.sq.trim()) {
+    if (det.open) S.openSellers.add(k); else S.openSellers.delete(k);
+  }
+  const ar = det.querySelector('.s-arrow');
+  if (ar) ar.textContent = det.open ? '▼' : '▶';
+}, true);
 $('stockList').onclick = e => {
   const sh = e.target.closest('[data-share]'); if (sh) { openShareSheet(sh.dataset.share); return; }
   const po = e.target.closest('[data-packout]'); if (po) { openPackOutSheet(po.dataset.packout); return; }
