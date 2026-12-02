@@ -467,6 +467,7 @@ details.help p{margin:6px 0 0;padding:10px 12px;background:#f4f6f7;border-radius
             <button id="calcPickBtn" class="btn btn-primary" onclick="processOrderPickCalculation()" disabled>ピック数を算出 <span class="hint" id="calcHint"></span></button>
             <button id="zaicoBtn" class="btn btn-yamato" onclick="sendToZaico()" disabled>zaicoに出庫指示を送信 <span class="hint" id="zaicoHint"></span></button>
             <button id="printBtn" class="btn btn-primary" onclick="openPrintPreview()" disabled>検品シートを印刷 <span class="hint" id="printHint"></span></button>
+            <button id="pickSaveBtn" class="btn btn-primary" onclick="savePickListToApp()" disabled>ピックアプリに送る <span class="hint" id="pickSaveHint"></span></button>
             <button id="pickListBtn" class="btn btn-ghost" onclick="openTotalPickList()" disabled>トータルピックリストを印刷 <span class="hint" id="pickListHint"></span></button>
           </div>
           <div id="zaicoNextNote"></div>
@@ -959,6 +960,7 @@ function updateButtons() {
   setBtn('calcPickBtn', hasOrder, 'calcHint', hasOrder ? (pickStale ? '受注が変わったので再計算してください' : '') : '受注CSVが必要です');
   const canSend = pickGroups.length > 0 && !pickStale;
   setBtn('zaicoBtn', canSend, 'zaicoHint', canSend ? `${pickGroups.filter(g => g.barcode && g.shelfNumber).length}明細` : '先にピック数を算出してください');
+  setBtn('pickSaveBtn', canSend, 'pickSaveHint', canSend ? `${pickGroups.length}行` : '先にピック数を算出してください');
   setBtn('pickListBtn', canSend, 'pickListHint', canSend ? (lastZaicoSend ? `zaico送信済み・${pickGroups.length}行` : `${pickGroups.length}行（zaico送信後がおすすめ）`) : '先にピック数を算出してください');
 }
 function setBtn(id, enabled, hintId, hint) {
@@ -1189,8 +1191,11 @@ function buildSkuItems(allOrders) {
     const parts = name.trim().split(/\s+/);
     const extracted = parts.length ? parts[parts.length - 1] : '';
     const key = skuCode || name;
-    if (map.has(key)) map.get(key).orderQty += qty;
-    else map.set(key, { skuCode, csvName: name, orderQty: qty, extractedBarcode: extracted });
+    const ordNo = r[COL.ORDER] ? String(r[COL.ORDER]).trim() : '';
+    if (!map.has(key)) map.set(key, { skuCode, csvName: name, orderQty: 0, extractedBarcode: extracted, orderNos: new Set() });
+    const ent = map.get(key);
+    ent.orderQty += qty;
+    if (ordNo) ent.orderNos.add(ordNo);
   });
   return { skuItems: Array.from(map.values()), excluded };
 }
@@ -1254,6 +1259,7 @@ window.processOrderPickCalculation = async () => {
           const bc = String(c.barcode || '').trim();
           expanded.push({
             skuCode: s.skuCode, csvName: s.csvName, orderQty: s.orderQty, extractedBarcode: '',
+            orderNos: s.orderNos,
             fromSet: true, setCode: s.skuCode, setName: m.productName || s.skuCode,
             setComponents: m.components, compIndex: ci,
             status: 'REGISTERED',
@@ -1298,6 +1304,41 @@ window.processOrderPickCalculation = async () => {
   } catch (err) {
     console.error(err);
     document.getElementById('pickResultArea').innerHTML = `<div class="notice warn">商品マスタを取得できませんでした：${escapeHtml(err.message)}</div>`;
+  }
+};
+
+// ピックアプリ（pick.html）へ送る：pickLists/{日付} に保存。欠品登録で orderNos の注文が梱包くんで保留になる
+window.savePickListToApp = async () => {
+  syncInputs();
+  if (!pickGroups.length || pickStale) { alert('先にピック数を算出してください。'); return; }
+  const u = getAuth(app).currentUser;
+  if (!u) { alert('ログインしてから、もう一度お試しください。'); return; }
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const ref = doc(db, 'pickLists', date);
+  try {
+    const old = await getDoc(ref);
+    const oldItems = old.exists() && Array.isArray(old.data().items) ? old.data().items : [];
+    const progressed = oldItems.filter(x => x.done || x.shortage).length;
+    if (oldItems.length && !confirm(`${date} のピックリストは既にあります（${oldItems.length}種${progressed ? `・ピック済み／欠品 ${progressed}件` : ''}）。\n上書きすると、ピックの進み具合は消えます。上書きしますか？`)) return;
+    const items = pickGroups.map((g, i) => {
+      const orderNos = [...new Set(g.skus.flatMap(s => Array.from(s.orderNos || [])))];
+      return {
+        id: (g.barcode || g.key) + '_' + i,
+        code: g.barcode || '',
+        skus: [...new Set(g.skus.map(s => s.skuCode).filter(Boolean))],
+        name: g.productName || '',
+        shelf: g.shelfNumber || '',
+        qty: Number(g.pickCount) || 1,
+        done: false,
+        shortage: null,
+        orderNos
+      };
+    });
+    await setDoc(ref, { date, updatedAt: new Date().toISOString(), updatedBy: u.email || '', items });
+    toast(`ピックアプリに ${items.length}種を送りました（${date}）`);
+  } catch (e) {
+    console.error(e);
+    alert('ピックアプリに送れませんでした：' + (e.code === 'permission-denied' ? 'Firestoreのルールで pickLists の書き込みを許可してください' : e.message));
   }
 };
 
