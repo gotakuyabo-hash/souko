@@ -1,11 +1,9 @@
-// 依頼まとめ管理（依頼くん）irai.html の本体。ラザダくん在庫は irai-lazada.js、zaico在庫は irai-zaico.js
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, collection, doc, getDoc, getDocs, onSnapshot, setDoc, serverTimestamp, writeBatch, runTransaction, updateDoc, deleteDoc, deleteField, FieldPath, query, where, or, getCountFromServer } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, getDocs, onSnapshot, setDoc, serverTimestamp, writeBatch, runTransaction, updateDoc, deleteDoc, deleteField, FieldPath, query, where, getCountFromServer } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { LZ, lzCode, lzDelOut, lzLoad, lzReset, lzSelect, lzStock, lzStore, openLzIn, openLzOut, renderLz } from "./irai-lazada.js";
 import { ZC, openZcCart, openZcIn, openZcShopEdit, renderZc, zcAdd, zcKey, zcLoad } from "./irai-zaico.js";
 
-// ===== Firebaseの設定（souko-2de57） =====
 const firebaseConfig = {
   apiKey: "AIzaSyAFeCMbCRN0Rj3dKnLu25Nw6f_M0RG_wg0",
   authDomain: "souko-2de57.firebaseapp.com",
@@ -15,29 +13,17 @@ const firebaseConfig = {
   appId: "1:642116656086:web:139cc5558a4ef6ebda6277",
   measurementId: "G-8WG8GWQGCR"
 };
-// =========================================
-// ===== GASのウェブアプリURL（「今すぐ更新」ボタン用） =====
-// ===== 保管在庫シート書き出しGASのウェブアプリURL（「セラー用シートを今すぐ更新」ボタン用） =====
 const EXPORT_URL = "https://script.google.com/macros/s/AKfycby4qkkn5M5RWNyc5wUmKTwzhSuxaZy1cdC4guM-HvOukLBZhypasiXzLfp2x0RQo1iX/exec";
-// =========================================
 const SYNC_URL = "https://script.google.com/macros/s/AKfycbyStZxpa5W-3pPABmJXTxQKEaWhOfAqarjnLOGXxRGhHhF9E3XOys-MRBFgluzxty2i1A/exec";
-// =========================================
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
-// ===== 保管料の設定 =====
-const HOKAN_RATE = 80;           // 1点あたりの保管料（円／月）
-const HOKAN_FREE_MONTHS = 1;     // 保管日からこの月数までは無料
-const PALLET_RATE = 3500;        // パレット契約の1パレットあたり月額（円・税抜）の標準
-const HOKAN_FORMS = ['shopee'];  // 保管依頼を扱うフォーム
-// 種別名に「保管」が入っていれば保管依頼、さらに「出荷・発送・出庫」が入っていれば保管品出荷依頼として扱う
-// 「Amazon返品」も在庫を減らす依頼（出庫）として扱う
-const isHokanIn  = r => HOKAN_FORMS.includes(r.form) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
-const isHokanOut = r => HOKAN_FORMS.includes(r.form) &&
-  ((/保管/.test(r.type || '') && /出荷|発送|出庫/.test(r.type || '')) || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''));
-// =========================================
+const HOKAN_RATE = 80;
+const HOKAN_FREE_MONTHS = 1;
+const PALLET_RATE = 3500;
+const HOKAN_FORMS = ['shopee'];
 
 const FORM_ORDER = [['shopee', 'Shopee'], ['domestic', '国内EC'], ['rs', '注文配送']];
 const S = { packPlans: {}, cancels: {}, sellers: new Map(), lots: new Map(), skip: {}, lotsErr: '', view: 'req', sq: '', sfilter: 'have', billMonth: '', reqs: new Map(), acts: new Map(), form: 'all', status: 'open', type: 'all', q: '', limit: 100, user: null, unsubs: [], loaded: { reqs: false, acts: false } };
@@ -49,12 +35,24 @@ const todayYmd = () => ymd(new Date());
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const half = v => String(v ?? '').replace(/[０-９Ａ-Ｚａ-ｚ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
 const toNum = v => { const m = half(v).replace(/,/g, '').match(/\d+/); return m ? Number(m[0]) : 0; };
-const norm = v => half(v).toLowerCase().replace(/[\s　]/g, '');
+const norm = v => half(v).toLowerCase().replace(/[\s ]/g, '');
 const isJan = v => /^(\d{8}|\d{13})$/.test(String(v || '').trim());
 const yen = n => n.toLocaleString('ja-JP') + '円';
-// 賞味期限：「2026/12/31」「2026-12-31」「2026.12.31」「2026年12月31日」を 2026-12-31 にそろえる（読めなければ空）
+
+const isSadamono = r => {
+  const u = half(r.user || '').toUpperCase().replace(/[\s \-]/g, '');
+  const n = String(r.name || '');
+  return u === 'IP191' || u === '191' || /定者/.test(n);
+};
+const isHokanIn  = r => !isSadamono(r) && HOKAN_FORMS.includes(r.form) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
+const isHokanOut = r => !isSadamono(r) && HOKAN_FORMS.includes(r.form) &&
+  ((/保管/.test(r.type || '') && /出荷|発送|出庫/.test(r.type || '')) || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''));
+const isLzHokanIn  = r => isSadamono(r) && HOKAN_FORMS.includes(r.form) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
+const isLzHokanOut = r => isSadamono(r) && HOKAN_FORMS.includes(r.form) &&
+  ((/保管/.test(r.type || '') && /出荷|発送|出庫/.test(r.type || '')) || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''));
+
 const toYmd = v => { const m = half(v).trim().match(/^(\d{4})[\/\-.年](\d{1,2})[\/\-.月](\d{1,2})日?$/); return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : ''; };
-const EXP_SOON_DAYS = 30;        // 賞味期限がこの日数以内なら「期限間近」と表示
+const EXP_SOON_DAYS = 30;
 function expBadge(exp) {
   if (!exp) return '';
   const d = Math.round((Date.parse(exp) - Date.parse(todayYmd())) / DAY);
@@ -71,19 +69,39 @@ function addMonths(s, n) {
 const daysSince = s => Math.max(0, Math.round((Date.parse(todayYmd()) - Date.parse(s)) / DAY));
 const monthEnd = ym => { const [y, m] = ym.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
 const prevMonth = () => { const [y, m] = todayYmd().split('-').map(Number); return addMonths(`${y}-${String(m).padStart(2, '0')}-01`, -1).slice(0, 7); };
-const feeStart = l => addMonths(l.inDate, HOKAN_FREE_MONTHS);              // この日から保管料がかかる
+const feeStart = l => addMonths(l.inDate, HOKAN_FREE_MONTHS);
 const remainAt = (l, date) => (l.qtyIn || 0) - (l.outs || []).filter(o => !date || o.date <= date).reduce((s, o) => s + o.qty, 0);
 const remain = l => remainAt(l);
+function inboundRemainAt(l, date) {
+  const addIns = (l.addIns || []).filter(a => Number(a.qty) > 0 && (!date || a.date <= date));
+  const batches = [
+    { date: l.inDate, qty: Math.max(0, (Number(l.qtyIn) || 0) - (l.addIns || []).reduce((sum, a) => sum + (Number(a.qty) || 0), 0)) },
+    ...addIns.map(a => ({ date: a.date, qty: Number(a.qty) || 0 }))
+  ].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  let outQty = (l.outs || []).filter(o => !date || o.date <= date).reduce((sum, o) => sum + (Number(o.qty) || 0), 0);
+  return batches.map(batch => {
+    const used = Math.min(batch.qty, outQty);
+    outQty -= used;
+    return { ...batch, qty: batch.qty - used };
+  });
+}
+const billableRemainAt = (l, date) => inboundRemainAt(l, date)
+  .filter(b => b.qty > 0 && b.date && addMonths(b.date, HOKAN_FREE_MONTHS) <= date)
+  .reduce((sum, b) => sum + b.qty, 0);
+const nextFeeStart = (l, date) => inboundRemainAt(l, date)
+  .filter(b => b.qty > 0 && b.date && addMonths(b.date, HOKAN_FREE_MONTHS) > date)
+  .map(b => addMonths(b.date, HOKAN_FREE_MONTHS)).sort()[0] || '';
 const sellerKey = r => String(r.user || r.name || '').trim();
 const liveLots = () => [...S.lots.values()].filter(l => !l.deleted);
 const lotsOf = seller => liveLots().filter(l => l.seller === seller).sort((a, b) => a.inDate.localeCompare(b.inDate));
-// 在庫が多くても速く引けるよう、依頼IDごとの索引を作っておく（在庫が変わったら作り直し）
+
 let IDX = null;
 function idx() {
   if (IDX) return IDX;
   const ins = new Map(), outs = new Map();
   liveLots().forEach(l => {
     if (l.reqId) (ins.get(l.reqId) || ins.set(l.reqId, []).get(l.reqId)).push(l);
+    (l.addIns || []).forEach(a => { if (a.reqId) (ins.get(a.reqId) || ins.set(a.reqId, []).get(a.reqId)).push(l); });
     (l.outs || []).forEach(o => { if (o.reqId) (outs.get(o.reqId) || outs.set(o.reqId, []).get(o.reqId)).push({ ...o, lot: l }); });
   });
   return IDX = { ins, outs };
@@ -91,22 +109,20 @@ function idx() {
 const lotsIn = reqId => idx().ins.get(reqId) || [];
 const outsOf = reqId => idx().outs.get(reqId) || [];
 
-// 「・2609142JPHBDGE「商品名」」のように、Order IDのあとに商品名が続く行を読み取る（数量がなければ1点）
 const OID_RE = /^(\d{6}[0-9A-Z]{6,10})(?![0-9A-Z])/i;
 function parseOidLine(raw) {
-  const line = String(raw || '').trim().replace(/^[・•●○■□◆◇▶►\-*]+[\s　]*/, '');
+  const line = String(raw || '').trim().replace(/^[・•●○■□◆◇▶►\-*]+[\s ]*/, '');
   const m = half(line).match(OID_RE);
-  if (!m || isJan(half(m[1]))) return null;               // 8桁・13桁の数字だけならJANとして扱う
-  let rest = line.slice(m[0].length).replace(/^[\s　:：、,，\-]+/, '').trim();
+  if (!m || isJan(half(m[1]))) return null;
+  let rest = line.slice(m[0].length).replace(/^[\s :：、,，\-]+/, '').trim();
   let qty = 1;
-  const q = half(rest).match(/^(.*?)[\s　]*(?:[x×X＊*][\s　]*(\d+)\s*(?:個|点|枚|本|セット|pcs)?|(\d+)\s*(?:個|点|枚|本|セット|pcs))$/i);
+  const q = half(rest).match(/^(.*?)[\s ]*(?:[x×X＊*][\s ]*(\d+)\s*(?:個|点|枚|本|セット|pcs)?|(\d+)\s*(?:個|点|枚|本|セット|pcs))$/i);
   if (q && q[1].trim()) { qty = Number(q[2] || q[3]) || 1; rest = rest.slice(0, q[1].length).trim(); }
   const b = rest.match(/^[「『"“](.*)[」』"”]$/);
   const product = (b ? b[1] : rest).trim();
   return product ? { product, qty, orderId: half(m[1]).toUpperCase() } : null;
 }
 
-// 依頼の項目から「商品名と数量」を読み取る（読み取れない分は画面で入力）
 function parseItems(r) {
   const fs = (r.fields || []).filter(f => f.v && !/^https?:\/\//.test(f.v));
   const isQ = k => /数量|個数|点数|入数/.test(k);
@@ -114,8 +130,8 @@ function parseItems(r) {
   const ps = fs.filter(f => isP(f.k)), qs = fs.filter(f => isQ(f.k));
   const lines = v => String(v).split(/\r?\n/).map(t => t.trim()).filter(Boolean).map(t => {
     const o = parseOidLine(t); if (o) return o;
-    const m = half(t).match(/^(.*?)[\s　]*(?:[x×X＊*]|数量[:：]?)[\s　]*(\d+)\s*(?:個|点|枚|本|セット|pcs)?$/i)
-           || half(t).match(/^(.*?)[\s　]+(\d+)\s*(?:個|点|枚|本|セット|pcs)$/i);
+    const m = half(t).match(/^(.*?)[\s ]*(?:[x×X＊*]|数量[:：]?)[\s ]*(\d+)\s*(?:個|点|枚|本|セット|pcs)?$/i)
+           || half(t).match(/^(.*?)[\s ]+(\d+)\s*(?:個|点|枚|本|セット|pcs)$/i);
     return m ? { product: m[1].trim(), qty: Number(m[2]) } : { product: t, qty: 0 };
   });
   let items;
@@ -126,7 +142,6 @@ function parseItems(r) {
   return items.filter(i => i.product || i.qty);
 }
 
-// 出荷依頼の商品名から、どの在庫を減らすか決める（古い保管日から順に）。迷う場合は null
 function planOut(r, items) {
   const pool = lotsOf(sellerKey(r)).filter(l => remain(l) > 0).map(l => ({ l, left: remain(l) }));
   const plan = new Map();
@@ -148,22 +163,66 @@ function planOut(r, items) {
   return [...plan].map(([id, qty]) => ({ id, qty }));
 }
 
-// ---------- 検品書で出庫（梱包くんで梱包OKになったら出庫する予約） ----------
-// 依頼くんで出す商品と数量を決めて検品書を印刷 → 予約として settings/hokan_pack の plans.{番号} に保存（在庫はまだ減らさない）
-// → 梱包くん（pack.html）で検品書のQRを読み、全部そろって「梱包OK」になったら、予約どおりに出庫する
-//   （保管品出荷依頼の予約なら、依頼も「完了」にする）
-// 番号：保管品出荷依頼は r_{依頼ID}、保管在庫タブの「検品書で出庫」は m_{ランダム}
+async function openLazadaForSadamono(r, mode) {
+  S.view = 'lz';
+  render();
+  const waitUntil = async test => {
+    for (let i = 0; i < 100 && !test(); i++) await new Promise(resolve => setTimeout(resolve, 100));
+  };
+  await waitUntil(() => LZ.sellers.length > 0 || !!LZ.sellersErr);
+  if (LZ.sellersErr) {
+    toast(LZ.sellersErr);
+    return;
+  }
+  if (!LZ.sellers.length) {
+    toast('ラザダくんのセラー一覧を読み込めませんでした。少し待ってから、もう一度開いてください');
+    return;
+  }
+  const seller = LZ.sellers.find(x => /定者|191/i.test(`${x.name || ''} ${x.id || ''} ${x.platform || ''}`));
+  if (!seller) {
+    toast('ラザダくんで定者さん（IP191）のセラーが見つかりません。セラー管理を確認してください');
+    return;
+  }
+  if (LZ.sid !== seller.id) {
+    lzSelect(seller.id);
+  }
+  if (!LZ.D) {
+    await lzLoad();
+  }
+  if (!LZ.D) {
+    toast(LZ.err || '定者さんの在庫を読み込めませんでした。少し待ってから、もう一度開いてください');
+    return;
+  }
+  if (mode === 'in') {
+    openLzIn();
+    toast('定者さんのラザダ在庫画面を開きました。入庫を登録してから依頼を完了にしてください');
+    return;
+  }
+  let targetKey = '';
+  if (LZ.D) {
+    const want = parseItems(r);
+    const rows = lzStock(LZ.D).rows;
+    if (want.length === 1) {
+      const n = norm(want[0].product);
+      const hit = rows.find(x => norm(x.name || x.product || '') === n || norm(x.code || '') === n)
+               || rows.find(x => { const m = norm(x.name || x.product || ''); return m && n && (m.includes(n) || n.includes(m)); });
+      if (hit) targetKey = hit.key;
+    }
+  }
+  openLzOut(targetKey);
+  toast('定者さんのラザダ在庫画面を開きました。出庫を登録してから依頼を完了にしてください');
+}
+
 const PACK_DOC = () => doc(db, 'settings', 'hokan_pack');
 const jstTime = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
-const PACK_KEEP_DAYS = 30;   // 出庫済み・取り消した予約は、この日数で消す
+const PACK_KEEP_DAYS = 30;
 const planIdOfReq = reqId => 'r_' + String(reqId).replace(/[^\w\-]/g, '');
 const pendingPlans = () => Object.entries(S.packPlans).filter(([, p]) => p && p.status === 'pending').map(([id, p]) => ({ id, ...p }));
 const reqPlan = r => { const p = S.packPlans[planIdOfReq(r.id)]; return p && p.status === 'pending' ? { id: planIdOfReq(r.id), ...p } : null; };
-// 梱包待ちで押さえている数（exceptId の予約は数えない）
 const reservedOf = (lotId, exceptId) => pendingPlans().filter(p => p.id !== exceptId)
   .reduce((s, p) => s + (p.items || []).filter(it => it.lotId === lotId).reduce((a, it) => a + (Number(it.qty) || 0), 0), 0);
 const freeOf = (l, exceptId) => remain(l) - reservedOf(l.id, exceptId);
-// 予約を作って検品書を印刷する。lines：[{ lotId, qty }]
+
 async function createPackPlan({ id, seller, sellerName, reqId = '', form = '', orderId, sub = '', memo = '', lines }) {
   const qty = new Map();
   lines.forEach(x => { if (x.qty > 0) qty.set(x.lotId, (qty.get(x.lotId) || 0) + x.qty); });
@@ -179,7 +238,6 @@ async function createPackPlan({ id, seller, sellerName, reqId = '', form = '', o
   }
   const now = new Date().toISOString();
   const plan = { status: 'pending', seller, sellerName: sellerName || '', reqId, form, orderId, sub, memo, items, by: S.user.email, at: now };
-  // 古い予約（出庫済み・取り消し）を片づける
   const old = Date.now() - PACK_KEEP_DAYS * DAY;
   const drop = Object.entries(S.packPlans).filter(([k, p]) => k !== id && p && p.status !== 'pending' && Date.parse(p.doneAt || p.canceledAt || p.at || 0) < old).map(([k]) => k);
   await setDoc(PACK_DOC(), { plans: { [id]: plan, ...Object.fromEntries(drop.map(k => [k, deleteField()])) } }, { merge: true });
@@ -187,7 +245,7 @@ async function createPackPlan({ id, seller, sellerName, reqId = '', form = '', o
   printPlanSheet(id, plan);
   return plan;
 }
-// 予約の検品書を印刷（同じJANの行は1行にまとめる）
+
 function printPlanSheet(id, p) {
   const m = new Map();
   (p.items || []).forEach(it => {
@@ -195,27 +253,40 @@ function printPlanSheet(id, p) {
     if (!m.has(key)) m.set(key, { code: it.code || '', name: it.name, qty: 0, unknown: !it.code });
     m.get(key).qty += Number(it.qty) || 0;
   });
-  printPackSheets([{ orderId: p.orderId, src: 'hk', plan: id, sub: [p.sub, '梱包OKで在庫から出庫'].filter(Boolean).join('　'), items: [...m.values()] }], '保管在庫（梱包くんで梱包OKになったら出庫）');
+  printPackSheets([{ orderId: p.orderId, src: 'hk', plan: id, sub: [p.sub, '梱包OKで在庫から出庫'].filter(Boolean).join(' '), items: [...m.values()] }], '保管在庫（梱包くんで梱包OKになったら出庫）');
 }
+
+function printInPackSheet(r, seller, items, date) {
+  const m = new Map();
+  items.forEach((it, idx) => {
+    const j = half(it.jan || '').replace(/\s/g, '');
+    const key = isJan(j) ? 'j:' + j : 'i:' + idx;
+    if (!m.has(key)) m.set(key, { code: isJan(j) ? j : '', name: it.product + (it.model ? ' ' + it.model : ''), qty: 0, unknown: !isJan(j) });
+    m.get(key).qty += Number(it.qty) || 0;
+  });
+  const oid = reqOrderId(r) || [seller, date].filter(Boolean).join(' ');
+  printPackSheets([{ orderId: oid, src: 'hk-in', sub: [r.type, seller, r.name, '入庫検品'].filter(Boolean).join(' '), items: [...m.values()] }], '保管在庫（入庫検品）');
+}
+
 async function cancelPlan(id, quiet) {
   if (!quiet && !confirm('この検品書（梱包待ち）を取り消しますか？\n在庫は減らさず、梱包くんで読んでも出庫されなくなります。')) return false;
   await updateDoc(PACK_DOC(), new FieldPath('plans', id, 'status'), 'canceled', new FieldPath('plans', id, 'canceledAt'), new Date().toISOString(), new FieldPath('plans', id, 'canceledBy'), S.user.email);
   return true;
 }
-// 梱包くんを待たずに、依頼くんで予約どおり出庫する
+
 async function applyPlanNow(id) {
   const p = S.packPlans[id]; if (!p || p.status !== 'pending') throw new Error('梱包待ちの検品書ではありません');
   await applyOut(p.items.map(it => ({ id: it.lotId, qty: Number(it.qty) || 0 })), { date: todayYmd(), reqId: p.reqId || '', memo: p.memo || '' });
   await updateDoc(PACK_DOC(), new FieldPath('plans', id, 'status'), 'done', new FieldPath('plans', id, 'doneAt'), new Date().toISOString(), new FieldPath('plans', id, 'doneBy'), S.user.email + '（依頼くん）');
   return sumQty(p.items.map(it => ({ qty: Number(it.qty) || 0 })));
 }
-// 保管在庫タブの「検品書で出庫」：セラーの在庫から何品かまとめて選ぶ
+
 function openPackOutSheet(seller) {
   const lots = lotsOf(seller).filter(l => remain(l) > 0);
   const name = (lots[0] && lots[0].sellerName) || sellerInfo(seller).name || '';
   const sh = $('sheet');
   sh.dataset.id = ''; sh.dataset.kind = 'packout'; sh.dataset.dirty = ''; sh.dataset.f = 'shopee';
-  sh.innerHTML = `<div class="sheet-h"><div><h2>検品書で出庫</h2><div class="sub">${esc(name)}　${esc(seller)}</div></div><button class="close" id="closeSheet" aria-label="閉じる">×</button></div>
+  sh.innerHTML = `<div class="sheet-h"><div><h2>検品書で出庫</h2><div class="sub">${esc(name)} ${esc(seller)}</div></div><button class="close" id="closeSheet" aria-label="閉じる">×</button></div>
     <div class="hk lotform">
       <p class="hint" style="margin:0 0 8px">出す商品の数量を入れて「検品書を印刷」→ 梱包くんで検品書のQRを読み、全部そろって「梱包OK」になったら在庫が減ります。</p>
       ${lots.length ? lots.map(l => { const free = freeOf(l), rv = remain(l) - free; return `<div class="hk-row out">
@@ -231,27 +302,23 @@ function openPackOutSheet(seller) {
     const memo = $('poMemo').value.trim();
     const b = $('poPrint'); b.disabled = true;
     try {
-      await createPackPlan({ id: 'm_' + uid().replace(/-/g, '').slice(0, 16), seller, sellerName: name, orderId: memo || `${name || seller} ${todayYmd()}`, sub: [seller, name].filter(Boolean).join('　'), memo, lines });
+      await createPackPlan({ id: 'm_' + uid().replace(/-/g, '').slice(0, 16), seller, sellerName: name, orderId: memo || `${name || seller} ${todayYmd()}`, sub: [seller, name].filter(Boolean).join(' '), memo, lines });
       closeSheet(); toast('検品書を印刷しました（梱包OKで在庫が減ります）');
     } catch (e) { toast(e.message); b.disabled = false; }
   };
   showSheet();
 }
-// 保管在庫タブの上に出す「梱包待ちの検品書」
+
 function packPlansAlert() {
   const ps = pendingPlans().sort((a, b) => String(a.at).localeCompare(String(b.at)));
   if (!ps.length) return '';
   return `<div class="alert info"><b>梱包待ちの検品書が${ps.length}件あります。</b>梱包くんで梱包OKになると在庫が減ります。
-    ${ps.map(p => `<div class="pend-row"><span style="font-size:13px">${esc(p.sellerName || p.seller)}　${esc(p.orderId)}　<small>${(p.items || []).length}品目・${(p.items || []).reduce((s, it) => s + (Number(it.qty) || 0), 0)}点　${esc(jstTime(p.at))}</small></span>
+    ${ps.map(p => `<div class="pend-row"><span style="font-size:13px">${esc(p.sellerName || p.seller)} ${esc(p.orderId)} <small>${(p.items || []).length}品目・${(p.items || []).reduce((s, it) => s + (Number(it.qty) || 0), 0)}点 ${esc(jstTime(p.at))}</small></span>
       <span>${p.reqId ? `<button class="mini" data-req="${esc(p.reqId)}">依頼</button>` : ''}<button class="mini" data-planprint="${esc(p.id)}">再印刷</button><button class="mini danger" data-plancancel="${esc(p.id)}">取り消す</button></span></div>`).join('')}</div>`;
 }
 
-// ---------- 同じJANの商品名をそろえる ----------
-// セラー用シートは入庫ごとに1行なので、同じ商品でも名前が違うと別の商品に見える（セラー様から「同じ商品なので合わせて」と言われる）
 const janOf = l => { const j = half(l.jan || '').replace(/\s/g, ''); return isJan(j) ? j : ''; };
-// 同じセラー・同じJANで、在庫が残っているロット（古い順）
 const sameJanLots = (seller, jan) => !jan ? [] : liveLots().filter(l => l.seller === seller && janOf(l) === jan && remain(l) > 0).sort((a, b) => a.inDate.localeCompare(b.inDate));
-// 同じJANなのに商品名がばらばらになっている組（セラー・JANごと）
 function janNameMismatches() {
   const m = new Map();
   liveLots().forEach(l => {
@@ -262,7 +329,6 @@ function janNameMismatches() {
   return [...m.values()].filter(ls => new Set(ls.map(l => l.product.trim())).size > 1)
     .map(ls => ls.sort((a, b) => a.inDate.localeCompare(b.inDate)));
 }
-// 新しく入庫する商品に、同じJANの在庫がすでにあれば、その名前に合わせるか聞く
 function alignNamesOnAdd(r, items) {
   const changes = [];
   items.forEach(it => {
@@ -273,9 +339,8 @@ function alignNamesOnAdd(r, items) {
   });
   if (!changes.length) return;
   if (confirm(`同じJANの在庫がすでにあります。商品名を今の在庫の名前にそろえますか？\n（そろえると、セラー様のシートで同じ商品だと分かりやすくなります）\n\n` +
-    changes.map(c => `・${c.it.product}\n　→ ${c.name}`).join('\n'))) changes.forEach(c => { c.it.product = c.name; });
+    changes.map(c => `・${c.it.product}\n → ${c.name}`).join('\n'))) changes.forEach(c => { c.it.product = c.name; });
 }
-// 同じセラー・同じJANの在庫の商品名を、まとめて name にする
 async function alignJanNames(seller, jan, name) {
   const targets = sameJanLots(seller, jan).filter(l => l.product.trim() !== name.trim());
   if (!targets.length) return 0;
@@ -285,15 +350,13 @@ async function alignJanNames(seller, jan, name) {
   return targets.length;
 }
 
-// ---------- 保管在庫の書き込み ----------
 async function addLots(r, items, inDate) {
   alignNamesOnAdd(r, items);
-  // Firestoreは1回にまとめて書ける件数に上限があるので、400件ずつに分けて保存
   for (let i = 0; i < items.length; i += 400) {
     const b = writeBatch(db);
     items.slice(i, i + 400).forEach(it => b.set(doc(collection(db, 'hokan_lots')), {
       seller: r ? sellerKey(r) : it.seller, sellerName: r ? (r.name || '') : (it.sellerName || ''),
-      product: it.product, qtyIn: it.qty, inDate, reqId: r ? r.id : '', outs: [], memo: '', orderId: it.orderId || '', jan: it.jan || '', model: it.model || '', expiry: it.expiry || '',
+      product: it.product, qtyIn: it.qty, inDate, reqId: r ? r.id : '', outs: [], addIns: [], memo: '', orderId: it.orderId || '', jan: it.jan || '', model: it.model || '', expiry: it.expiry || '',
       by: S.user.email, at: serverTimestamp()
     }));
     await b.commit();
@@ -301,29 +364,74 @@ async function addLots(r, items, inDate) {
   }
 }
 
-// Excel・スプレッドシートからコピーした表を読み取る（商品名と数量。見出し行や数量のない行は飛ばす）
+async function appendToLots(plan, info) {
+  await runTransaction(db, async tx => {
+    const got = [];
+    for (const p of plan) got.push([p, await tx.get(doc(db, 'hokan_lots', p.id))]);
+    for (const [p, s] of got) {
+      if (!s.exists()) throw new Error('追加入庫先の在庫が見つかりません');
+    }
+    for (const [p, s] of got) {
+      const d = s.data();
+      tx.update(s.ref, {
+        qtyIn: (Number(d.qtyIn) || 0) + p.qty,
+        addIns: [...(d.addIns || []), { id: uid(), date: info.date, qty: p.qty, reqId: info.reqId || '', by: S.user.email, at: new Date().toISOString() }]
+      });
+    }
+  });
+}
+
+async function undoReqIns(lots, reqId) {
+  await runTransaction(db, async tx => {
+    const ids = [...new Set(lots.map(l => l.id))], got = [];
+    for (const id of ids) got.push(await tx.get(doc(db, 'hokan_lots', id)));
+    const changes = [];
+    for (const s of got) {
+      if (!s.exists()) throw new Error('取り消す在庫が見つかりません。画面を更新してから、もう一度お試しください');
+      const d = s.data();
+      const outQty = (d.outs || []).reduce((sum, o) => sum + (Number(o.qty) || 0), 0);
+      if (d.reqId === reqId) {
+        if (outQty > 0) throw new Error('この入庫分はすでに出庫があるため、在庫は取り消せません');
+        if ((d.addIns || []).some(a => a.reqId && a.reqId !== reqId)) {
+          throw new Error('この在庫には別の依頼で追加入庫があるため、最初の入庫は取り消せません');
+        }
+        changes.push([s.ref, null]);
+        continue;
+      }
+      const target = (d.addIns || []).filter(a => a.reqId === reqId);
+      if (!target.length) throw new Error('追加入庫の記録が見つかりません。画面を更新してから、もう一度お試しください');
+      const sub = target.reduce((sum, a) => sum + (Number(a.qty) || 0), 0);
+      const qtyIn = (Number(d.qtyIn) || 0) - sub;
+      if (qtyIn < outQty) throw new Error(`「${d.product}」は追加入庫後に出庫されているため、追加入庫を取り消すと在庫が合いません`);
+      changes.push([s.ref, { qtyIn, addIns: (d.addIns || []).filter(a => a.reqId !== reqId) }]);
+    }
+    for (const [ref, data] of changes) {
+      if (data) tx.update(ref, data);
+      else tx.delete(ref);
+    }
+  });
+}
+
 function parsePaste(text) {
   const merged = new Map();
   const put = (product, jan, qty, orderId = '', expiry = '') => {
-    const key = product + '\t' + jan + '\t' + orderId + '\t' + expiry;     // Order ID・賞味期限が違えば別の行にする
+    const key = product + '\t' + jan + '\t' + orderId + '\t' + expiry;
     const m = merged.get(key) || { product, code: jan, qty: 0, orderId, expiry };
     m.qty += qty; merged.set(key, m);
   };
   String(text).split(/\r?\n/).forEach(raw => {
     const line = raw.trim();
     if (!line) return;
-    // Order ID＋商品名の行（キャンセル品の一覧など）
     if (!line.includes('\t')) { const o = parseOidLine(line); if (o) { put(o.product, '', o.qty, o.orderId); return; } }
-    // 1行に「商品名 1個」「商品名 ×2」のように書いた形（タブ区切りでない行）
     if (!line.includes('\t')) {
       const h = half(line);
-      const m = h.match(/^(.*?)[\s　]*(?:[x×X＊*]|数量[:：]?)[\s　]*([\d,]+)\s*(?:個|点|枚|本|セット|pcs)?$/i)
-             || h.match(/^(.*?)[\s　]*([\d,]+)\s*(?:個|点|枚|本|セット|pcs)$/i);
+      const m = h.match(/^(.*?)[\s ]*(?:[x×X＊*]|数量[:：]?)[\s ]*([\d,]+)\s*(?:個|点|枚|本|セット|pcs)?$/i)
+             || h.match(/^(.*?)[\s ]*([\d,]+)\s*(?:個|点|枚|本|セット|pcs)$/i);
       if (m && m[1].trim()) {
-        const words = line.slice(0, m[1].length).trim().split(/[\s　]+/);
-        const ji = words.findIndex(w => isJan(half(w)));          // 8桁・13桁の数字はJANとして扱う
+        const words = line.slice(0, m[1].length).trim().split(/[\s ]+/);
+        const ji = words.findIndex(w => isJan(half(w)));
         const jan = ji >= 0 ? half(words.splice(ji, 1)[0]) : '';
-        const ei = words.findIndex(w => toYmd(w));                  // 日付の形は賞味期限として扱う
+        const ei = words.findIndex(w => toYmd(w));
         const expiry = ei >= 0 ? toYmd(words.splice(ei, 1)[0]) : '';
         const product = words.join(' ').trim(), qty = toNum(m[2]);
         if (product && qty) { put(product, jan, qty, '', expiry); return; }
@@ -332,13 +440,12 @@ function parsePaste(text) {
     const cols = (line.includes('\t') ? line.split('\t') : line.split(/[,，]/)).map(c => c.trim()).filter(Boolean);
     if (cols.length < 2) return;
     let qi = -1;
-    // 日付の列は賞味期限として扱う（数量の列より右にあってもOK）
     const ei = cols.findIndex(c => toYmd(c));
     const expiry = ei >= 0 ? toYmd(cols.splice(ei, 1)[0]) : '';
     for (let i = cols.length - 1; i >= 1; i--) if (/^[0-9０-９,，]+\s*(個|点|枚|本|セット|pcs)?$/i.test(cols[i])) { qi = i; break; }
     if (qi < 0) return;
     const head = cols.slice(0, qi);
-    const ji = head.findIndex(c => isJan(half(c)));               // 8桁・13桁の数字の列はJANとして扱う
+    const ji = head.findIndex(c => isJan(half(c)));
     const jan = ji >= 0 ? half(head.splice(ji, 1)[0]) : '';
     const qty = toNum(cols[qi]), product = head.join(' ').trim();
     if (!qty || !product) return;
@@ -354,7 +461,6 @@ function rowsTotal() {
   if ($('hkTotal')) $('hkTotal').textContent = rows.length ? `${rows.length}商品・合計${rows.reduce((s, x) => s + x.q, 0)}点` : '';
 }
 function bindRows(onChange) {
-  const sh = $('sheet');
   if (!$('hkRows')) return;
   const changed = () => { if (onChange) onChange(); rowsTotal(); };
   $('hkAdd').onclick = () => { $('hkRows').insertAdjacentHTML('beforeend', itemRow()); changed(); };
@@ -362,7 +468,7 @@ function bindRows(onChange) {
     const b = e.target.closest('.hk-del'); if (b) { b.parentElement.remove(); changed(); return; }
     const f = e.target.closest('.hk-find'); if (f) findProduct(f.closest('.hk-row'), f);
     const c = e.target.closest('.hk-cam');
-    if (c) {   // カメラでJANを読む → 読めたらそのままYahoo!ショッピングで検索
+    if (c) {
       const row = c.closest('.hk-row');
       openCamera(code => {
         const ci = row.querySelector('.hk-c');
@@ -372,7 +478,7 @@ function bindRows(onChange) {
       });
     }
   };
-  $('hkRows').onkeydown = e => {   // JAN・型番の欄でEnter（バーコードリーダーも）→ すぐ検索
+  $('hkRows').onkeydown = e => {
     if (e.key === 'Enter' && e.target.classList.contains('hk-c')) { e.preventDefault(); const row = e.target.closest('.hk-row'); findProduct(row, row.querySelector('.hk-find')); }
   };
   $('hkRows').oninput = e => { if (e.target.classList.contains('hk-c')) e.target.dataset.jan = ''; rowsTotal(); };
@@ -411,10 +517,9 @@ async function removeOuts(lotIds, test) {
     for (const s of got) if (s.exists()) tx.update(s.ref, { outs: (s.data().outs || []).filter(o => !test(o)) });
   });
 }
-// セラーの共有設定（hokan_sellers）。ドキュメントIDは管理番号（「/」は「_」に置き換え）
+
 const sellerDocId = k => String(k).replace(/\//g, '_');
 const sellerInfo = k => S.sellers.get(sellerDocId(k)) || {};
-// セラーごとの料金の決め方（共有設定で選ぶ）：item＝1点ごと（標準）／pallet＝パレット契約（月額）／none＝保管料なし
 const feeMode = k => { const m = sellerInfo(k).feeMode; return m === 'pallet' || m === 'none' ? m : 'item'; };
 const palletFee = k => { const d = sellerInfo(k); return (Number(d.pallets) || 0) * (Number(d.palletRate) || 0); };
 function feeLabel(k) {
@@ -427,56 +532,41 @@ function shareLine(seller) {
   const d = sellerInfo(seller);
   const parts = [];
   if (feeMode(seller) !== 'item') parts.push(`<b>${esc(feeLabel(seller))}</b>`);
-  // シートの状態：作成済み・共有済み／作成済み・未共有／未作成
   if (d.sheetUrl && d.mails) parts.push(`<span class="badge free" style="margin:0">作成済み・共有済み</span>`);
   else if (d.sheetUrl) parts.push(`<span class="badge fee" style="margin:0">作成済み・セラー未共有</span>`);
   else if (d.mails) parts.push('<span class="warn">未作成（次の更新で作ります）</span>');
   else parts.push('<span class="warn">未作成・共有メール未設定</span>');
-  if (d.sheetUrl) parts.push(`<a href="${esc(d.sheetUrl)}" target="_blank" rel="noopener">シートを開く</a>${d.updatedAt ? `　更新 ${esc(String(d.updatedAt).slice(5, 16).replace('T', ' '))}` : ''}`);
+  if (d.sheetUrl) parts.push(`<a href="${esc(d.sheetUrl)}" target="_blank" rel="noopener">シートを開く</a>${d.updatedAt ? ` 更新 ${esc(String(d.updatedAt).slice(5, 16).replace('T', ' '))}` : ''}`);
   if (d.error) parts.push(`<span class="err">${esc(d.error)}</span>`);
-  return `<div class="share"><span>${parts.join('　')}</span><button class="mini" data-share="${esc(seller)}">共有設定</button></div>`;
+  return `<div class="share"><span>${parts.join(' ')}</span><button class="mini" data-share="${esc(seller)}">共有設定</button></div>`;
 }
 const sumQty = a => a.reduce((s, x) => s + x.qty, 0);
 
-// 完了にするときの在庫処理。画面で入力してもらう必要があれば false
-async function stockOnDone(r) {
-  if (isHokanIn(r) && !lotsIn(r.id).length) {
-    const oid = reqOrderId(r);
-    const items = parseItems(r).filter(i => i.product && i.qty > 0).map(i => ({ ...i, orderId: i.orderId || oid }));
-    if (!items.length) { openSheet(r); toast('数量を読み取れませんでした。下の「保管在庫」に数量を入れて登録してください'); return false; }
-    await addLots(r, items, todayYmd());
-    return `在庫に${sumQty(items)}点登録`;
-  }
-  if (isHokanOut(r) && !outsOf(r.id).length) {
-    const pp = reqPlan(r);   // 検品書（梱包待ち）があれば、その予約どおりに出庫する
-    if (pp) {
-      if (!confirm('この依頼は検品書を印刷済み（梱包くんで梱包OK待ち）です。\n梱包くんを待たずに、予約どおり在庫を出庫して完了にしますか？')) return false;
-      return `在庫を${await applyPlanNow(pp.id)}点出庫`;
-    }
-    const plan = planOut(r, parseItems(r));
-    if (!plan) { openSheet(r); toast('減らす在庫を自動で決められませんでした。下の「保管在庫」で数量を入れてください'); return false; }
-    await applyOut(plan, { date: todayYmd(), reqId: r.id });
-    return `在庫を${sumQty(plan)}点出庫`;
-  }
-  return '';
+function needsHokanDialog(r) {
+  if (isHokanIn(r)) return !lotsIn(r.id).length;
+  if (isHokanOut(r)) return !outsOf(r.id).length && !reqPlan(r);
+  return false;
 }
-// 未対応に戻すときの在庫処理
+
 async function stockOnUndo(r, silent) {
-  const ins = lotsIn(r.id), outs = outsOf(r.id);
+  const ins = lotsIn(r.id), outs = outsOf(r.id), pp = reqPlan(r);
   if (isHokanIn(r) && ins.length) {
-    if (ins.some(l => (l.outs || []).length)) { if (!silent) toast('この入庫分はすでに出庫があるため、在庫はそのまま残しました'); return; }
-    if (silent || confirm(`登録した在庫（${sumQty(ins.map(l => ({ qty: l.qtyIn })))}点）も取り消しますか？`))
-      await Promise.all(ins.map(l => deleteDoc(doc(db, 'hokan_lots', l.id))));
+    if (silent || confirm('登録・追加入庫した在庫も取り消しますか？')) {
+      await undoReqIns(ins, r.id);
+    }
   }
-  if (isHokanOut(r) && outs.length) {
-    if (silent || confirm(`出庫した在庫（${sumQty(outs)}点）を元に戻しますか？`))
+  if (isHokanOut(r)) {
+    if (pp && (silent || confirm('印刷済みの検品書（梱包待ち予約）も取り消しますか？'))) {
+      await cancelPlan(pp.id, true);
+    }
+    if (outs.length && (silent || confirm(`出庫した在庫（${sumQty(outs)}点）を元に戻しますか？`))) {
       await removeOuts([...new Set(outs.map(o => o.lot.id))], o => o.reqId === r.id);
+    }
   }
 }
 
 const todayJST = () => new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
-// ---------- ログイン ----------
 $('loginBtn').onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(e => $('loginMsg').textContent = 'ログインできませんでした：' + e.message);
 $('logout').onclick = () => signOut(auth);
 
@@ -514,9 +604,7 @@ function listen() {
     IMG.map = Object.assign({}, IMG.map, (d.data() || {}).codes || {}); IMG.loaded = true; render();
   }, () => { IMG.loaded = true; }));
   S.unsubs.push(onSnapshot(doc(db, 'settings', 'hokan_skip'), d => { S.skip = (d.data() || {}).ids || {}; render(); }, () => {}));
-  // 梱包待ちの検品書（保管在庫の出庫予約）。梱包くんで梱包OKになると出庫され、status が done になる
   S.unsubs.push(onSnapshot(PACK_DOC(), d => { S.packPlans = (d.data() || {}).plans || {}; render(); }, e => console.warn('settings/hokan_pack', e)));
-  // 取り消した依頼（settings/irai_cancel の ids に 依頼ID → 理由・日付・操作した人）
   S.unsubs.push(onSnapshot(doc(db, 'settings', 'irai_cancel'), d => { S.cancels = (d.data() || {}).ids || {}; render(); }, () => {}));
   S.unsubs.push(onSnapshot(doc(db, 'irai_meta', 'status'), d => {
     const m = d.data() || {};
@@ -525,12 +613,8 @@ function listen() {
   }, () => {}));
 }
 
-// ---------- 依頼の読み込み（Firestoreの読み取り回数をおさえる） ----------
-// 以前は依頼（irai_requests）と操作記録（irai_actions）を毎回すべて読んでいたので、依頼が増えるほど読み取りが増えていた。
-// 今は「未対応の依頼すべて＋直近 REQ_RECENT_DAYS 日分」だけを読み、それより前は「過去分も読み込む」を押したときだけ読む。
-// 念のため最初に件数だけ数えて（数百件ごとに1回分の読み取り）、項目の形が想定どおりか確かめる。違えば今までどおり全件読む。
-const REQ_RECENT_DAYS = 60;    // 対応済の依頼をこの日数分は表示する
-const ACT_RECENT_DAYS = 90;    // 操作記録はこの日数分を読む（シートへの反映はふつう数分で終わる）
+const REQ_RECENT_DAYS = 60;
+const ACT_RECENT_DAYS = 90;
 async function listenReqs(denied) {
   const reqCol = collection(db, 'irai_requests'), actCol = collection(db, 'irai_actions');
   const since = Date.now() - REQ_RECENT_DAYS * DAY, actSince = new Date(Date.now() - ACT_RECENT_DAYS * DAY);
@@ -540,17 +624,14 @@ async function listenReqs(denied) {
     const [all, yes, no, tAll, aAll, aAt] = await Promise.all([
       cnt(reqCol), cnt(query(reqCol, where('done', '==', true))), cnt(query(reqCol, where('done', '==', false))),
       cnt(query(reqCol, where('t', '>=', 0))), cnt(actCol), cnt(query(actCol, where('at', '>=', new Date(0))))]);
-    // done がすべて true/false、t がすべて数字、操作記録の at がすべて日時なら、絞り込んで読める
     narrow = all === yes + no && all === tAll && aAll === aAt;
     if (!narrow) console.warn('依頼の項目の形が想定と違うため、全件を読み込みます', { all, yes, no, tAll, aAll, aAt });
   } catch (e) { console.warn('依頼の件数を確かめられなかったため、全件を読み込みます', e); }
-  if (!S.user) return;   // 確かめている間にログアウトした
+  if (!S.user) return;
   S.narrow = narrow; S.allLoaded = !narrow;
   const actQ = narrow ? query(actCol, where('at', '>=', actSince)) : actCol;
-  // 絞り込み中に「範囲から外れた」（対応済になって古くなった）ものは消す。過去分を読み込んだあとは残しておく
   const apply = (map, c) => c.type === 'removed' ? (S.allLoaded && S.narrow ? null : map.delete(c.doc.id)) : map.set(c.doc.id, c.doc.data());
   if (narrow) {
-    // 「未対応」と「直近」を別々に読んで合わせる（or() でまとめるとFirestoreの複合インデックスが必要になり、読み込めなかった）
     const inQ = [new Set(), new Set()], ready = [false, false];
     const watch = (q, i) => onSnapshot(q, snap => {
       snap.docChanges().forEach(c => {
@@ -569,7 +650,7 @@ async function listenReqs(denied) {
   }
   S.unsubs.push(onSnapshot(actQ, snap => { snap.docChanges().forEach(c => apply(S.acts, c)); S.loaded.acts = true; render(); }, denied));
 }
-// 「過去分も読み込む」：それより前の依頼と操作記録を1回だけ読む（見終わっても読み直さない）
+
 async function loadAllReqs(btn) {
   if (S.allLoaded || S.loadingAll) return;
   S.loadingAll = true; if (btn) { btn.disabled = true; btn.textContent = '読み込み中…'; }
@@ -582,7 +663,6 @@ async function loadAllReqs(btn) {
   finally { S.loadingAll = false; render(); }
 }
 
-// アプリで操作した内容（シート反映前）を上書きして表示
 function effective(r) {
   const a = S.acts.get(r.id);
   let e = r;
@@ -590,11 +670,10 @@ function effective(r) {
     const fix = a.userFix ? { user: a.userFix, userOrig: r.user, nameOrig: r.name, name: a.nameFix || r.name, userFix: a.userFix, nameFix: a.nameFix || '' } : {};
     e = { ...r, done: a.done, doneDate: a.doneDate, note: a.note ?? r.note, pending: true, error: a.error || '', ...fix };
   }
-  const c = S.cancels[r.id];   // 取り消した依頼は「対応済」と同じく未対応から外し、取消として表示
+  const c = S.cancels[r.id];
   if (c) e = { ...e, done: true, doneDate: c.date || e.doneDate, canceled: true, cancelReason: c.reason || '', cancelBy: c.by || '', cancelDate: c.date || '' };
   return e;
 }
-// 状態の絞り込み：未対応／対応済（取消を除く）／取消／すべて
 const statusOk = r => S.status === 'all' || (S.status === 'open' ? !r.done : S.status === 'cancel' ? !!r.canceled : (r.done && !r.canceled));
 function allRecs() { return [...S.reqs.values()].map(effective); }
 function find(id) { const r = S.reqs.get(id); return r ? effective(r) : null; }
@@ -617,7 +696,6 @@ function filtered(recs) {
   return list;
 }
 
-// ---------- 未対応件数をチェックリストアプリ用に保存（settings/irai_summary） ----------
 let summaryTimer = null, lastSummary = '';
 function saveSummary(recs) {
   if (!S.loaded.reqs || !S.loaded.acts || !S.user) return;
@@ -683,7 +761,6 @@ function renderReq(recs) {
     `<div class="empty">${S.status === 'open' && !S.q ? '未対応の依頼はありません。' : S.status === 'cancel' && !S.q ? '取り消した依頼はありません。' : '条件に合う依頼はありません。検索語や種別を変えてみてください。'}</div>`;
   $('more').hidden = list.length <= S.limit;
   $('more').textContent = `さらに表示（残り${list.length - S.limit}件）`;
-  // 対応済・取消・すべて・検索のときは、直近の分だけ出していることを知らせる
   const pastNote = $('pastNote');
   pastNote.hidden = !(S.narrow && !S.allLoaded && (S.status !== 'open' || S.q.trim()));
   if (!pastNote.hidden) pastNote.innerHTML = `対応済の依頼は直近${REQ_RECENT_DAYS}日分を表示しています。<button class="mini" id="loadPast">それより前も読み込む</button>`;
@@ -697,14 +774,19 @@ function statusTag(r) {
 
 function hokanTag(r) {
   if (r.canceled) return '';
+  if (isLzHokanIn(r) || isLzHokanOut(r)) return '<span class="badge free" style="margin:0">ラザダ在庫（定者）</span>';
   if (isHokanIn(r)) return lotsIn(r.id).length ? '<span class="hk-ok">在庫登録済</span>' : (r.done ? '<span class="pending">在庫未登録</span>' : '');
-  if (isHokanOut(r)) return outsOf(r.id).length ? '<span class="hk-ok">出庫済</span>' : (r.done ? '<span class="pending">在庫未出庫</span>' : '');
+  if (isHokanOut(r)) {
+    if (outsOf(r.id).length) return '<span class="hk-ok">出庫済</span>';
+    if (reqPlan(r)) return '<span class="badge free" style="margin:0">検品書出力済（梱包待ち）</span>';
+    return r.done ? '<span class="pending">在庫未出庫</span>' : '';
+  }
   return '';
 }
 
 function itemHtml(r) {
   const a = ageText(r.t);
-  const who = [r.user, r.name].filter(Boolean).join('　');
+  const who = [r.user, r.name].filter(Boolean).join(' ');
   const doneTag = r.canceled ? `<span class="cxl">取消 ${esc(r.cancelDate)}</span>` : r.done ? `<span>済 ${esc(r.doneDate)}</span>` : '';
   return `<div class="item ${r.done ? 'is-done' : ''} ${r.canceled ? 'is-cancel' : ''}" data-f="${r.form}">
     <div class="strip"></div>
@@ -712,35 +794,42 @@ function itemHtml(r) {
       <div class="l1"><span class="type">${esc(r.type)}</span><span>${esc(r.formLabel)}</span>
         <span class="age ${!r.done && a.late ? 'late' : ''}">${a.txt}</span>${doneTag}${statusTag(r)}${hokanTag(r)}</div>
       <div class="l2">${esc(who || '（名前なし）')}</div>
-      <div class="l3">${r.canceled && r.cancelReason ? `理由：${esc(r.cancelReason)}　` : ''}${r.order ? `<b>${esc(r.order)}</b>　` : ''}${esc(r.product)}</div>
+      <div class="l3">${r.canceled && r.cancelReason ? `理由：${esc(r.cancelReason)} ` : ''}${r.order ? `<b>${esc(r.order)}</b> ` : ''}${esc(r.product)}</div>
     </button>
     <button class="quick ${r.done ? '' : 'do'}" data-quick="${esc(r.id)}">${r.done ? '戻す' : '完了'}</button>
   </div>`;
 }
 
-// ---------- 詳細 ----------
-function openSheet(r) {
+function openSheet(r, focusHokan = false) {
   $('sheet').dataset.id = r.id;
   $('sheet').dataset.kind = 'req';
   $('sheet').dataset.dirty = '';
   fillSheet(r, true);
   $('bg').style.display = 'block';
-  requestAnimationFrame(() => $('sheet').classList.add('open'));
+  requestAnimationFrame(() => {
+    $('sheet').classList.add('open');
+    if (focusHokan) {
+      const target = $('sheet').querySelector('.hk');
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  });
 }
+
 function fillSheet(r, force) {
-  if (!force && sheetBusy()) return; // 入力中は書き換えない
+  if (!force && sheetBusy()) return;
   const rows = [['受付日時', r.ts], ['管理番号', r.user + (r.userOrig ? `（依頼時は ${r.userOrig}・修正済み）` : '')], ['名前', r.name], ['メール', r.email],
     ...(r.fields || []).map(f => [f.k, f.v])].filter(x => x[1]);
   const isUrl = v => /^https?:\/\//.test(v);
   const val = v => isUrl(v) ? `<a href="${esc(v)}" target="_blank" rel="noopener">ファイルを開く</a>` : esc(v);
+  const needStock = !r.done && !r.canceled && needsHokanDialog(r);
   $('sheet').dataset.f = r.form;
   $('sheet').innerHTML = `
     <div class="sheet-h">
-      <div><h2>${esc(r.type)}</h2><div class="sub">${esc(r.formLabel)}　${r.canceled ? '<span class="cxl">取消 ' + esc(r.cancelDate) + '</span>' : r.done ? '対応済 ' + esc(r.doneDate) : '未対応・' + ageText(r.t).txt}　${statusTag(r)}</div></div>
+      <div><h2>${esc(r.type)}</h2><div class="sub">${esc(r.formLabel)} ${r.canceled ? '<span class="cxl">取消 ' + esc(r.cancelDate) + '</span>' : r.done ? '対応済 ' + r.doneDate : '未対応・' + ageText(r.t).txt} ${statusTag(r)}</div></div>
       <button class="close" id="closeSheet" aria-label="閉じる">×</button>
     </div>
     ${r.canceled ? `<div class="cxl-box"><b>この依頼は取り消し済みです</b><br>
-      取消日 ${esc(r.cancelDate)}${r.cancelBy ? `　操作 ${esc(r.cancelBy)}` : ''}${r.cancelReason ? `<br>理由：${esc(r.cancelReason)}` : ''}</div>` : ''}
+      取消日 ${esc(r.cancelDate)}${r.cancelBy ? ` 操作 ${esc(r.cancelBy)}` : ''}${r.cancelReason ? `<br>理由：${esc(r.cancelReason)}` : ''}</div>` : ''}
     <dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd class="${isUrl(v) ? '' : 'copy'}" data-copy="${esc(v)}">${val(v)}</dd>`).join('')}</dl>
     <p class="hint">項目をタップするとコピーできます。</p>
     ${r.noteLabel ? `<div class="note"><label for="noteIn">${esc(r.noteLabel)}</label>
@@ -748,18 +837,18 @@ function fillSheet(r, force) {
     ${r.canceled ? '' : hokanPanel(r)}
     ${shipCancelPanel(r)}
     <div class="actions">
-      <button class="primary ${r.done ? 'undo' : ''}" id="toggleDone">${r.canceled ? '取り消しをやめる（未対応に戻す）' : r.done ? '未対応に戻す' : '完了にする'}</button>
+      ${needStock ? '' : `<button class="primary ${r.done ? 'undo' : ''}" id="toggleDone">${r.canceled ? '取り消しをやめる（未対応に戻す）' : r.done ? '未対応に戻す' : '完了にする'}</button>`}
       <a class="link" href="${esc(r.url)}" target="_blank" rel="noopener">シートで開く</a>
     </div>
     ${r.canceled ? '' : `<div class="actions" style="margin-top:10px;justify-content:flex-end"><button class="mini danger" id="cancelReq">この依頼を取り消す</button></div>`}`;
   $('closeSheet').onclick = closeSheet;
-  $('toggleDone').onclick = () => { closeSheet(); toggleDone(r.id); };
+  if ($('toggleDone')) $('toggleDone').onclick = () => { closeSheet(); toggleDone(r.id); };
   if ($('cancelReq')) $('cancelReq').onclick = () => cancelReq(r.id);
   if ($('saveNote')) $('saveNote').onclick = () => saveNote(r.id, $('noteIn').value);
   bindHokanPanel(r);
   bindShipCancel(r);
 }
-// チャットなど、依頼フォーム以外で来たキャンセル：受注番号だけでキャンセル済みにする
+
 function openCancelOnly() {
   const r = { id: 'chat-' + Date.now().toString(36), type: 'キャンセル', fields: [], order: '' };
   const sh = $('sheet');
@@ -780,7 +869,6 @@ function sheetBusy() {
 }
 function refill() { $('sheet').dataset.dirty = ''; if (document.activeElement) document.activeElement.blur(); render(); }
 
-// ---------- 依頼の詳細に出す「保管在庫」欄 ----------
 const itemRow = (it = {}) => `<div class="hk-row">
   <input class="hk-p" placeholder="商品名" value="${esc(it.product || '')}">
   <input class="hk-q num-in" inputmode="numeric" placeholder="数量" value="${it.qty || ''}">
@@ -792,12 +880,12 @@ const itemRow = (it = {}) => `<div class="hk-row">
   <label class="hk-exp-w">賞味期限<input class="hk-exp" type="date" value="${esc(it.expiry || '')}" aria-label="賞味期限（任意）"><small>任意</small></label>
   <input class="hk-oid" placeholder="キャンセル品のOrder ID" value="${esc(it.orderId || '')}"></div>`;
 const oidToggle = (on = false) => `<label class="oid-toggle"><input type="checkbox" id="hkCancel" ${on ? 'checked' : ''}> キャンセル品として登録する（Order IDを入れる）</label>`;
-// 依頼に書かれているOrder ID（注文番号の欄、または「Order ID」「注文番号」などの項目）
+
 function reqOrderId(r) {
   const f = (r.fields || []).find(x => /order\s*id|オーダー\s*id|注文番号|注文id/i.test(x.k || '') && String(x.v || '').trim());
   return String(r.order || (f ? f.v : '') || '').trim();
 }
-// 登録欄の行を読み取る（キャンセル品にチェックがあるときだけ Order ID を付ける）
+
 function readRows(extra = {}) {
   const withOid = $('hkCancel') && $('hkCancel').checked;
   return [...document.querySelectorAll('#hkRows .hk-row')].map(x => {
@@ -810,7 +898,6 @@ function readRows(extra = {}) {
   }).filter(i => i.product || i.qty);
 }
 
-// JAN・型番からネットで商品を探す（書き出しGASがYahoo!ショッピングの商品検索APIを呼ぶ）
 async function findProduct(row, btn) {
   const ci = row.querySelector('.hk-c'), code = half(ci.value).trim(), box = row.querySelector('.hk-hits');
   if (!code) { toast('JANか型番を入れてください'); ci.focus(); return; }
@@ -828,7 +915,7 @@ async function findProduct(row, btn) {
     box.querySelectorAll('.hk-hit').forEach(b => b.onclick = () => {
       const h = r.items[+b.dataset.i];
       row.querySelector('.hk-p').value = h.clean || h.name;
-      if (h.jan && !isJan(code)) ci.dataset.jan = h.jan;     // 型番で探したときは、見つかったJANも一緒に記録
+      if (h.jan && !isJan(code)) ci.dataset.jan = h.jan;
       box.innerHTML = '';
       $('sheet').dataset.dirty = '1';
       rowsTotal();
@@ -842,13 +929,18 @@ async function findProduct(row, btn) {
 }
 
 function hokanPanel(r) {
+  if (isLzHokanIn(r) || isLzHokanOut(r)) {
+    const isOut = isLzHokanOut(r);
+    return `<div class="hk"><h3>ラザダ在庫連携（定者さん専用）</h3>
+      <p class="hint">定者さん（IP191）の保管在庫はラザダくんで管理しています。下のボタンからラザダ在庫画面を開いて${isOut ? '手動出庫（検品書出力）' : '入庫登録'}を行ってから完了にしてください。</p>
+      <div class="actions"><button class="primary" id="lzOpenSadamono">${isOut ? '📦 ラザダくん（手動出庫）を開く' : '＋ ラザダくん（入庫登録）を開く'}</button></div></div>`;
+  }
   const body = hokanPanelBody(r);
   if (!body) return '';
-  return `<div class="fixbar"><span>管理番号 <b>${esc(sellerKey(r) || 'なし')}</b>${r.userOrig ? `（依頼時は ${esc(r.userOrig)}）` : ''}　${esc(r.name || '')}</span>
+  return `<div class="fixbar"><span>管理番号 <b>${esc(sellerKey(r) || 'なし')}</b>${r.userOrig ? `（依頼時は ${esc(r.userOrig)}）` : ''} ${esc(r.name || '')}</span>
     <button class="mini" id="hkFix">管理番号を直す</button></div>` + body;
 }
 
-// 間違った管理番号で依頼されたとき：この依頼だけ正しい番号に直す（入庫済みなら在庫も移す）
 async function fixSeller(r) {
   const cur = sellerKey(r), orig = r.userOrig || r.user;
   const k = (prompt(`正しい管理番号を入れてください（今：${cur}）\n依頼時の番号に戻すときは「${orig}」を入れてください。`, cur) || '').trim();
@@ -859,8 +951,8 @@ async function fixSeller(r) {
   const back = k === (r.userOrig || '');
   try {
     await writeAction(r, back ? { userFix: '', nameFix: '' } : { userFix: k, nameFix: name });
-    const ins = lotsIn(r.id);
-    if (ins.length) {                                  // この依頼で入れた在庫も、正しいセラーに移す
+    const ins = lotsIn(r.id).filter(l => l.reqId === r.id);
+    if (ins.length) {
       const b = writeBatch(db);
       ins.forEach(l => b.update(doc(db, 'hokan_lots', l.id), { seller: k, sellerName: name || l.sellerName || '' }));
       await b.commit();
@@ -870,83 +962,179 @@ async function fixSeller(r) {
   } catch (e) { toast('直せませんでした：' + e.message); }
 }
 
+function planAddIn(r, items) {
+  const existing = lotsOf(sellerKey(r));
+  const plan = new Map();
+  if (!items.length || !existing.length) return plan;
+  for (const it of items) {
+    const n = norm(it.product);
+    if (!it.qty || !n) continue;
+    let c = existing.filter(l => norm(l.product) === n);
+    if (!c.length) c = existing.filter(l => { const m = norm(l.product); return m && (m.includes(n) || n.includes(m)); });
+    if (c.length) {
+      const latest = c[c.length - 1];
+      plan.set(latest.id, (plan.get(latest.id) || 0) + it.qty);
+    }
+  }
+  return plan;
+}
+
 function hokanPanelBody(r) {
   if (!isHokanIn(r) && !isHokanOut(r)) return '';
   const who = esc(sellerKey(r) || '（管理番号なし）');
+
   if (isHokanIn(r)) {
     const ins = lotsIn(r.id);
     if (ins.length) return `<div class="hk"><h3>保管在庫：登録済み</h3>
-      ${ins.map(l => `<div class="pend-row" style="border-top:1px solid var(--line)"><span style="font-size:13px">${esc(l.product)}　${l.qtyIn}点（残り${remain(l)}点）　保管日 ${esc(l.inDate)}${l.expiry ? `　賞味期限 ${esc(l.expiry)}${expBadge(l.expiry)}` : ''}${l.orderId ? `　Order ID ${esc(l.orderId)}` : ''}</span>
-        <button class="mini" data-editlot="${esc(l.id)}">✏️ 編集</button></div>`).join('')}
+      ${ins.map(l => {
+        const added = (l.addIns || []).filter(a => a.reqId === r.id).reduce((s, a) => s + (Number(a.qty) || 0), 0);
+        return `<div class="pend-row" style="border-top:1px solid var(--line)"><span style="font-size:13px">${esc(l.product)} ${added ? `追加入庫 +${added}点（計${l.qtyIn}点・残り${remain(l)}点）` : `${l.qtyIn}点（残り${remain(l)}点）`} 保管日 ${esc(l.inDate)}${l.expiry ? ` 賞味期限 ${esc(l.expiry)}${expBadge(l.expiry)}` : ''}${l.orderId ? ` Order ID ${esc(l.orderId)}` : ''}</span>
+          <button class="mini" data-editlot="${esc(l.id)}">✏️ 編集</button></div>`;
+      }).join('')}
       <p class="hint">「編集」から商品名・数量・保管日・賞味期限などを直せます。</p></div>`;
+
     const items = parseItems(r);
     const withOid = !!reqOrderId(r) || items.some(i => i.orderId);
-    return `<div class="hk lotform-req"><h3>保管在庫に登録（${who}）</h3>
-      ${pasteBox()}
-      ${oidToggle(withOid)}
-      <div id="hkRows" class="${withOid ? 'oid' : ''}">${(items.length ? items : [{}]).map(it => itemRow({ ...it, orderId: it.orderId || reqOrderId(r) })).join('')}</div>
-      <div class="total" id="hkTotal"></div>
-      <button class="mini" id="hkAdd">＋商品を追加</button>
-      <label class="field"><span>保管日（入庫した日）</span><input type="date" id="hkDate" value="${todayYmd()}"></label>
-      <div class="actions"><button class="primary" id="hkReg">${r.done ? '在庫に登録する' : '在庫に登録して完了'}</button></div>
-      <p class="hint">保管日から${HOKAN_FREE_MONTHS}ヶ月を過ぎた分は、1点あたり月${HOKAN_RATE}円（税抜）の保管料がかかります。</p></div>`;
+    const existingLots = lotsOf(sellerKey(r));
+    const addPlan = planAddIn(r, items);
+    const defaultAppend = existingLots.length > 0 && addPlan.size > 0;
+
+    return `<div class="hk lotform-req"><h3>どの在庫品を入庫しますか？（${who}）</h3>
+      ${items.length ? `<p>依頼内容：${items.map(i => esc(i.product) + (i.qty ? ' ×' + i.qty : '')).join('、')}</p>` : ''}
+      <div class="seg" id="hkInMode" style="margin:8px 0 12px">
+        <button type="button" data-m="append" aria-pressed="${defaultAppend}">既存の商品に追加入庫</button>
+        <button type="button" data-m="new" aria-pressed="${!defaultAppend}">手動で新規登録</button>
+      </div>
+
+      <div id="hkInAppendBox" ${defaultAppend ? '' : 'hidden'}>
+        ${existingLots.length ? existingLots.map(l => `<div class="hk-row out">
+          <div class="lbl">${esc(l.product)}<small>現在 ${remain(l)}点（入庫計 ${l.qtyIn}点）・保管日 ${esc(l.inDate)}${l.jan ? '・JAN ' + esc(l.jan) : ''}${l.expiry ? '・期限 ' + esc(l.expiry) : ''}</small></div>
+          <input class="hk-addq num-in" data-lot="${esc(l.id)}" inputmode="numeric" value="${addPlan.get(l.id) || 0}" aria-label="${esc(l.product)}の追加入庫数"></div>`).join('')
+          : '<p class="hint">このセラーの既存在庫がありません。「手動で新規登録」から登録してください。</p>'}
+      </div>
+
+      <div id="hkInNewBox" ${defaultAppend ? 'hidden' : ''}>
+        ${pasteBox()}
+        ${oidToggle(withOid)}
+        <div id="hkRows" class="${withOid ? 'oid' : ''}">${(items.length ? items : [{}]).map(it => itemRow({ ...it, orderId: it.orderId || reqOrderId(r) })).join('')}</div>
+        <div class="total" id="hkTotal"></div>
+        <button class="mini" id="hkAdd">＋商品を追加</button>
+      </div>
+
+      <label class="field"><span>入庫日（新規登録時は保管日）</span><input type="date" id="hkDate" value="${todayYmd()}"></label>
+      <div class="actions" style="flex-wrap:wrap">
+        <button class="primary" id="hkRegPack">📦 検品書を出力して完了</button>
+        <button class="mini" id="hkRegOnly">検品書なしで登録して完了</button>
+      </div>
+      <p class="hint">「検品書を出力して完了」を押すと、梱包くん照合用の検品書を印刷し、在庫登録と依頼完了を同時に行います。</p></div>`;
   }
+
   const outs = outsOf(r.id);
   if (outs.length) return `<div class="hk"><h3>保管在庫：出庫済み</h3>
-    ${outs.map(o => `<p>${esc(o.lot.product)}　−${o.qty}点　出庫日 ${esc(o.date)}</p>`).join('')}
+    ${outs.map(o => `<p>${esc(o.lot.product)} −${o.qty}点 出庫日 ${esc(o.date)}</p>`).join('')}
     <div class="actions" style="margin-top:8px"><button class="mini" id="hkPack">📦 梱包チェック用QRを印刷</button></div>
     <p class="hint">取り消すときは「未対応に戻す」を押してください。QRを梱包くんで読むと、JANのある商品はバーコードで照合できます。</p></div>`;
+
   const pp = reqPlan(r);
-  if (pp) return `<div class="hk"><h3>保管在庫：検品書を印刷済み（梱包待ち）</h3>
-    ${(pp.items || []).map(it => `<p>${esc(it.name)}　−${it.qty}点${it.code ? '' : '（JANなし・目視）'}</p>`).join('')}
-    <p class="hint">梱包くんで検品書のQRを読み、梱包OKになると在庫が減って、この依頼も「完了」になります。</p>
-    <div class="actions" style="margin-top:8px;flex-wrap:wrap"><button class="mini" id="ppPrint">📦 検品書を再印刷</button><button class="mini" id="ppNow">梱包くんを待たずに出庫</button><button class="mini danger" id="ppCancel">検品書を取り消す</button></div></div>`;
+  if (pp) return `<div class="hk"><h3>保管在庫：検品書を出力済み（梱包待ち）</h3>
+    ${(pp.items || []).map(it => `<p>${esc(it.name)} −${it.qty}点${it.code ? '' : '（JANなし・目視）'}</p>`).join('')}
+    <p class="hint">依頼は「完了」扱いになっています。梱包くんで検品書のQRを読み、梱包OKになると実際の在庫数が減ります。</p>
+    <div class="actions" style="margin-top:8px;flex-wrap:wrap"><button class="mini" id="ppPrint">📦 検品書を再印刷</button><button class="mini" id="ppNow">梱包くんを待たずに在庫を減らす</button><button class="mini danger" id="ppCancel">検品書を取り消す</button></div></div>`;
+
   const want = parseItems(r);
   const lots = lotsOf(sellerKey(r)).filter(l => remain(l) > 0);
   const plan = new Map((planOut(r, want) || []).map(p => [p.id, p.qty]));
-  return `<div class="hk lotform-req"><h3>保管在庫から出庫（${who}）</h3>
+  return `<div class="hk lotform-req"><h3>どの在庫品を出荷しますか？（${who}）</h3>
     ${want.length ? `<p>依頼内容：${want.map(i => esc(i.product) + (i.qty ? ' ×' + i.qty : '')).join('、')}</p>` : ''}
     ${lots.length ? lots.map(l => `<div class="hk-row out">
         <div class="lbl">${esc(l.product)}<small>保管日 ${esc(l.inDate)}${l.expiry ? '・賞味期限 ' + esc(l.expiry) : ''}・残り${remain(l)}点${remain(l) > freeOf(l) ? `（ほかの検品書で${remain(l) - freeOf(l)}点予約中）` : ''}${expBadge(l.expiry)}</small></div>
         <input class="hk-o num-in" data-lot="${esc(l.id)}" inputmode="numeric" value="${plan.get(l.id) || 0}" aria-label="${esc(l.product)}の出庫数"></div>`).join('')
       : '<p>このセラーの保管在庫がありません。管理番号が間違っていないか確認してください（上の「管理番号を直す」で直せます）。</p>'}
-    ${lots.length ? `<label class="field"><span>出庫日</span><input type="date" id="hkDate" value="${todayYmd()}"></label>
-    <div class="actions" style="flex-wrap:wrap"><button class="primary" id="hkOut">${r.done ? '出庫する' : '出庫して完了'}</button>${r.done ? '' : '<button class="mini" id="hkPlan">📦 検品書を印刷（梱包OKで出庫）</button>'}</div>
-    ${r.done ? '' : '<p class="hint">「検品書を印刷」にすると、在庫はまだ減らさず、梱包くんで梱包OKになったときに出庫して完了になります。</p>'}` : ''}
+    ${lots.length ? `<label class="field"><span>出庫日（即時出庫時）</span><input type="date" id="hkDate" value="${todayYmd()}"></label>
+    <div class="actions" style="flex-wrap:wrap">
+      <button class="primary" id="hkPlan">📦 検品書を出力して完了</button>
+      <button class="mini" id="hkOut">検品書なしで即時出庫して完了</button>
+    </div>
+    <p class="hint">「検品書を出力して完了」を押すと、梱包くんで照合可能な検品書を印刷し、依頼を完了にします（在庫は梱包くんで梱包OKになった時点で減ります）。</p>` : ''}
   </div>`;
 }
 
 function bindHokanPanel(r) {
   const sh = $('sheet');
+  if ($('lzOpenSadamono')) $('lzOpenSadamono').onclick = () => {
+    closeSheet();
+    openLazadaForSadamono(r, isLzHokanOut(r) ? 'out' : 'in').catch(e => toast('ラザダくんを開けませんでした：' + e.message));
+  };
   if ($('hkFix')) $('hkFix').onclick = () => fixSeller(r);
   if ($('hkPack')) $('hkPack').onclick = () => printHkPack(r);
+
+  if ($('hkInMode')) {
+    $('hkInMode').onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      const m = b.dataset.m;
+      $('hkInMode').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+      $('hkInAppendBox').hidden = m !== 'append';
+      $('hkInNewBox').hidden = m !== 'new';
+      sh.dataset.dirty = '1';
+    };
+  }
+
+  const doHokanIn = async withPrint => {
+    const modeBtn = $('hkInMode') && $('hkInMode').querySelector('[aria-pressed="true"]');
+    const mode = modeBtn ? modeBtn.dataset.m : 'new';
+    const date = $('hkDate').value;
+    if (!date) { toast('入庫日を入れてください'); return; }
+
+    if (mode === 'append') {
+      const plan = [...document.querySelectorAll('.hk-addq')].map(x => ({ id: x.dataset.lot, qty: toNum(x.value) })).filter(p => p.qty > 0);
+      if (!plan.length) { toast('追加入庫する数量（1以上）を入れてください'); return; }
+      try {
+        await appendToLots(plan, { date, reqId: r.id });
+        if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
+        if (withPrint) {
+          const printItems = plan.map(p => {
+            const l = S.lots.get(p.id);
+            return { product: l.product, model: l.model || '', jan: l.jan || '', qty: p.qty };
+          });
+          printInPackSheet(r, sellerKey(r), printItems, date);
+        }
+        toast(`既存在庫に${sumQty(plan)}点追加入庫しました`);
+        refill();
+        promptSheetIfNone(r);
+      } catch (e) { toast('保存できませんでした：' + e.message); }
+    } else {
+      const items = readRows();
+      if (!items.length || items.some(i => !i.product || !i.qty)) { toast('商品名と数量（1以上）を入れてください'); return; }
+      try {
+        await addLots(r, items, date);
+        if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
+        if (withPrint) printInPackSheet(r, sellerKey(r), items, date);
+        toast(`在庫に${sumQty(items)}点新規登録しました`);
+        refill();
+        promptSheetIfNone(r);
+      } catch (e) { toast('保存できませんでした：' + e.message); }
+    }
+  };
+  if ($('hkRegPack')) $('hkRegPack').onclick = () => doHokanIn(true);
+  if ($('hkRegOnly')) $('hkRegOnly').onclick = () => doHokanIn(false);
+
   if ($('hkPlan')) $('hkPlan').onclick = async () => {
     const lines = [...document.querySelectorAll('.hk-o')].map(x => ({ lotId: x.dataset.lot, qty: toNum(x.value) })).filter(p => p.qty > 0);
     try {
       await createPackPlan({ id: planIdOfReq(r.id), seller: sellerKey(r), sellerName: r.name || '', reqId: r.id, form: r.form,
-        orderId: reqOrderId(r) || [sellerKey(r), todayYmd()].filter(Boolean).join(' '), sub: [r.type, sellerKey(r), r.name].filter(Boolean).join('　'), lines });
-      sh.dataset.dirty = ''; toast('検品書を印刷しました（梱包OKで出庫・完了になります）'); refill();
+        orderId: reqOrderId(r) || [sellerKey(r), todayYmd()].filter(Boolean).join(' '), sub: [r.type, sellerKey(r), r.name].filter(Boolean).join(' '), lines });
+      if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
+      sh.dataset.dirty = ''; toast('検品書を出力し、依頼を完了にしました（梱包OKで在庫が減ります）'); refill();
     } catch (e) { toast(e.message); }
   };
   if ($('ppPrint')) $('ppPrint').onclick = () => { const p = reqPlan(r); if (p) printPlanSheet(p.id, p); };
   if ($('ppCancel')) $('ppCancel').onclick = async () => { try { if (await cancelPlan(planIdOfReq(r.id))) { toast('検品書を取り消しました'); refill(); } } catch (e) { toast('取り消せませんでした：' + e.message); } };
   if ($('ppNow')) $('ppNow').onclick = async () => {
-    if (!confirm('梱包くんを待たずに、検品書の内容どおり在庫を出庫して完了にしますか？')) return;
+    if (!confirm('梱包くんを待たずに、検品書の内容どおり在庫を出庫しますか？')) return;
     try { const n = await applyPlanNow(planIdOfReq(r.id)); if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() }); toast(`在庫を${n}点出庫しました`); refill(); }
     catch (e) { toast('出庫できませんでした：' + e.message); }
   };
   bindRows(() => { sh.dataset.dirty = '1'; });
-  if ($('hkReg')) $('hkReg').onclick = async () => {
-    const items = readRows();
-    if (!items.length || items.some(i => !i.product || !i.qty)) { toast('商品名と数量（1以上）を入れてください'); return; }
-    const date = $('hkDate').value; if (!date) { toast('保管日を入れてください'); return; }
-    try {
-      await addLots(r, items, date);
-      if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
-      toast(`在庫に${sumQty(items)}点登録しました`); refill();
-      promptSheetIfNone(r);
-    } catch (e) { toast('保存できませんでした：' + e.message); }
-  };
   if ($('hkOut')) $('hkOut').onclick = async () => {
     const plan = [...document.querySelectorAll('.hk-o')].map(x => ({ id: x.dataset.lot, qty: toNum(x.value) })).filter(p => p.qty > 0);
     if (!plan.length) { toast('出庫する数量を入れてください'); return; }
@@ -959,7 +1147,6 @@ function bindHokanPanel(r) {
   };
 }
 
-// 梱包チェック（梱包くん）用の検品シート：中身は pack-qr.js（依頼くん・ラザダくんで共通。QRの決まりもそこに書いてあります）
 const PACK_URL = new URL('pack.html', location.href).href.split('#')[0];
 function packHash(s){ return PackQr.sheetHash(s, PACK_URL); }
 function printPackSheets(sheets, heading){
@@ -967,7 +1154,6 @@ function printPackSheets(sheets, heading){
   return PackQr.printSheets(sheets, heading, PACK_URL);
 }
 
-// 保管品出荷依頼（出庫済み）→ 梱包チェック用の検品シート。JANがある在庫はスキャンで照合、ない在庫は目視の行
 function printHkPack(r){
   const m = new Map();
   outsOf(r.id).forEach(o => {
@@ -979,15 +1165,9 @@ function printHkPack(r){
   const items = [...m.values()].filter(x => x.qty > 0);
   if (!items.length) { toast('出庫した商品がありません'); return; }
   const oid = reqOrderId(r) || [sellerKey(r), r.doneDate || todayJST()].filter(Boolean).join(' ');
-  printPackSheets([{ orderId: oid, src: 'hk', sub: [r.type, sellerKey(r), r.name].filter(Boolean).join('　'), items }], '保管在庫');
+  printPackSheets([{ orderId: oid, src: 'hk', sub: [r.type, sellerKey(r), r.name].filter(Boolean).join(' '), items }], '保管在庫');
 }
 
-// ---------- キャンセル依頼：共有の送り状データ（shipments）を取り消す ----------
-// まとまるくん・配送管理アプリで取り込んだ発行済みデータは shipments/{yamato|sagawa}_{伝票番号} にある。
-// 受注番号で探して「取り消し済み」の印を付ける（消すのではなく印にするのは、同じ発行済みCSVをもう一度取り込んでも
-// 生き返らないようにするため）。印が付いた送り状は、出荷後の取り込み・出荷通知・梱包くんの照合で使われない。
-// ※ B2クラウド・e飛伝の送り状そのものの削除は、それぞれの画面で行ってください
-// 送り状の照合キー：中身は ship-keys.js（まとまるくん・USくん・梱包くん・依頼くんで共通）
 const shipNormK = s => ShipKeys.norm(s);
 function shipCancelPanel(r) {
   const isCx = /キャンセル|取消|取り消/.test(r.type || '') || r.canceled;
@@ -1011,7 +1191,6 @@ async function findShipsForCancel(r) {
   if (!words.length) { box.innerHTML = '<p class="hint">受注番号を入れてください（4文字以上）</p>'; return; }
   box.innerHTML = '<p class="hint">探しています…</p>';
   try {
-    // 受注番号ごとのキャンセル（shipCancels/{受注番号を詰めたもの}）
     const raw = [...new Set($('scQ').value.split(/[\s,、，]+/).map(v => v.trim()).filter(v => shipNormK(v).length >= 4))].slice(0, 10);
     const ocx = new Map();
     for (const w of raw) { const k = shipNormK(w); const d = await getDoc(doc(db, 'shipCancels', k)); ocx.set(k, { word: w, key: k, ...(d.exists() ? d.data() : {}) }); }
@@ -1020,13 +1199,10 @@ async function findShipsForCancel(r) {
       keys.forEach(k => { const o = ocx.get(k); b.set(doc(db, 'shipCancels', k), on
         ? { key: k, orderNo: o.word, canceled: true, at: now.toISOString(), atSec: Math.floor(now / 1000), by: S.user.email, reqId: r.id }
         : { canceled: false, uncanceledAt: now.toISOString(), uncanceledBy: S.user.email, atSec: Math.floor(now / 1000) }, { merge: true }); });
-      // 各アプリが1回の読み取りで確かめられるよう、1つのドキュメント（settings/ship_cancels）にもまとめる
       const map = {}; keys.forEach(k => { map[k] = on ? { orderNo: ocx.get(k).word, at: now.toISOString(), atSec: Math.floor(now / 1000), by: S.user.email } : deleteField(); });
       b.set(doc(db, 'settings', 'ship_cancels'), { keys: map, updatedAt: now.toISOString() }, { merge: true });
       await b.commit();
     };
-    // もう出荷通知CSVに出した注文か（robotinNotified/{日付}・直近7日・読み取り7回まで）
-    // 出していれば、Robot-inではステータス120／212に移っているので、発送済みに移す前に外してもらう
     const lowK = k => String(k).toLowerCase().replace(/_/g, '');
     const sent = new Map();
     for (let i = 0; i < 7; i++) {
@@ -1037,7 +1213,7 @@ async function findShipsForCancel(r) {
     const sentWarn = [...ocx.values()].filter(o => o.sentOn);
     const orderHtml = (sentWarn.length ? `<div class="err" style="margin-bottom:8px;padding:8px;border:1px solid var(--err,#c0392b);border-radius:8px">⚠ ${sentWarn.map(o => esc(o.word) + '（' + esc(o.sentOn.slice(5).replace('-', '/')) + 'に出荷通知CSVに出し済み）').join('、')}<br>Robot-inでは、もうステータス120（ロジ）／212（メディ）に移っています。<b>発送済みに移す前に、Robot-inでこの注文のチェックを外すか、キャンセルのステータスに移してください。</b>すでに発送済みに移していたら、ショップ側でキャンセルの手続きが必要です。</div>` : '')
       + '<div style="margin-bottom:8px">' + [...ocx.values()].map(o => `<div class="pend-row" style="border-top:1px solid var(--line)">
-        <span style="font-size:13px"><b>受注番号 ${esc(o.word)}</b>　${o.canceled ? `<span class="cxl">キャンセル済み</span> <small style="color:var(--sub)">${esc(String(o.at || '').slice(0, 16).replace('T', ' '))} ${esc(o.by || '')}</small>` : '<small style="color:var(--sub)">キャンセル済みにしていません</small>'}</span>
+        <span style="font-size:13px"><b>受注番号 ${esc(o.word)}</b> ${o.canceled ? `<span class="cxl">キャンセル済み</span> <small style="color:var(--sub)">${esc(String(o.at || '').slice(0, 16).replace('T', ' '))} ${esc(o.by || '')}</small>` : '<small style="color:var(--sub)">キャンセル済みにしていません</small>'}</span>
         ${o.canceled ? `<button class="mini" data-ocundo="${esc(o.key)}">戻す</button>` : `<button class="mini danger" data-occx="${esc(o.key)}">キャンセル済みにする</button>`}</div>`).join('') + '</div>';
     const bindOrder = () => {
       box.querySelectorAll('[data-occx]').forEach(b => b.onclick = async () => {
@@ -1074,8 +1250,8 @@ async function findShipsForCancel(r) {
     if (!list.length) { box.innerHTML = orderHtml + '<p class="hint">送り状データはまだ見つかりません（発行済みデータが取り込まれていないか、番号が違うかもしれません）。受注番号をキャンセル済みにしておけば、あとで取り込まれても出荷通知に入りません。</p>'; bindOrder(); return; }
     const live = list.filter(x => !x.canceled);
     box.innerHTML = orderHtml + '<p class="hint" style="margin:4px 0">送り状データ</p>' + list.map(x => `<div class="pend-row" style="border-top:1px solid var(--line)">
-        <span style="font-size:13px;${x.canceled ? 'opacity:.6;text-decoration:line-through' : ''}"><b>${esc(x.carrierName || '')} ${esc(x.tracking)}</b>　${esc(x.date || '')}　${esc(x.name || '')}<br>
-          <small style="color:var(--sub)">${esc(x.orderNo || '')}${x.items ? '　' + esc(String(x.items).slice(0, 80)) : ''}</small></span>
+        <span style="font-size:13px;${x.canceled ? 'opacity:.6;text-decoration:line-through' : ''}"><b>${esc(x.carrierName || '')} ${esc(x.tracking)}</b> ${esc(x.date || '')} ${esc(x.name || '')}<br>
+          <small style="color:var(--sub)">${esc(x.orderNo || '')}${x.items ? ' ' + esc(String(x.items).slice(0, 80)) : ''}</small></span>
         ${x.canceled ? `<span><span class="cxl">取消済み</span> <button class="mini" data-scundo="${esc(x.id)}">戻す</button></span>`
                      : `<button class="mini danger" data-sccx="${esc(x.id)}">取り消す</button>`}</div>`).join('')
       + (live.length > 1 ? `<div class="actions" style="margin-top:6px"><button class="mini danger" id="scAll">見つかった${live.length}件をまとめて取り消す</button></div>` : '');
@@ -1097,12 +1273,9 @@ async function findShipsForCancel(r) {
   }
 }
 
-// ---------- 商品画像（JAN → Yahoo!ショッピングの画像） ----------
-// 調べた結果は settings/jan_images に1つにまとめて保存する（どの端末・どのアプリからも使えて、読み込みは1回だけ）
-// まだ調べていないJANは、画面に出たものから書き出しGASの「lookup」で少しずつ調べる（見つからなかったものも記録して、何度も調べない）
 const IMG = { map: {}, loaded: false, queue: [], busy: false, asked: new Set() };
-const IMG_MAX_PER_OPEN = 100;   // 1回画面を開いているあいだに調べる上限（zaicoを全部表示したときなどに調べすぎないように）
-const IMG_RETRY_DAYS = 30;   // 見つからなかったJANを、もう一度調べるまでの日数
+const IMG_MAX_PER_OPEN = 100;
+const IMG_RETRY_DAYS = 30;
 function imgTag(code) {
   const c = half(code || '').replace(/\s/g, '');
   if (!isJan(c)) return '';
@@ -1123,16 +1296,15 @@ async function imgPump() {
   const found = {};
   try {
     const idToken = await S.user.getIdToken();
-    // 1回に10件まで（残りは次の回）
     for (const code of IMG.queue.splice(0, 10)) {
       try {
         const res = await fetch(EXPORT_URL, { method: 'POST', body: JSON.stringify({ idToken, action: 'lookup', code }) });
         const r = await res.json();
-        if (!r.ok) continue;   // エラーの時は記録しない（あとでもう一度）
+        if (!r.ok) continue;
         const items = r.items || [];
         const h = items.find(x => x.image && half(x.jan || '') === code) || items.find(x => x.image);
         found[code] = { u: h ? h.image : '', t: Date.now() };
-      } catch (e) { /* 通信エラーは記録しない */ }
+      } catch (e) {}
     }
     if (Object.keys(found).length) {
       Object.assign(IMG.map, found);
@@ -1145,8 +1317,6 @@ async function imgPump() {
   }
 }
 
-// ---------- カメラでJANを読む ----------
-// 対応しているブラウザ（AndroidのChromeなど）は内蔵の読み取り機能、iPhoneなどは読み取り用の部品（ZXing）を使う
 const CAM = { stream: null, controls: null, raf: 0, done: null };
 const janOk = t => /^\d{8}$|^\d{13}$/.test(t);
 async function openCamera(onCode) {
@@ -1207,19 +1377,18 @@ function closeCamera() {
 }
 $('camClose').onclick = closeCamera;
 
-// ---------- 保管在庫の画面 ----------
 function renderStock(recs) {
   const al = [];
   if (S.lotsErr) al.push(`<div class="alert">${esc(S.lotsErr)}</div>`);
   const miss = recs.filter(r => r.done && !r.canceled && !S.skip[r.id] &&
-    ((isHokanIn(r) && !lotsIn(r.id).length) || (isHokanOut(r) && !outsOf(r.id).length))).sort((a, b) => a.t - b.t);
+    ((isHokanIn(r) && !lotsIn(r.id).length) || (isHokanOut(r) && !outsOf(r.id).length && !reqPlan(r)))).sort((a, b) => a.t - b.t);
   if (miss.length) al.push(`<div class="alert"><b>完了済みなのに在庫に反映していない依頼が${miss.length}件あります。</b>開いて登録・出庫するか、反映不要なら「対象外」を押してください。
-    ${miss.slice(0, 30).map(r => `<div class="pend-row"><button class="open" data-req="${esc(r.id)}">${esc(r.type)}　${esc([r.user, r.name].filter(Boolean).join(' '))}　<small>${esc(r.doneDate || '')}</small></button>
+    ${miss.slice(0, 30).map(r => `<div class="pend-row"><button class="open" data-req="${esc(r.id)}">${esc(r.type)} ${esc([r.user, r.name].filter(Boolean).join(' '))} <small>${esc(r.doneDate || '')}</small></button>
       <button class="mini" data-skip="${esc(r.id)}">対象外</button></div>`).join('')}</div>`);
   const ppAl = packPlansAlert(); if (ppAl) al.push(ppAl);
   const mis = janNameMismatches();
   if (mis.length) al.push(`<div class="alert"><b>同じJANなのに商品名が違う在庫が${mis.length}組あります。</b>セラー様のシートで別の商品に見えるので、開いて「この商品名にそろえる」を押してください。
-    ${mis.slice(0, 30).map(ls => `<div class="pend-row"><button class="open" data-lot="${esc(ls[0].id)}">${esc(ls[0].sellerName || ls[0].seller)}　JAN ${esc(janOf(ls[0]))}　<small>${ls.map(l => esc(l.product)).join(' ／ ')}</small></button></div>`).join('')}</div>`);
+    ${mis.slice(0, 30).map(ls => `<div class="pend-row"><button class="open" data-lot="${esc(ls[0].id)}">${esc(ls[0].sellerName || ls[0].seller)} JAN ${esc(janOf(ls[0]))} <small>${ls.map(l => esc(l.product)).join(' ／ ')}</small></button></div>`).join('')}</div>`);
   $('stockAlerts').innerHTML = al.join('');
 
   const q = S.sq.trim().toLowerCase(), today = todayYmd();
@@ -1231,7 +1400,6 @@ function renderStock(recs) {
     if (!groups.has(l.seller)) groups.set(l.seller, []);
     groups.get(l.seller).push(l);
   });
-  // 共有設定だけあって、在庫がまだない（または表示条件に合わない）セラーも出す
   S.sellers.forEach(d => {
     if (!d.seller || groups.has(d.seller)) return;
     if (q && ![d.seller, d.name].join(' ').toLowerCase().includes(q)) return;
@@ -1245,18 +1413,18 @@ function renderStock(recs) {
     lots.sort((a, b) => a.inDate.localeCompare(b.inDate));
     const total = lots.reduce((s, l) => s + remain(l), 0);
     const itemMode = feeMode(seller) === 'item';
-    const fee = itemMode ? lots.filter(l => feeStart(l) <= today).reduce((s, l) => s + remain(l), 0) : 0;
+    const fee = itemMode ? lots.reduce((s, l) => s + billableRemainAt(l, today), 0) : 0;
     const title = (lots[0] && lots[0].sellerName) || sellerInfo(seller).name || seller;
-    if (!lots.length) return `<div class="seller"><div class="seller-h"><span><b>${esc(title)}</b>　<span class="sum">${esc(seller)}</span></span>
+    if (!lots.length) return `<div class="seller"><div class="seller-h"><span><b>${esc(title)}</b> <span class="sum">${esc(seller)}</span></span>
       <span class="sum">${lotsOf(seller).some(l => remain(l) > 0) ? '在庫あり' : lotsOf(seller).length ? '残りの在庫はありません' : '在庫はまだありません'}</span></div>
       ${shareLine(seller)}</div>`;
-    return `<div class="seller"><div class="seller-h"><span><b>${esc(title)}</b>　<span class="sum">${esc(seller)}</span></span>
+    return `<div class="seller"><div class="seller-h"><span><b>${esc(title)}</b> <span class="sum">${esc(seller)}</span></span>
       <span class="sum">残り ${total}点${fee ? `／保管料対象 ${fee}点` : ''}</span></div>
       ${shareLine(seller)}
       ${total > 0 ? `<div style="margin:4px 0 6px"><button class="mini" data-packout="${esc(seller)}">📦 検品書で出庫</button></div>` : ''}
-      ${lots.map(l => { const rem = remain(l), on = feeStart(l) <= today;
+      ${lots.map(l => { const rem = remain(l), billable = billableRemainAt(l, today), nextFee = nextFeeStart(l, today);
         return `<button class="lot ${rem > 0 ? '' : 'zero'}" data-lot="${esc(l.id)}"><span class="pimg-wrap">${imgTag(l.jan)}<span class="p">${esc(l.product)}</span>
-          <span class="d">${l.jan || l.model ? `${esc([l.jan && 'JAN ' + l.jan, l.model && '型番 ' + l.model].filter(Boolean).join('・'))}　` : ''}${l.orderId ? `<span class="badge cancel" style="margin:0 4px 0 0">キャンセル品 ${esc(l.orderId)}</span>` : ''}保管日 ${esc(l.inDate)}（${daysSince(l.inDate)}日）${l.expiry ? `　賞味期限 ${esc(l.expiry)}` : ''}${rem > 0 ? expBadge(l.expiry) : ''}${rem > 0 && itemMode ? (on ? '<span class="badge fee">保管料対象</span>' : `<span class="badge free">${esc(feeStart(l).slice(5).replace('-', '/'))}まで無料</span>`) : ''}</span></span>
+          <span class="d">${l.jan || l.model ? `${esc([l.jan && 'JAN ' + l.jan, l.model && '型番 ' + l.model].filter(Boolean).join('・'))} ` : ''}${l.orderId ? `<span class="badge cancel" style="margin:0 4px 0 0">キャンセル品 ${esc(l.orderId)}</span>` : ''}保管日 ${esc(l.inDate)}（${daysSince(l.inDate)}日）${l.expiry ? ` 賞味期限 ${esc(l.expiry)}` : ''}${rem > 0 ? expBadge(l.expiry) : ''}${rem > 0 && itemMode ? (billable ? `<span class="badge fee">保管料対象 ${billable}点</span>${nextFee ? `<span class="badge free">${esc(nextFee.slice(5).replace('-', '/'))}まで${rem - billable}点無料</span>` : ''}` : nextFee ? `<span class="badge free">${esc(nextFee.slice(5).replace('-', '/'))}まで無料</span>` : '') : ''}</span></span>
           ${rem > 0 && reservedOf(l.id) ? `<span class="badge free">梱包待ち ${reservedOf(l.id)}点</span>` : ''}<span class="q">${rem}<small>／${l.qtyIn}点</small></span></button>`; }).join('')}</div>`;
   }).join('');
 }
@@ -1275,12 +1443,12 @@ function fillLotSheet(id, force) {
   const sh = $('sheet');
   sh.dataset.f = 'shopee';
   sh.innerHTML = `
-    <div class="sheet-h"><div class="pimg-wrap">${imgTag(l.jan)}<h2>${esc(l.product)}</h2><div class="sub">${esc(l.sellerName || '')}　${esc(l.seller)}　残り${rem}点／${l.qtyIn}点</div></div>
+    <div class="sheet-h"><div class="pimg-wrap">${imgTag(l.jan)}<h2>${esc(l.product)}</h2><div class="sub">${esc(l.sellerName || '')} ${esc(l.seller)} 残り${rem}点／${l.qtyIn}点</div></div>
       <div style="display:flex;gap:4px;align-items:center"><button class="mini" id="lotEdit">✏️ 編集</button><button class="close" id="closeSheet" aria-label="閉じる">×</button></div></div>
     <dl>
       <dt>保管日</dt><dd>${esc(l.inDate)}（${daysSince(l.inDate)}日経過）</dd>
       <dt>保管料</dt><dd>${feeMode(l.seller) === 'item' ? `${esc(feeStart(l))} から 1点あたり月${HOKAN_RATE}円（税抜）` : esc(feeLabel(l.seller)) + '（税抜）'}</dd>
-      ${l.expiry ? `<dt>賞味期限</dt><dd>${esc(l.expiry)}　${expBadge(l.expiry) || '（期限内）'}</dd>` : ''}
+      ${l.expiry ? `<dt>賞味期限</dt><dd>${esc(l.expiry)} ${expBadge(l.expiry) || '（期限内）'}</dd>` : ''}
       ${l.jan ? `<dt>JAN</dt><dd class="copy" data-copy="${esc(l.jan)}">${esc(l.jan)}</dd>` : ''}
       ${sameNames.length ? `<dt>同じJAN</dt><dd>名前が違う在庫が${sameNames.length}件あります（${sameNames.map(x => `「${esc(x.product)}」`).join('')}）<br><button class="mini" id="lotAlign">この商品名にそろえる</button></dd>` : ''}
       ${l.model ? `<dt>型番</dt><dd class="copy" data-copy="${esc(l.model)}">${esc(l.model)}</dd>` : ''}
@@ -1296,7 +1464,7 @@ function fillLotSheet(id, force) {
       <div class="actions"><button class="primary" id="loOut" ${rem > 0 ? '' : 'disabled'}>出庫する</button></div>
     </div>
     <h3 style="font-size:15px;margin:16px 0 0">出庫の履歴</h3>
-    ${(l.outs || []).length ? `<ul class="hist">${[...l.outs].sort((a, b) => b.date.localeCompare(a.date)).map(o => `<li><span>${esc(o.date)}　−${o.qty}点　${esc(o.reqId ? '依頼から' : '手動')}${o.memo ? '　' + esc(o.memo) : ''}</span>
+    ${(l.outs || []).length ? `<ul class="hist">${[...l.outs].sort((a, b) => b.date.localeCompare(a.date)).map(o => `<li><span>${esc(o.date)} −${o.qty}点 ${esc(o.reqId ? '依頼から' : '手動')}${o.memo ? ' ' + esc(o.memo) : ''}</span>
       <button class="mini danger" data-cancel="${esc(o.id)}">取り消す</button></li>`).join('')}</ul>` : '<p class="hint">まだ出庫はありません。</p>'}
     <details class="bd lotform" id="leBox" style="margin-top:16px" ${sh.dataset.edit === '1' ? 'open' : ''}><summary><b>✏️ 入庫した商品の情報を編集する</b>（商品名・数量・保管日・賞味期限など）・削除</summary>
       <label class="field"><span>管理番号（間違っていたら直す）</span><input id="leS" value="${esc(l.seller)}"></label>
@@ -1350,7 +1518,6 @@ function fillLotSheet(id, force) {
   };
 }
 
-// 保管依頼を完了したとき、まだセラー用シートがないセラーなら作成画面を出す
 function promptSheetIfNone(r) {
   const k = sellerKey(r);
   if (!k || !isHokanIn(r)) return;
@@ -1463,10 +1630,9 @@ function guideFee(seller) {
 ・保管日から${HOKAN_FREE_MONTHS}ヶ月を過ぎた商品は、1点あたり月${HOKAN_RATE}円（税抜）の保管料がかかります。
 ・毎月末時点の残数で計算し、翌月にご請求いたします。
 ・シートの「状態」が「保管料対象」になっている商品が対象です。
-　「今月の保管料（見込み）」もあわせてご確認ください。`;
+ 「今月の保管料（見込み）」もあわせてご確認ください。`;
 }
 
-// セラーさんへの案内文（共有設定の内容とシートURLを差し込む）
 function guideText(seller) {
   const d = sellerInfo(seller);
   const name = d.name || (lotsOf(seller)[0] || {}).sellerName || seller;
@@ -1479,7 +1645,7 @@ function guideText(seller) {
 ${d.sheetUrl || ''}
 ${d.mails ? `
 ※ご登録のメールアドレス（${d.mails}）で共有しております。
-　Googleにログインした状態で開いてください。
+ Googleにログインした状態で開いてください。
 ` : ''}
 【シートの見方】
 ・商品ごとに、保管日・入庫数・出庫数・残数を確認いただけます。
@@ -1490,13 +1656,12 @@ ${guideFee(seller)}
 【出荷のご依頼について】
 ・これまでどおり、依頼フォームの「保管品出荷依頼」からお申し込みください。
 ・商品名は、シートの「商品名」をそのままコピーしてご記入いただくと、
-　スムーズに出荷手続きができます。
+ スムーズに出荷手続きができます。
 
 ご不明な点がありましたら、お気軽にお問い合わせください。
 引き続きどうぞよろしくお願いいたします。`;
 }
 
-// ---------- 間違って作った管理番号の整理 ----------
 async function callExport(body) {
   if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(EXPORT_URL)) throw new Error('EXPORT_URL が設定されていません');
   const idToken = await S.user.getIdToken();
@@ -1507,7 +1672,6 @@ async function callExport(body) {
 }
 const trashSheet = url => url ? callExport({ action: 'trash', url }) : Promise.resolve();
 
-// from の在庫と設定を to にまとめて、from を消す
 async function mergeSeller(from) {
   const to = (prompt(`まとめ先の「正しい管理番号」を入れてください。\n${from} の在庫をすべて移して、${from} は一覧から消します。`) || '').trim();
   if (!to || to === from) return;
@@ -1537,7 +1701,6 @@ async function mergeSeller(from) {
   } catch (e) { toast('まとめられませんでした：' + e.message); }
 }
 
-// 在庫がない管理番号を一覧から消す（シートがあればゴミ箱へ）
 async function deleteSeller(k) {
   if (lotsOf(k).length) { toast('この管理番号には在庫の記録が残っています。「正しい管理番号にまとめる」を使ってください'); return; }
   const d = sellerInfo(k);
@@ -1570,7 +1733,6 @@ async function exportNow() {
 function openNewLotSheet() {
   const sh = $('sheet');
   const sellers = new Map();
-  // 候補：すべてのフォームの依頼・共有設定だけのセラー・在庫のあるセラー
   allRecs().filter(r => sellerKey(r)).forEach(r => { if (!sellers.get(sellerKey(r))) sellers.set(sellerKey(r), r.name || ''); });
   S.sellers.forEach(d => { if (d.seller) sellers.set(d.seller, d.name || sellers.get(d.seller) || ''); });
   liveLots().forEach(l => sellers.set(l.seller, l.sellerName || sellers.get(l.seller) || ''));
@@ -1603,7 +1765,6 @@ function openNewLotSheet() {
   showSheet();
 }
 
-// ---------- 保管料請求の画面 ----------
 function billData() {
   const ym = S.billMonth || prevMonth(), cut = monthEnd(ym);
   const rows = new Map();
@@ -1615,13 +1776,13 @@ function billData() {
     if (l.inDate > cut) return;
     const rem = remainAt(l, cut), mode = feeMode(l.seller);
     if (rem <= 0 || mode === 'none') return;
-    if (mode === 'item' && feeStart(l) > cut) return;
+    const billable = mode === 'item' ? billableRemainAt(l, cut) : rem;
+    if (mode === 'item' && billable <= 0) return;
     const g = get(l.seller, l.sellerName);
-    const amount = mode === 'item' ? rem * HOKAN_RATE : 0;
-    g.qty += rem; g.amount += amount;
-    g.lots.push({ product: l.product, jan: l.jan || '', model: l.model || '', orderId: l.orderId || '', inDate: l.inDate, expiry: l.expiry || '', rem, amount });
+    const amount = mode === 'item' ? billable * HOKAN_RATE : 0;
+    g.qty += billable; g.amount += amount;
+    g.lots.push({ product: l.product, jan: l.jan || '', model: l.model || '', orderId: l.orderId || '', inDate: l.inDate, expiry: l.expiry || '', rem, billable, amount });
   });
-  // パレット契約は、在庫の数に関係なく「枚数 × 単価」の月額
   S.sellers.forEach(d => { if (d.seller && feeMode(d.seller) === 'pallet' && palletFee(d.seller) > 0) get(d.seller, d.name); });
   rows.forEach(g => { if (g.mode === 'pallet') { const d = sellerInfo(g.seller); g.pallets = Number(d.pallets) || 0; g.palletRate = Number(d.palletRate) || 0; g.amount = palletFee(g.seller); } });
   const list = [...rows.values()].filter(g => g.amount > 0).sort((a, b) => a.seller.localeCompare(b.seller, 'ja'));
@@ -1642,7 +1803,7 @@ function renderBill() {
         <td class="n">${billQty(g)}</td><td class="n">${yen(g.amount)}</td></tr>`).join('')}</tbody>
       <tfoot><tr><td colspan="3">合計（${list.length}セラー）</td><td class="n">${yen(ta)}</td></tr></tfoot>
     </table></div>
-    ${list.map(g => `<details class="bd"><summary>${esc(g.name || g.seller)}　の内訳${g.mode === 'pallet' ? `（パレット${g.pallets}枚 × ${yen(g.palletRate)}）` : `（${g.lots.length}件）`}</summary>
+    ${list.map(g => `<details class="bd"><summary>${esc(g.name || g.seller)} の内訳${g.mode === 'pallet' ? `（パレット${g.pallets}枚 × ${yen(g.palletRate)}）` : `（${g.lots.length}件）`}</summary>
       ${g.lots.length ? `<div class="tbl"><table class="bill"><thead><tr><th>商品名</th><th>保管日</th><th class="n">月末の残り</th><th class="n">保管料</th></tr></thead>
       <tbody>${g.lots.map(x => `<tr><td>${esc(x.product)}</td><td>${esc(x.inDate)}</td><td class="n">${x.rem}点</td><td class="n">${g.mode === 'pallet' ? '-' : yen(x.amount)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="hint">月末時点の在庫はありません。</p>'}</details>`).join('')}`;
 }
@@ -1672,30 +1833,28 @@ function billCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-// ---------- 操作（Firestoreに記録 → GASがシートへ反映） ----------
 function writeAction(r, patch) {
   return setDoc(doc(db, 'irai_actions', r.id), {
     form: r.form,
     done: r.done,
     doneDate: r.doneDate || '',
     note: r.note ?? null,
-    userFix: r.userFix || '',     // 管理番号の修正（間違えて依頼されたとき）
+    userFix: r.userFix || '',
     nameFix: r.nameFix || '',
     ...patch,
     by: S.user.email,
     at: serverTimestamp()
   });
 }
-// ---------- 依頼の取り消し（セラー都合のキャンセル・重複依頼など） ----------
-// 記録は settings/irai_cancel に残し、シート側は「完了」として反映（未対応の件数から外れる）
+
 const cancelRef = () => doc(db, 'settings', 'irai_cancel');
 async function cancelReq(id) {
   const r = find(id); if (!r || r.canceled) return;
-  const reason = prompt(`この依頼を取り消します。\n${r.type}　${[r.user, r.name].filter(Boolean).join(' ')}\n\n理由（任意。例：セラー様都合でキャンセル、重複依頼）`, '');
-  if (reason === null) return;                         // キャンセルを押したら何もしない
+  const reason = prompt(`この依頼を取り消します。\n${r.type} ${[r.user, r.name].filter(Boolean).join(' ')}\n\n理由（任意。例：セラー様都合でキャンセル、重複依頼）`, '');
+  if (reason === null) return;
   try {
-    if (lotsIn(r.id).length || outsOf(r.id).length) await stockOnUndo(r, false);   // 在庫に反映済みなら戻すか確認
-    if (reqPlan(r)) await cancelPlan(planIdOfReq(r.id), true);                      // 梱包待ちの検品書も取り消す
+    if (lotsIn(r.id).length || outsOf(r.id).length) await stockOnUndo(r, false);
+    if (reqPlan(r)) await cancelPlan(planIdOfReq(r.id), true);
     const date = todayJST();
     await setDoc(cancelRef(), { ids: { [r.id]: { reason: reason.trim(), date, by: S.user.email, at: new Date().toISOString() } } }, { merge: true });
     if (!r.done) await writeAction(r, { done: true, doneDate: date });
@@ -1703,7 +1862,7 @@ async function cancelReq(id) {
     toast('依頼を取り消しました', () => restoreReq(id, true));
   } catch (e) { toast('取り消せませんでした：' + e.message); }
 }
-// 取り消しをやめて「未対応」に戻す
+
 async function restoreReq(id, isUndo) {
   const r = find(id); if (!r || !r.canceled) return;
   if (!isUndo && !confirm('取り消しをやめて、この依頼を「未対応」に戻しますか？')) return;
@@ -1718,15 +1877,24 @@ async function toggleDone(id, isUndo) {
   const r = find(id); if (!r) return;
   if (r.canceled) { await restoreReq(id); return; }
   const next = !r.done;
+  const fromReqSheet = $('sheet').classList.contains('open') && $('sheet').dataset.kind === 'req' && $('sheet').dataset.id === id;
   try {
-    let msg = '';
-    if (next) { msg = await stockOnDone(r); if (msg === false) return; }
-    else await stockOnUndo(r, isUndo);
+    if (next && !isUndo && !fromReqSheet && (isLzHokanOut(r) || isLzHokanIn(r))) {
+      await openLazadaForSadamono(r, isLzHokanOut(r) ? 'out' : 'in');
+      return;
+    }
+    if (next && !isUndo && needsHokanDialog(r)) {
+      openSheet(r, true);
+      toast(isHokanOut(r) ? 'どの在庫品を出荷するか選択し、検品書を出力して完了にしてください' : '入庫する商品（新規／追加入庫）を選択し、検品書を出力して完了にしてください');
+      return;
+    }
+    if (!next) await stockOnUndo(r, isUndo);
     await writeAction(r, { done: next, doneDate: next ? todayJST() : '' });
-    if (!isUndo) toast((next ? '完了にしました' : '未対応に戻しました') + (msg ? `（${msg}）` : ''), () => toggleDone(id, true));
+    if (!isUndo) toast(next ? '完了にしました' : '未対応に戻しました', () => toggleDone(id, true));
     if (next && !isUndo) promptSheetIfNone(r);
   } catch (e) { toast('保存できませんでした：' + e.message); }
 }
+
 function saveNote(id, v) {
   const r = find(id); if (!r) return;
   writeAction(r, { note: v })
@@ -1753,7 +1921,6 @@ function copy(text) {
   }
 }
 
-// ---------- 今すぐ更新（GASで同期を実行） ----------
 async function syncNow() {
   const b = $('syncNow');
   if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(SYNC_URL)) {
@@ -1774,7 +1941,6 @@ async function syncNow() {
   }
 }
 
-// ---------- リンクの #shopee などで、開くフォームを選ぶ ----------
 function formFromHash() {
   const k = decodeURIComponent(location.hash.slice(1));
   if (k === 'hokan') { S.view = 'stock'; return true; }
@@ -1788,7 +1954,6 @@ function formFromHash() {
 formFromHash();
 window.addEventListener('hashchange', () => { if (formFromHash()) render(); });
 
-// ---------- イベント ----------
 $('openCx').onclick = () => openCancelOnly();
 $('syncNow').onclick = syncNow;
 $('views').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.view = b.dataset.v; render(); };
@@ -1802,13 +1967,12 @@ $('stockList').onclick = e => {
   const b = e.target.closest('[data-lot]'); if (b) openLotSheet(b.dataset.lot);
 };
 $('exportNow').onclick = exportNow;
-// ラザダ在庫
 $('lzSeller').onchange = e => lzSelect(e.target.value);
 $('lzReload').onclick = () => { if (LZ.sid) lzLoad(); };
 $('lzOutBtn').onclick = () => openLzOut('');
 $('lzInBtn').onclick = openLzIn;
 $('lzq').oninput = e => { LZ.q = e.target.value; renderLz(); };
-$('lzq').onkeydown = e => {   // バーコードリーダーは最後にEnterを送る → コードが一致すれば出庫画面を開く
+$('lzq').onkeydown = e => {
   if (e.key !== 'Enter' || e.isComposing || !LZ.D) return;
   e.preventDefault();
   const c = lzCode(e.target.value); if (!c) return;
@@ -1825,12 +1989,11 @@ $('lzfilter').onclick = e => { const b = e.target.closest('button'); if (!b) ret
   document.querySelectorAll('#lzfilter button').forEach(x => x.setAttribute('aria-pressed', x === b)); renderLz(); };
 $('lzList').onclick = e => { const b = e.target.closest('[data-lzkey]'); if (b) openLzOut(b.dataset.lzkey); };
 $('lzHist').onclick = e => { const b = e.target.closest('[data-lzdel]'); if (b) lzDelOut(b.dataset.lzdel); };
-// zaico在庫
 $('zcShop').onchange = e => { ZC.shop = e.target.value; lzStore('zcShop', ZC.shop); ZC.limit = 200; renderZc(); };
 $('zcReload').onclick = () => zcLoad(true);
 $('zcInBtn').onclick = () => openZcIn('');
 $('zcq').oninput = e => { ZC.q = e.target.value; ZC.limit = 200; renderZc(); };
-$('zcq').onkeydown = e => {   // バーコードを読んだら（Enter）、その商品を出庫指示に1点追加
+$('zcq').onkeydown = e => {
   if (e.key !== 'Enter' || e.isComposing) return;
   e.preventDefault();
   const c = half(e.target.value).replace(/\s/g, ''); if (!c) return;
@@ -1900,5 +2063,4 @@ $('sheet').onclick = e => {
 $('bg').onclick = closeSheet;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('cam').hidden) closeCamera(); else closeSheet(); } });
 
-// ほかのファイル（irai-lazada.js・irai-zaico.js）から使う部品
 export { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, render, showSheet, toNum, toast, todayYmd, ymd };
