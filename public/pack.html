@@ -96,7 +96,7 @@ main{ padding:12px 12px 140px; }
   <div class="bar"><i id="bar"></i></div>
 </header>
 <main>
-  <div class="allok" id="allok">✓ 梱包OK<div id="allokSub" style="font-size:14px;font-weight:400;margin-top:6px;">次の検品シートのQRを読むと、次の注文に進みます</div><div id="zaicoNote" style="font-size:14px;font-weight:700;margin-top:6px;display:none"></div><button type="button" id="zaicoRetry" style="display:none;margin-top:6px">もう一度、zaicoに出庫する</button><div id="planNote" style="font-size:14px;font-weight:700;margin-top:6px;display:none"></div><button type="button" id="planRetry" style="display:none;margin-top:6px">もう一度、在庫を出庫する</button></div>
+  <div class="allok" id="allok">✓ 梱包OK<div id="allokSub" style="font-size:14px;font-weight:400;margin-top:6px;">次の検品シートのQRを読むと、次の注文に進みます</div><div id="planNote" style="font-size:14px;font-weight:700;margin-top:6px;display:none"></div><button type="button" id="planRetry" style="display:none;margin-top:6px">もう一度、在庫を出庫する</button></div>
   <div id="matTag" style="display:none;margin:6px 0;padding:10px 12px;border-radius:10px;background:#fff3c4;border:3px solid #d68910;color:#5a3a00;font-weight:800;font-size:22px;text-align:center"></div>
   <div id="labelTag" style="display:none;margin:6px 0;padding:8px 10px;border-radius:8px;font-weight:700;font-size:14px"></div>
   <div id="holdBox" style="display:none;margin:6px 0"></div>
@@ -197,7 +197,6 @@ async function fetchZaicoMap() {
   writeLocal(o);
   return o;
 }
-const URL_CREATE_ZAICO_PACKING_SLIP = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiCreateZaicoPackingSlip";
 const URL_LIST_ZAICO_INVENTORIES = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiListZaicoInventories";
 async function fillImagesFromList(o) {
   let page = 1, n = 0, seen = 0;
@@ -248,7 +247,7 @@ onAuthStateChanged(auth, u => {
   authUser = u; authReadyResolve(); if (state.us && US.needLogin && u) usStart();
   // ログイン必須：ログインしていなければ画面を覆う（キャンセル済みの警告・送り状の照合にログインが要るため）
   const g = document.getElementById('loginGate'); if (g) g.style.display = u ? 'none' : 'flex';
-  if (u) { const n = document.getElementById('loginNote'); if (n) n.remove(); watchCancels(); watchProgress(); if (!state.us && state.order) { checkOrderCanceled(); if (state.items.length && state.items.every(x => x.scanned === x.qty)) autoZaicoShipment(); } }
+  if (u) { const n = document.getElementById('loginNote'); if (n) n.remove(); watchCancels(); watchProgress(); if (!state.us && state.order) checkOrderCanceled(); }
 });
 document.getElementById('gateLoginBtn').onclick = () => {
   document.getElementById('gateErr').textContent = '';
@@ -900,79 +899,6 @@ function nameOf(x) {
 let state = parseHash();
 let zmap = {};
 
-/* ---------- 梱包OK時に自動でzaicoへ出庫登録（apiCreateZaicoPackingSlip） ---------- */
-function renderZaicoNote() {
-  const n = $('zaicoNote'), b = $('zaicoRetry');
-  if (!n) return;
-  n.style.display = (!state.us && state.zaicoMsg) ? '' : 'none';
-  n.textContent = state.zaicoMsg || '';
-  n.style.color = state.zaicoErr ? '#ffe3e3' : '';
-  if (b) b.style.display = (!state.us && state.zaicoErr) ? '' : 'none';
-}
-
-async function autoZaicoShipment() {
-  if (state.us || state.canceled || holdOf() || !state.items.length) return;
-  if (!state.items.every(x => x.scanned === x.qty)) return;
-  const orderKeyId = `${cxKey(state.order || 'NO_ORDER')}|${state.items.map(x => `${norm(x.code)}:${x.qty}`).join(',')}`;
-  if (state.zaicoSentKey === orderKeyId || state.zaicoBusy || state.zaicoErr) return;
-
-  await authReady;
-  if (!authUser) {
-    state.zaicoMsg = '※ ログイン後に自動でzaicoへ出庫登録されます';
-    renderZaicoNote();
-    return;
-  }
-
-  const shipItems = state.items
-    .filter(x => !x.unknown && String(x.code || '').trim())
-    .map(x => ({ barcode: String(x.code || '').trim(), pickCount: Number(x.qty) || Number(x.scanned) || 1 }));
-
-  if (!shipItems.length) {
-    state.zaicoSentKey = orderKeyId;
-    state.zaicoErr = false;
-    state.zaicoMsg = '※ バーコード対象商品がないためzaico出庫はスキップしました';
-    renderZaicoNote();
-    return;
-  }
-
-  const order = state.order;
-  state.zaicoBusy = true;
-  state.zaicoErr = false;
-  state.zaicoMsg = 'zaicoへ自動出庫登録中…';
-  renderZaicoNote();
-
-  try {
-    const idToken = await authUser.getIdToken();
-    const res = await fetch(URL_CREATE_ZAICO_PACKING_SLIP, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
-      body: JSON.stringify({ items: shipItems, customerName: order ? `梱包くん ${order}` : '梱包くん出荷' })
-    });
-    const data = await res.json();
-    if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-    if (state.order !== order) return; // 送信中に別の注文へ移った
-    state.zaicoSentKey = orderKeyId;
-    const missTxt = data.missingCount ? `（zaico未登録 ${data.missingCount}件）` : '';
-    state.zaicoMsg = `✓ zaico出庫登録済み（${data.slipNum || '完了'}）${missTxt}`;
-  } catch (e) {
-    if (state.order !== order) return;
-    state.zaicoErr = true;
-    state.zaicoMsg = `✕ zaico自動出庫エラー：${e.message || e}`;
-    console.warn('autoZaicoShipment error:', e);
-  } finally {
-    state.zaicoBusy = false;
-    renderZaicoNote();
-  }
-}
-
-document.addEventListener('click', e => {
-  if (e.target && e.target.id === 'zaicoRetry') {
-    state.zaicoErr = false;
-    state.zaicoMsg = '';
-    autoZaicoShipment();
-  }
-});
-
 function render() {
   $('orderNo').textContent = '受注番号：' + (state.order || '（不明）');
   const total = state.items.reduce((s, x) => s + x.qty, 0);
@@ -980,10 +906,9 @@ function render() {
   $('progress').textContent = `${done} / ${total} 点`;
   $('bar').style.width = total ? (done / total * 100) + '%' : '0';
   const allOk = state.items.length && state.items.every(x => x.scanned === x.qty);
-  if (allOk) { markPacked(); applyPackPlan(); autoZaicoShipment(); }
+  if (allOk) { markPacked(); applyPackPlan(); }
   renderDayProg();
   $('allok').classList.toggle('show', !!allOk);
-  renderZaicoNote();
   // 指定資材（検品書のQRに入っているときだけ表示）
   const mt = $('matTag');
   mt.style.display = state.items.length && (state.mat || state.skus.length) ? '' : 'none';
