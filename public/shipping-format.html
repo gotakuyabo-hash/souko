@@ -1318,7 +1318,7 @@ window.processOrderPickCalculation = async () => {
 };
 
 // ピックアプリ（pick.html）へ送る：pickLists/{日付} に保存。欠品登録で orderNos の注文が梱包くんで保留になる
-window.savePickListToApp = async () => {
+window.syncPickGroupsToApp = async () => {
   syncInputs();
   if (!pickGroups.length || pickStale) { alert('先にピック数を算出してください。'); return; }
   const u = getAuth(app).currentUser;
@@ -1328,9 +1328,15 @@ window.savePickListToApp = async () => {
   try {
     const old = await getDoc(ref);
     const oldItems = old.exists() && Array.isArray(old.data().items) ? old.data().items : [];
-    const progressed = oldItems.filter(x => x.done || x.shortage).length;
-    if (oldItems.length && !confirm(`${date} のピックリストは既にあります（${oldItems.length}種${progressed ? `・ピック済み／欠品 ${progressed}件` : ''}）。\n上書きすると、ピックの進み具合は消えます。上書きしますか？`)) return;
-    const items = pickGroups.map((g, i) => {
+    const normText = s => String(s || '').normalize('NFKC').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s　\-‐－−ー―_.\/]/g, '').toUpperCase();
+    const itemKey = g => {
+      const bc = normText(g.barcode);
+      const skus = [...new Set(g.skus.map(s => normText(s.skuCode)).filter(Boolean))].sort();
+      const name = normText(g.productName);
+      return bc ? `bc:${bc}` : skus.length ? `sku:${skus.join('|')}` : `name:${name}`;
+    };
+    const mergeUnique = (a, b) => [...new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].filter(Boolean).map(v => String(v)))];
+    const incoming = pickGroups.map((g, i) => {
       const orderNos = [...new Set(g.skus.flatMap(s => Array.from(s.orderNos || [])))];
       return {
         id: (g.barcode || g.key) + '_' + i,
@@ -1340,8 +1346,42 @@ window.savePickListToApp = async () => {
         shelf: g.shelfNumber || '',
         qty: Number(g.pickCount) || 1,
         done: false,
-        shortage: null,
-        orderNos
+        orderNos,
+        key: itemKey(g)
+      };
+    });
+    const items = oldItems.map(x => ({ ...x }));
+    incoming.forEach(inItem => {
+      const idx = items.findIndex(x => {
+        const bc = normText(x.code);
+        const skus = (Array.isArray(x.skus) ? x.skus : []).map(normText).filter(Boolean).sort();
+        const name = normText(x.name);
+        const key = bc ? `bc:${bc}` : skus.length ? `sku:${skus.join('|')}` : `name:${name}`;
+        return key === inItem.key;
+      });
+      if (idx < 0) {
+        const { key, ...newItem } = inItem;
+        items.push(newItem);
+        return;
+      }
+      const oldItem = items[idx];
+      const oldOrderNos = Array.isArray(oldItem.orderNos) ? oldItem.orderNos.map(String) : [];
+      const newOrderNos = Array.isArray(inItem.orderNos) ? inItem.orderNos.map(String) : [];
+      const addedOrders = newOrderNos.filter(no => no && !oldOrderNos.includes(no));
+      let addQty = inItem.qty;
+      if (newOrderNos.length && addedOrders.length === 0) addQty = 0;
+      if (!newOrderNos.length && oldItem._lastSyncQty === inItem.qty) addQty = 0;
+      items[idx] = {
+        ...oldItem,
+        code: oldItem.code || inItem.code,
+        name: oldItem.name || inItem.name,
+        shelf: inItem.shelf || oldItem.shelf || '',
+        skus: mergeUnique(oldItem.skus, inItem.skus),
+        orderNos: mergeUnique(oldOrderNos, newOrderNos),
+        qty: (Number(oldItem.qty) || 0) + (Number(addQty) || 0),
+        shortage: oldItem.shortage || null,
+        done: false,
+        _lastSyncQty: inItem.qty
       };
     });
     await setDoc(ref, { date, updatedAt: new Date().toISOString(), updatedBy: u.email || '', items });
@@ -1351,6 +1391,7 @@ window.savePickListToApp = async () => {
     alert('ピックアプリに送れませんでした：' + (e.code === 'permission-denied' ? 'Firestoreのルールで pickLists の書き込みを許可してください' : e.message));
   }
 };
+window.savePickListToApp = window.syncPickGroupsToApp;
 
 // 画面の入力内容をメモリに反映（変更があったところだけ）
 function syncInputs() {

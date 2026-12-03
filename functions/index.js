@@ -4,6 +4,7 @@ const { onRequest, onCall, HttpsError } = require("firebase-functions/v2/https")
 const { logger } = require("firebase-functions");
 const { defineSecret } = require("firebase-functions/params");
 const admin = require("firebase-admin");
+const crypto = require("crypto");
 
 if (!admin.apps.length) {
     admin.initializeApp();
@@ -1763,10 +1764,40 @@ exports.apiCreateZaicoPackingSlip = onRequest(
         const caller = await requireAppUser(req, res);
         if (!caller) return;
 
+        const db = admin.firestore();
+        const dedupKey = String(req.body && req.body.dedupKey || "").trim();
+        const dedupRef = dedupKey
+            ? db.collection("zaicoPackingSlipDedup").doc(crypto.createHash("sha256").update(dedupKey).digest("hex"))
+            : null;
+        if (dedupRef) {
+            try {
+                const prior = await dedupRef.get();
+                if (prior.exists) {
+                    const d = prior.data() || {};
+                    if (d.response) { res.json(d.response); return; }
+                    if (d.pendingAt && Date.now() - d.pendingAt < 5 * 60 * 1000) {
+                        res.status(409).json({ success: false, error: "この伝票は送信処理中です。完了後に再試行してください。" });
+                        return;
+                    }
+                }
+                await dedupRef.set({ pendingAt: Date.now(), caller }, { merge: true });
+            } catch (err) {
+                logger.error("apiCreateZaicoPackingSlip dedup error:", err);
+                res.status(500).json({ success: false, error: err.message || "Internal Server Error" });
+                return;
+            }
+        }
+        const clearDedup = async () => {
+            if (dedupRef) {
+                try { await dedupRef.delete(); } catch (e) { logger.warn("Failed to clear zaico packing slip dedup:", e); }
+            }
+        };
+
         try {
             const items = req.body.items || [];
             const customerName = req.body.customerName || "受注一括出荷";
             if (!Array.isArray(items) || items.length === 0) {
+                await clearDedup();
                 res.status(400).json({ success: false, error: "Invalid items data" });
                 return;
             }
@@ -1834,6 +1865,7 @@ exports.apiCreateZaicoPackingSlip = onRequest(
             }
 
             if (deliveries.length === 0) {
+                await clearDedup();
                 res.status(400).json({ success: false, error: "zaico側に対応する在庫IDが見つかりませんでした", missingBarcodes });
                 return;
             }
@@ -1854,6 +1886,7 @@ exports.apiCreateZaicoPackingSlip = onRequest(
 
             const zaicoData = await zaicoRes.json();
             if (!zaicoRes.ok) {
+                await clearDedup();
                 res.status(500).json({ success: false, error: "zaico API Error: " + JSON.stringify(zaicoData) });
                 return;
             }
@@ -1861,7 +1894,7 @@ exports.apiCreateZaicoPackingSlip = onRequest(
             const createdSlip = zaicoData.packing_slip || zaicoData.data || zaicoData;
             const packingSlipId = createdSlip && createdSlip.id ? String(createdSlip.id) : "";
 
-            res.json({
+            const response = {
                 success: true,
                 slipNum,
                 packingSlipId,
@@ -1869,9 +1902,12 @@ exports.apiCreateZaicoPackingSlip = onRequest(
                 missingCount: missingBarcodes.length,
                 missingBarcodes,
                 inventoryIds: Object.fromEntries(codeToInventoryIdMap)
-            });
+            };
+            if (dedupRef) await dedupRef.set({ response, completedAt: Date.now() }, { merge: true });
+            res.json(response);
         } catch (err) {
             logger.error("apiCreateZaicoPackingSlip error:", err);
+            await clearDedup();
             res.status(500).json({ success: false, error: err.message || "Internal Server Error" });
         }
     }

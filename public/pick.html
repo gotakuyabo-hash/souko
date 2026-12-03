@@ -551,21 +551,30 @@ $('modalSaveBtn').onclick = async () => {
   target.shortage = { actualQty, missingQty, at: nowIso, by: who };
 
   const holdUpdates = {};
+  let existingHolds = {};
+  try {
+    const holdSnap = await getDoc(doc(db, 'settings', 'ship_holds'));
+    existingHolds = holdSnap.exists() ? (holdSnap.data().holds || {}) : {};
+  } catch (_) {}
   (target.orderNos || []).forEach(orderNo => {
     const k = cancelKey(orderNo);
     if (!k) return;
+    const oldMissing = Array.isArray(existingHolds[k] && existingHolds[k].missing)
+      ? existingHolds[k].missing
+      : [];
+    const mergedMissing = oldMissing.filter(m => String(m.code || '') !== String(target.code || '')).concat([{
+      code: target.code,
+      name: target.name || target.code,
+      need: target.qty,
+      got: actualQty
+    }]);
     holdUpdates[k] = {
       orderNo: String(orderNo),
       at: nowIso,
       atSec: nowSec,
       by: who,
       date: currentDate,
-      missing: [{
-        code: target.code,
-        name: target.name || target.code,
-        need: target.qty,
-        got: actualQty
-      }]
+      missing: mergedMissing
     };
   });
 

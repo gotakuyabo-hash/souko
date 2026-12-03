@@ -96,7 +96,7 @@ main{ padding:12px 12px 140px; }
   <div class="bar"><i id="bar"></i></div>
 </header>
 <main>
-  <div class="allok" id="allok">✓ 梱包OK<div id="allokSub" style="font-size:14px;font-weight:400;margin-top:6px;">次の検品シートのQRを読むと、次の注文に進みます</div><div id="planNote" style="font-size:14px;font-weight:700;margin-top:6px;display:none"></div><button type="button" id="planRetry" style="display:none;margin-top:6px">もう一度、在庫を出庫する</button></div>
+  <div class="allok" id="allok">✓ 梱包OK<div id="allokSub" style="font-size:14px;font-weight:400;margin-top:6px;">次の検品シートのQRを読むと、次の注文に進みます</div><div id="planNote" style="font-size:14px;font-weight:700;margin-top:6px;display:none"></div><button type="button" id="planRetry" style="display:none;margin-top:6px">もう一度、在庫を出庫する</button><button type="button" id="zaicoRetry" style="display:none;margin-top:6px">zaico伝票の送信を再試行</button></div>
   <div id="matTag" style="display:none;margin:6px 0;padding:10px 12px;border-radius:10px;background:#fff3c4;border:3px solid #d68910;color:#5a3a00;font-weight:800;font-size:22px;text-align:center"></div>
   <div id="labelTag" style="display:none;margin:6px 0;padding:8px 10px;border-radius:8px;font-weight:700;font-size:14px"></div>
   <div id="holdBox" style="display:none;margin:6px 0"></div>
@@ -199,6 +199,18 @@ async function fetchZaicoMap() {
 }
 const URL_COMPLETE_ZAICO_PACKING_SLIP = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiCompleteZaicoPackingSlip";
 const URL_LIST_ZAICO_INVENTORIES = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiListZaicoInventories";
+const URL_CREATE_ZAICO_PACKING_SLIP = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiCreateZaicoPackingSlip";
+let zaicoBusy = false;
+let zaicoSentKey = '';
+const zaicoSentKeys = new Set();
+try {
+  const savedZaicoKeys = JSON.parse(localStorage.getItem('pack_zaico_sent_keys_v1') || '[]');
+  if (Array.isArray(savedZaicoKeys)) savedZaicoKeys.forEach(k => zaicoSentKeys.add(String(k)));
+} catch (_) {}
+function saveZaicoSentKey(k) {
+  zaicoSentKeys.add(k);
+  try { localStorage.setItem('pack_zaico_sent_keys_v1', JSON.stringify([...zaicoSentKeys].slice(-100))); } catch (_) {}
+}
 async function fillImagesFromList(o) {
   let page = 1, n = 0, seen = 0;
   // zaicoの関数はログインした人だけ使える。ログインのしるし（IDトークン）を付けて送る
@@ -248,7 +260,7 @@ onAuthStateChanged(auth, u => {
   authUser = u; authReadyResolve(); if (state.us && US.needLogin && u) usStart();
   // ログイン必須：ログインしていなければ画面を覆う（キャンセル済みの警告・送り状の照合にログインが要るため）
   const g = document.getElementById('loginGate'); if (g) g.style.display = u ? 'none' : 'flex';
-  if (u) { const n = document.getElementById('loginNote'); if (n) n.remove(); watchCancels(); watchProgress(); if (!state.us && state.order) checkOrderCanceled(); }
+  if (u) { const n = document.getElementById('loginNote'); if (n) n.remove(); watchCancels(); watchProgress(); if (!state.us && state.order) checkOrderCanceled(); createZaicoPackingSlip(); }
 });
 document.getElementById('gateLoginBtn').onclick = () => {
   document.getElementById('gateErr').textContent = '';
@@ -907,7 +919,7 @@ function render() {
   $('progress').textContent = `${done} / ${total} 点`;
   $('bar').style.width = total ? (done / total * 100) + '%' : '0';
   const allOk = state.items.length && state.items.every(x => x.scanned === x.qty);
-  if (allOk) { markPacked(); applyPackPlan(); }
+  if (allOk) { markPacked(); applyPackPlan(); createZaicoPackingSlip(); }
   renderDayProg();
   $('allok').classList.toggle('show', !!allOk);
   // 指定資材（検品書のQRに入っているときだけ表示）
@@ -1291,6 +1303,7 @@ async function applyPackPlan() {
   } finally { state.planBusy = false; renderPlanNote(); }
 }
 document.addEventListener('click', e => { if (e.target && e.target.id === 'planRetry') { state.planErr = false; state.planMsg = ''; applyPackPlan(); } });
+document.addEventListener('click', e => { if (e.target && e.target.id === 'zaicoRetry') createZaicoPackingSlip(true); });
 function markPacked(){
   if (state.us || !state.order || state.canceled || holdOf() || !authUser) return;
   const k = cxKey(state.order);
@@ -1303,6 +1316,65 @@ function markPacked(){
     .then(() => countMaterials())
     .then(() => countShukka())
     .catch(e => { console.warn('packProgress', e); state.doneWritten = ''; });
+}
+function zaicoPackingKey() {
+  const items = (state.items || [])
+    .filter(x => x && String(x.code || '').trim())
+    .map(x => ({ barcode: String(x.code).trim(), qty: Number(x.qty) || 1 }))
+    .sort((a, b) => a.barcode.localeCompare(b.barcode));
+  return `${cxKey(state.order)}|${JSON.stringify(items)}`;
+}
+async function createZaicoPackingSlip(force = false) {
+  if (state.us || !state.order || state.canceled || holdOf()) return;
+  const allOk = state.items.length && state.items.every(x => x.scanned === x.qty);
+  if (!allOk || zaicoBusy) return;
+  await authReady;
+  if (!authUser) return;
+  const key = zaicoPackingKey();
+  if (!force && (zaicoSentKey === key || zaicoSentKeys.has(key))) return;
+  zaicoSentKey = key;
+  zaicoBusy = true;
+  const retry = $('zaicoRetry');
+  if (retry) retry.style.display = 'none';
+  try {
+    const idToken = await authUser.getIdToken(true);
+    const items = (state.items || [])
+      .filter(x => x && String(x.code || '').trim())
+      .map(x => ({ barcode: String(x.code).trim(), pickCount: Number(x.qty) || 1 }));
+    const res = await fetch(URL_CREATE_ZAICO_PACKING_SLIP, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+      body: JSON.stringify({
+        dedupKey: key,
+        customerName: '受注一括出荷',
+        estimatedDeliveryDate: todayStr(),
+        items
+      })
+    });
+    let data;
+    try { data = await res.json(); } catch (_) { data = null; }
+    if (!res.ok || !data || !data.success) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    saveZaicoSentKey(key);
+    await setDoc(doc(db, 'packProgress', todayStr()), {
+      date: todayStr(),
+      zaicoPackingSlips: {
+        [key]: {
+          at: new Date().toISOString(),
+          by: holdWho(),
+          slipNum: String(data.slipNum || ''),
+          packingSlipId: String(data.packingSlipId || '')
+        }
+      }
+    }, { merge: true });
+    if ($('cacheNote')) $('cacheNote').textContent = '✓ zaico出庫伝票を作成しました（' + (data.slipNum || '伝票番号なし') + '）';
+  } catch (e) {
+    zaicoSentKey = '';
+    console.warn('zaico packing slip', e);
+    if ($('cacheNote')) $('cacheNote').textContent = '✕ zaico出庫伝票を作成できませんでした：' + (e.message || e);
+    if (retry) retry.style.display = 'inline-block';
+  } finally {
+    zaicoBusy = false;
+  }
 }
 /* ---------- チェックリストの出荷件数に自動で足す（QRに c= があるときだけ） ----------
    まとまるくんの shukkaAuto と同じ保存の仕方：shukka_auto_ids/{データID}__{日付} に受注番号を貯めて（同じ番号は1件）、
