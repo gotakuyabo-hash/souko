@@ -1384,21 +1384,22 @@ function renderStock(recs) {
     const fee = itemMode ? lots.reduce((s, l) => s + billableRemainAt(l, today), 0) : 0;
     const title = (lots[0] && lots[0].sellerName) || sellerInfo(seller).name || seller;
     const isOpen = !!q || S.openSellers.has(seller);
-    const stockKinds = lots.filter(l => remain(l) > 0).length;
-    const arrow = `<span class="s-arrow">${isOpen ? '▲' : '＋'}</span>`;
+    const arrow = `<span class="s-arrow" style="display:inline-block;width:1em;font-size:11px;color:var(--sub)">${isOpen ? '▼' : '▶'}</span>`;
     if (!lots.length) return `<details class="seller" data-seller="${esc(seller)}" ${isOpen ? 'open' : ''}>
-      <summary class="seller-h"><span class="seller-title"><b>${esc(title)}</b><span class="sum">${esc(seller)}</span></span>
-        ${arrow}<span class="seller-stats"><span>在庫 0点</span><span>商品 0品目</span></span></summary>
+      <summary class="seller-h" style="list-style:none;cursor:pointer"><span>${arrow}<b>${esc(title)}</b> <span class="sum">${esc(seller)}</span></span>
+        <span class="sum">${lotsOf(seller).some(l => remain(l) > 0) ? '在庫あり' : lotsOf(seller).length ? '残りの在庫はありません' : '在庫はまだありません'}</span></summary>
       ${shareLine(seller)}</details>`;
     return `<details class="seller" data-seller="${esc(seller)}" ${isOpen ? 'open' : ''}>
-      <summary class="seller-h"><span class="seller-title"><b>${esc(title)}</b><span class="sum">${esc(seller)}</span></span>
-        ${arrow}<span class="seller-stats"><span>在庫 ${total}点</span><span>商品 ${stockKinds}品目${fee ? `／保管料対象 ${fee}点` : ''}</span></span></summary>
+      <summary class="seller-h" style="list-style:none;cursor:pointer"><span>${arrow}<b>${esc(title)}</b> <span class="sum">${esc(seller)}</span></span>
+        <span class="sum">残り ${total}点${fee ? `／保管料対象 ${fee}点` : ''}</span></summary>
       ${shareLine(seller)}
       ${total > 0 ? `<div style="margin:4px 0 6px"><button class="mini" data-packout="${esc(seller)}">📦 検品書で出庫</button></div>` : ''}
+      <div class="lot-grid">
       ${lots.map(l => { const rem = remain(l), billable = billableRemainAt(l, today), nextFee = nextFeeStart(l, today);
         return `<button class="lot ${rem > 0 ? '' : 'zero'}" data-lot="${esc(l.id)}"><span class="pimg-wrap">${imgTag(l.jan)}<span class="p">${esc(l.product)}</span>
           <span class="d">${l.jan || l.model ? `${esc([l.jan && 'JAN ' + l.jan, l.model && '型番 ' + l.model].filter(Boolean).join('・'))} ` : ''}${l.orderId ? `<span class="badge cancel" style="margin:0 4px 0 0">キャンセル品 ${esc(l.orderId)}</span>` : ''}保管日 ${esc(l.inDate)}（${daysSince(l.inDate)}日）${l.expiry ? ` 賞味期限 ${esc(l.expiry)}` : ''}${rem > 0 ? expBadge(l.expiry) : ''}${rem > 0 && itemMode ? (billable ? `<span class="badge fee">保管料対象 ${billable}点</span>${nextFee ? `<span class="badge free">${esc(nextFee.slice(5).replace('-', '/'))}まで${rem - billable}点無料</span>` : ''}` : nextFee ? `<span class="badge free">${esc(nextFee.slice(5).replace('-', '/'))}まで無料</span>` : '') : ''}</span></span>
-          ${rem > 0 && reservedOf(l.id) ? `<span class="badge free">梱包待ち ${reservedOf(l.id)}点</span>` : ''}<span class="q">${rem}<small>／${l.qtyIn}点</small></span></button>`; }).join('')}</details>`;
+          ${rem > 0 && reservedOf(l.id) ? `<span class="badge free">梱包待ち ${reservedOf(l.id)}点</span>` : ''}<span class="q">${rem}<small>／${l.qtyIn}点</small></span></button>`; }).join('')}
+      </div></details>`;
   }).join('');
 }
 
@@ -1942,7 +1943,7 @@ $('stockList').addEventListener('toggle', e => {
     if (det.open) S.openSellers.add(k); else S.openSellers.delete(k);
   }
   const ar = det.querySelector('.s-arrow');
-  if (ar) ar.textContent = det.open ? '▲' : '＋';
+  if (ar) ar.textContent = det.open ? '▼' : '▶';
 }, true);
 $('stockList').onclick = e => {
   const sh = e.target.closest('[data-share]'); if (sh) { openShareSheet(sh.dataset.share); return; }
