@@ -8,6 +8,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/encoding-japanese/2.1.0/encoding.min.js"></script>
     <!-- 住所チェック（共通部品）：このHTMLと同じフォルダに address-check.js を置いてください -->
     <script src="address-check.js"></script>
+    <script src="ship-keys.js"></script>
     <!-- 発行済みCSVの読み取り（共通部品）：同じフォルダに issued-csv.js を置いてください -->
     <script src="issued-csv.js"></script>
     <style>
@@ -1584,7 +1585,7 @@ function exportSagawa() {
         const [a1, a2, a3] = splitByLength(address, 16, 3);   // 住所１〜３に16文字ずつ
         line[4] = a1; line[5] = a2; line[6] = a3;
         line[7] = name;
-        line[9] = orderId;                      // お客様管理番号（まとまるくんの発行済みデータ・梱包くんの送り状照合で使う）
+        line[9] = orderId; // お客様管理番号はRobot-inの注文ID
         line[14] = sPhone;
         line[17] = sPhone;
         line[18] = sPostal;
@@ -1592,7 +1593,7 @@ function exportSagawa() {
         line[20] = sBuilding;
         line[21] = sName;
         const [i1, i2, i3, i4] = splitByLength(labelItemName(row, itemName), 16, 4); // 品名１〜４に16文字ずつ
-        line[24] = i1; line[25] = i2; line[26] = i3; line[27] = i4;
+        line[24] = i1; line[25] = ShipKeys.sagawaManagementNo(orderId); line[26] = i3; line[27] = i4;
         line[28] = orderId;
         line[41] = "1";
         line[60] = sDate;
@@ -1769,6 +1770,8 @@ async function importIssued(files) {
         if (!r.rows.length) { errs.push(f.name + '：送り状の行が見つかりません'); continue; }
         r.rows.forEach(x => {
             const keys = new Set([keyNorm(x.orderNo)]);
+            if (x.carrier === 'sagawa' && x.managementNo) keys.add(keyNorm(x.managementNo));
+            if (x.carrier === 'sagawa' && x.fixedNo) keys.add(keyNorm(x.fixedNo));
             x.texts.forEach(t => { if (/^No[:：]/i.test(t) || /^[0-9A-Za-z][0-9A-Za-z\-]{5,}$/.test(t)) keys.add(keyNorm(t)); });
             keys.forEach(k => { if (k) found.set(k, { trk: x.tracking, carrier: x.carrier }); });
         });
@@ -1776,7 +1779,8 @@ async function importIssued(files) {
     let hit = 0, miss = [];
     document.querySelectorAll('#resultBody tr').forEach(row => {
         const oi = row.querySelector('.orderid-input'); if (!oi) return;
-        const f = found.get(keyNorm(oi.value));
+        let f = found.get(keyNorm(oi.value));
+        if (!f && oi.value) f = found.get(keyNorm(ShipKeys.sagawaManagementNo(oi.value)));
         if (f) { row.querySelector('.tracking-input').value = f.trk; hit++; }
         else miss.push(oi.value || '(注文IDなし)');
     });

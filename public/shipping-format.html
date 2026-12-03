@@ -3420,9 +3420,9 @@ window.exportEhidenCsv = () => {
     for (let c = 0; c < newRow.length; c++) {
       if (String(newRow[c]).startsWith('+81')) newRow[c] = cleanPhone(newRow[c]);
     }
-    // 品名欄は16文字制限があるため、照合用の受注番号はお客様管理番号へ入れる。
-    newRow[SG.MGMT] = String(oNum || '').trim();
-    newRow[SG.ITEM2] = '';
+    // お客様管理番号はRobot-inの受注識別子を使い、照合用の固定16桁数字は品名2へ入れる。
+    newRow[SG.MGMT] = getSagawaIdentifier(oNum);
+    newRow[SG.ITEM2] = cutByChars(ShipKeys.sagawaManagementNo(oNum), SAGAWA_ITEM_MAX);
     // 品名1：半角・全角に関係なく16文字まで（余分な空白はまとめ、最後の空白は削る）
     if (newRow[targetIdx]) {
       const item = normText(newRow[targetIdx]);
@@ -4848,14 +4848,14 @@ window.importCwRequest = async function (i) {
     [row[SG.ADDR1], row[SG.ADDR2], row[SG.ADDR3]] = a.fields;
     row[SG.NAME1] = cutByWidth(normText(rc.name), 32);
     row[SG.NAME2] = cutByWidth(normText(rc.company), 32);
-    row[SG.MGMT] = String(orderNo || '').trim();
+    row[SG.MGMT] = getSagawaIdentifier(orderNo);
     row[SG.S_TEL] = cleanPhone(sender.tel);
     row[SG.S_ZIP] = sender.zip;
     const sa = splitIntoFields(sender.addr, [32, 32]);
     [row[SG.S_ADDR1], row[SG.S_ADDR2]] = sa.fields;
     row[SG.S_NAME1] = cutByWidth(shop, 32);
     row[SG.ITEM1] = cutByChars(label, SAGAWA_ITEM_MAX);
-    row[SG.ITEM2] = '';
+    row[SG.ITEM2] = cutByChars(ShipKeys.sagawaManagementNo(orderNo), SAGAWA_ITEM_MAX);
     // 元着区分（1=元払い／2=着払い）。列の位置は読み込んだ佐川CSVの見出しから探す
     const hdr = sFile ? sFile.header : [];
     const payIdx = hdr.findIndex(h => String(h).includes('元着区分'));
@@ -5000,9 +5000,9 @@ async function issuedSave(files){
     const texts = r.texts.slice(0, 8);
     const data = { carrier:r.carrier, carrierName: r.carrier === 'sagawa' ? '佐川急便' : 'ヤマト運輸', tracking:r.tracking, type:r.type || '',
       date:r.date, name:r.name.slice(0, 60), tel:String(r.tel || '').slice(0, 30), zip:String(r.zip || '').replace(/\D/g, '').slice(0, 10),
-      orderNo:r.orderNo.slice(0, 60), nos:shipNosK(texts), items:texts.join(' / ').slice(0, 300),
+      orderNo:r.orderNo.slice(0, 60), managementNo:String(r.managementNo || r.orderNo || '').slice(0, 60), fixedNo:String(r.fixedNo || '').slice(0, 16), nos:shipNosK(texts), items:texts.join(' / ').slice(0, 300),
       file:String(r.file || '').slice(0, 100), importedAt:Math.floor(Date.now() / 1000), importedFrom:'まとまるくん', importedBy:issuedUser.email || '' };
-    data.keys = shipKeysK({ tracking:data.tracking, orderNo:data.orderNo, name:data.name, texts, nos:data.nos });
+    data.keys = shipKeysK({ tracking:data.tracking, orderNo:data.orderNo, managementNo:data.managementNo, fixedNo:data.fixedNo, name:data.name, texts, nos:data.nos });
     return { id, data };
   });
   Object.keys(all).forEach(id => delete deleted[id]);   // 同じ伝票番号が生きている行もあれば、取り消さない
@@ -5200,11 +5200,10 @@ async function rbMake(){
   catch (e) { out.textContent = '欠品保留の記録を読めませんでした：' + e.message; return; }
   const carryNotes = [];
   const byOrder = new Map();
-  // お客様管理番号のほか、品名・記事の欄ひとつずつも受注番号として探す
-  //  USくんで作った送り状：お客様管理番号＝受注番号
-  //  Robot-inのデータから作った送り状（まとまるくん含む）：ヤマトは記事（AG列）に受注番号、佐川はお客様管理番号に受注番号
+  // お客様管理番号のほか、品名・記事の欄ひとつずつも照合する
+  // 佐川は固定の16桁管理番号を受注番号から生成して紐づける
   ships.forEach(x => {
-    const ks = new Set([cleanOrderNoNormalized(x.orderNo)]);
+    const ks = new Set([cleanOrderNoNormalized(x.orderNo), cleanOrderNoNormalized(x.managementNo), cleanOrderNoNormalized(x.fixedNo)]);
     // 佐川は品名欄の文字数制限で受注番号が切れるため、お客様管理番号だけを照合に使う。
     if (x.carrier !== 'sagawa') {
       String(x.items || '').split(' / ').forEach(t => { const v = segOrderNo(t); if (v) ks.add(cleanOrderNoNormalized(v)); });

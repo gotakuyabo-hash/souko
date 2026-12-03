@@ -19,6 +19,26 @@
   const norm = s => String(s ?? '').normalize('NFKC').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s\u3000\uFEFF\-‐－−ー―]+/g, '').toUpperCase();
   const normName = s => String(s ?? '').normalize('NFKC').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s\u3000\uFEFF]+/g, '').replace(/(様|殿|御中)$/u, '').toUpperCase();
 
+  // 佐川の品名2には、受注番号ごとに固定の16桁数字を使う。
+  // 同じ受注番号なら同じ数字になり、発行済みCSVから受注データへ追跡番号を紐づけられる。
+  function sagawaManagementNo(orderNo) {
+    const s = orderKey(orderNo);
+    if (!s) return '';
+    let h1 = 0xdeadbeef ^ s.length, h2 = 0x41c6ce57 ^ s.length;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    const hex = ((h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0') +
+      Math.imul(h1 ^ s.length, 0x45d9f3b).toString(16).padStart(8, '0') +
+      Math.imul(h2 ^ s.length, 0x45d9f3b).toString(16).padStart(8, '0')).replace(/-/g, '0');
+    const n = BigInt('0x' + hex) % 10000000000000000n;
+    return n.toString().padStart(16, '0');
+  }
+
   function nosFromTexts(texts) {
     const out = [];
     (texts || []).forEach(t => { const m = String(t || '').match(/No\.?\s*([\d,，、\s]+)\)/i); if (m) m[1].split(/[,，、\s]+/).map(Number).filter(Boolean).forEach(n => { if (!out.includes(n)) out.push(n); }); });
@@ -27,7 +47,7 @@
 
   function keys(r) {
     const ks = new Set(), add = k => { k = String(k || ''); if (k.length >= 4 && k.length <= 60) ks.add(k); };
-    add(norm(r.tracking)); add(norm(r.orderNo)); add(normName(r.name));
+    add(norm(r.tracking)); add(norm(r.orderNo)); add(norm(r.managementNo)); add(norm(r.fixedNo)); add(norm(r.customerManagementNo)); add(normName(r.name));
     if (r.carrier === 'sagawa') return Array.from(ks).slice(0, 30);
     // 欄まるごとが受注番号のもの（主にヤマトの記事）を先に入れる（30個までで切れないように）
     (r.texts || []).forEach(t => { const s = String(t || '').trim(); const m = s.match(/^No[:：]\s*(\S.{0,60})$/i); if (m) add(norm(m[1])); else if (/^(No\.?\s*)?[0-9A-Za-z][0-9A-Za-z\-]{5,}$/i.test(s)) add(norm(s.replace(/^No[:：.]?\s*/i, ''))); });
@@ -73,7 +93,8 @@
   function resolveSagawaOrder(candidates, orderId, recipient) {
     const want = normalizeText(orderId);
     if (!want) return [];
-    const idFields = c => [c.orderId, c.procOrderId, c.customerOrderId, c.受注ID, c.customerManagementNo, c.managementNo, c.orderNo]
+    const managementNo = sagawaManagementNo(orderId);
+    const idFields = c => [c.orderId, c.procOrderId, c.customerOrderId, c.受注ID, c.customerManagementNo, c.managementNo, c.fixedNo, c.orderNo, managementNo]
       .map(normalizeText).filter(Boolean);
     let hits = (candidates || []).filter(c => c.carrier === 'sagawa' && idFields(c).includes(want));
     if (hits.length) return hits;
@@ -99,6 +120,6 @@
     return hits;
   }
 
-  global.ShipKeys = { norm, normName, nosFromTexts, keys, segOrderNo, orderKey, orderMatch, cancelKey,
-    normalizeText, normalizeName, normalizePhone, normalizePostal, phoneMatch, resolveSagawaOrder, VERSION: 4 };
+  global.ShipKeys = { norm, normName, nosFromTexts, keys, segOrderNo, sagawaManagementNo, orderKey, orderMatch, cancelKey,
+    normalizeText, normalizeName, normalizePhone, normalizePostal, phoneMatch, resolveSagawaOrder, VERSION: 5 };
 })(window);

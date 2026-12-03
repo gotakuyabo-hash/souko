@@ -61,11 +61,17 @@
         if (cDel >= 0 && clean(r[cDel]) && clean(r[cDel]) !== '0') { deleted.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '' }); return; }
         const texts = cTexts.map(i => clean(r[i])).filter(Boolean);
         // 品名欄は文字数制限で受注番号が切れるため、照合キーには使わない。
-        // お客様管理番号（e飛伝の管理番号欄）の完全な受注番号だけを使う。
-        const orderNo = cOrder >= 0 ? clean(r[cOrder]) : '';
+        // 佐川の品名2には固定16桁数字、お客様管理番号にはRobot-inの識別子を入れる。
+        const managementNo = cOrder >= 0 ? clean(r[cOrder]) : '';
+        let fixedNo = '';
+        for (const text of texts) {
+          const m = String(text).match(/(?:^|[^0-9])([0-9]{16})(?:[^0-9]|$)/);
+          if (m) { fixedNo = m[1]; break; }
+        }
+        const orderNo = managementNo;
         out.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '', name: cName >= 0 ? clean(r[cName]) : '',
           tel:cTel >= 0 ? clean(r[cTel]) : '', zip:cZip >= 0 ? clean(r[cZip]) : '',
-          orderNo, type: cType >= 0 ? clean(r[cType]) : '', texts, file:fileName });
+          orderNo, managementNo, fixedNo, type: cType >= 0 ? clean(r[cType]) : '', texts, file:fileName });
       });
     } else {
       rows.forEach(r => {
