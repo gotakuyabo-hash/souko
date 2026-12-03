@@ -46,8 +46,9 @@
     const head = (rows[0] || []).map(clean);
     if (head.some(h => /伝票番号|送り状|出荷日|お届け先/.test(h))) {
       const find = re => head.findIndex(h => re.test(h));
-      const sagawa = head.some(h => /お問い?合せ送り状|お問合せ送り状/.test(h)) || /佐川|e飛伝|sagawa/i.test(fileName);
-      const cTrk = find(/伝票番号|お問い?合せ送り状|送り状(No|番号|NO)/), cDate = find(/出荷(予定)?日/);
+      const sagawa = head.some(h => /お問い?合せ(?:送り状|番号)|問合せ(?:送り状|番号)|お問い合わせ(?:送り状|番号)|佐川|元着区分/.test(h))
+        || /佐川|e飛伝|sagawa/i.test(fileName);
+      const cTrk = find(/伝票番号|お問い?合せ(?:送り状|番号)|問合せ(?:送り状|番号)|お問い合わせ(?:送り状|番号)|送り状(No|番号|NO)/), cDate = find(/出荷(予定)?日/);
       const cName = head.findIndex(h => /^お届け先名(称)?[1１]?$/.test(h) || /^お届け先名称[1１]/.test(h));
       const cTel = head.findIndex(h => /^お届け先電話番号/.test(h));
       const cZip = head.findIndex(h => /^お届け先郵便番号/.test(h));

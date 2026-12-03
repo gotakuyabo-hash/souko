@@ -6,6 +6,7 @@
 <title>日次報告チェックリスト</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/encoding-japanese/2.1.0/encoding.min.js"></script>
+<script src="ship-keys.js"></script>
 <style>
 :root{
   --bg:#eef1ee; --surface:#ffffff; --surface-2:#f5f7f5; --ink:#1f2a33; --muted:#66727c; --line:#d5dbd7;
@@ -1565,6 +1566,24 @@ const RB = { busy: false, msg: '' };
 const RB_DEFAULT_ST = 'ロジ=120\nメディ=212';
 const rbClean = v => !v ? '' : String(v).replace(/^No:?[\.\s]*/i, '').replace(/[Ａ-Ｚａ-ｚ０-９]/g, s => String.fromCharCode(s.charCodeAt(0) - 0xFEE0)).replace(/[\s\-\_‐-―ー－＿]/g, '').trim().toLowerCase();
 const rbAcc = header => (header || []).some(x => /^Ri_/.test(String(x || '').trim())) ? 'メディ' : 'ロジ';
+function rbRecipient(src, header){
+  const find = re => (header || []).findIndex(h => re.test(String(h || '').trim()));
+  const ci = find(/^(お届け先名称|お届け先名)[１1]?$/);
+  const ti = find(/^お届け先電話番号(?:枝番)?$/);
+  const zi = find(/^お届け先郵便番号$/);
+  return { name:ci >= 0 ? src[ci] : '', tel:ti >= 0 ? src[ti] : '', postal:zi >= 0 ? src[zi] : '' };
+}
+function rbResolveShipmentCandidates(ships, exactCandidates, key, src, header){
+  const sagawa = window.ShipKeys && ShipKeys.resolveSagawaOrder
+    ? ShipKeys.resolveSagawaOrder(ships, key, rbRecipient(src, header))
+    : [];
+  const exact = exactCandidates || [];
+  if (sagawa.length) {
+    const other = exact.filter(x => x.carrier !== 'sagawa');
+    return [...other, ...sagawa];
+  }
+  return exact;
+}
 function rbParseSt(text) {
   const map = {};
   String(text || '').split(/\r?\n/).forEach(l => { const m = l.match(/^\s*(.+?)\s*[=＝:：]\s*(-?\d+)\s*$/); if (m) map[m[1]] = m[2]; });
@@ -1661,7 +1680,7 @@ async function rbRun() {
         if (code === '2' || /^-/.test(code)) return;
         if (cxSet.has(key)) { cx.add(key); return; }
         if (holdSet.has(key)) { held.add(key); return; }
-        const list = byOrder.get(key);
+        const list = rbResolveShipmentCandidates(ships, byOrder.get(key), key, src, f.header);
         if (!list || !list.length) { if (!seen.has(key)) none++; seen.add(key); return; }
         const pick = list.slice().sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0))[0];
         seen.add(key);
