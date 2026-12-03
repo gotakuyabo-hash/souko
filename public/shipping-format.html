@@ -3052,6 +3052,7 @@ const OKI_KEY = 'oki_yamato_settings';
 // ヤマトB2の列番号（0始まり）
 const B2 = { MGMT: 0, TYPE: 1, COOL: 2, SHIP_DATE: 4, DELIV_DATE: 5, TIME: 6, TEL: 8, ZIP: 10, ADDR: 11, APT: 12, CO1: 13, CO2: 14, NAME: 15,
   S_TEL: 19, S_ZIP: 21, S_ADDR: 22, S_APT: 23, S_NAME: 24, ITEM1: 27, ITEM2: 29, BILL_CODE: 39, BILL_CLASS: 40, FARE_NO: 41, DROP_LOC: 95 };
+const YAMATO_BILL_CODE = '09050540672';
 // 佐川e飛伝CSVの列番号（0始まり）
 const SG = { TEL: 2, ZIP: 3, ADDR1: 4, ADDR2: 5, ADDR3: 6, NAME1: 7, NAME2: 8, MGMT: 9, S_TEL: 17, S_ZIP: 18, S_ADDR1: 19, S_ADDR2: 20,
   S_NAME1: 21, ITEM1: 24, ITEM2: 25, COOL: 43, DATE: 44, TIME: 45 };
@@ -3206,7 +3207,7 @@ function convertSagawaRowToB2(s, template, settings, addrOverride) {
   row[B2.ITEM1] = cutByWidth(normText(s[SG.ITEM1]), 50);
   row[B2.ITEM2] = cutByWidth(normText(s[SG.ITEM2]), 50);
 
-  row[B2.BILL_CODE] = '09050540672';
+  row[B2.BILL_CODE] = YAMATO_BILL_CODE;
   row[B2.BILL_CLASS] = tpl(B2.BILL_CLASS);
   row[B2.FARE_NO] = settings.fareNo || tpl(B2.FARE_NO) || '01';
   return { row, warns };
@@ -3238,7 +3239,7 @@ window.exportYamatoCsv = () => {
       const newRow = [...matched];
       while (newRow.length < 42) newRow.push("");
       newRow[4] = todayStr;
-      newRow[39] = '09050540672';
+      newRow[B2.BILL_CODE] = YAMATO_BILL_CODE;
       newRow[26] = "";
       for (let c = 0; c < newRow.length; c++) {
         if (String(newRow[c]).startsWith('+81')) newRow[c] = cleanPhone(newRow[c]);
@@ -3267,6 +3268,8 @@ window.exportYamatoCsv = () => {
       }
       const itemStr = String(newRow[B2.ITEM1] || '');
       if (widthOf(itemStr) > 50) newRow[B2.ITEM1] = cutByWidth(itemStr, 50);
+      newRow[B2.ITEM1] = cutByWidth(normText(newRow[B2.ITEM1]), 50);
+      newRow[B2.ITEM2] = cutByWidth(normText(newRow[B2.ITEM2]), 50);
       applyTypeOverride(newRow, oNum, who, warnLines);
       outputRows.push(newRow);
       shippedNos.push(oNum);
@@ -3293,7 +3296,12 @@ window.exportYamatoCsv = () => {
 
   if (!outputRows.length) { alert("ヤマトで出力できる注文が見つかりませんでした。"); return; }
   const maxLen = Math.max(...outputRows.map(r => r.length));
-  outputRows.forEach(r => { while (r.length < maxLen) r.push(''); });
+  outputRows.forEach(r => {
+    while (r.length < maxLen) r.push('');
+    r[B2.BILL_CODE] = YAMATO_BILL_CODE;
+    r[B2.ITEM1] = cutByWidth(normText(r[B2.ITEM1]), 50);
+    r[B2.ITEM2] = cutByWidth(normText(r[B2.ITEM2]), 50);
+  });
   warnLines.push(...exportCsvGeneric(outputRows, "yamato_processed.csv", r => normText(r[B2.NAME]) || normText(r[B2.MGMT])));
   const covLines = coverageWarnLines();
 
@@ -3346,6 +3354,7 @@ window.exportEhidenCsv = () => {
       const item = normText(newRow[targetIdx]);
       newRow[targetIdx] = cutByChars(item, SAGAWA_ITEM_MAX);
     }
+    if (newRow[SG.ITEM2]) newRow[SG.ITEM2] = cutByChars(normText(newRow[SG.ITEM2]), SAGAWA_ITEM_MAX);
     // 住所1〜3（各全角16文字）：英語の住所なら、郵便番号から都道府県・市区町村を日本語に
     if (addrEdits.has(oNum)) {
       // 「送り状を確認する」で直した住所を3欄に入れる
@@ -4772,7 +4781,7 @@ window.importCwRequest = async function (i) {
     [row[SG.S_ADDR1], row[SG.S_ADDR2]] = sa.fields;
     row[SG.S_NAME1] = cutByWidth(shop, 32);
     row[SG.ITEM1] = cutByChars(label, SAGAWA_ITEM_MAX);
-    row[SG.ITEM2] = 'No:' + orderNo;
+    row[SG.ITEM2] = cutByChars('No:' + orderNo, SAGAWA_ITEM_MAX);
     // 元着区分（1=元払い／2=着払い）。列の位置は読み込んだ佐川CSVの見出しから探す
     const hdr = sFile ? sFile.header : [];
     const payIdx = hdr.findIndex(h => String(h).includes('元着区分'));
@@ -4807,8 +4816,8 @@ window.importCwRequest = async function (i) {
     [row[B2.S_ADDR], row[B2.S_APT]] = sa.fields;
     row[B2.S_NAME] = cutByWidth(shop, 32);
     row[B2.ITEM1] = cutByWidth(label, 50);
-    row[B2.ITEM2] = 'No:' + orderNo;
-    row[B2.BILL_CODE] = '09050540672';
+    row[B2.ITEM2] = cutByWidth('No:' + orderNo, 50);
+    row[B2.BILL_CODE] = YAMATO_BILL_CODE;
     row[B2.BILL_CLASS] = tv(B2.BILL_CLASS);
     row[B2.FARE_NO] = tv(B2.FARE_NO) || '01';
     shipFile = { type: 'yamato', header: [], rows: [row] };
