@@ -3106,9 +3106,10 @@ function isAddrConvertOn() {
 /* ---------- 送り状出力 ---------- */
 function cleanOrderNoNormalized(rawStr) {
   if (!rawStr) return "";
-  return String(rawStr).replace(/^No:?[\.\s]*/i, "")
-    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, s => String.fromCharCode(s.charCodeAt(0) - 0xFEE0))
-    .replace(/[\s\-\_\u2010-\u2015\u30fc\uff0d\uff3f]/g, "").trim().toLowerCase();
+  return String(rawStr).normalize("NFKC")
+    .replace(/^No:?[\.\s]*/i, "")
+    .replace(/[！-～]/g, s => String.fromCharCode(s.charCodeAt(0) - 0xFEE0))
+    .replace(/[\s\u3000\uFEFF\-\_\u2010-\u2015\u30fc\uff0d\uff3f]/g, "").toUpperCase();
 }
 function cleanPhone(phoneStr) {
   if (!phoneStr) return "";
@@ -4999,7 +5000,8 @@ async function issuedSave(files){
   const list = Object.entries(all).map(([id, r]) => {
     const texts = r.texts.slice(0, 8);
     const data = { carrier:r.carrier, carrierName: r.carrier === 'sagawa' ? '佐川急便' : 'ヤマト運輸', tracking:r.tracking, type:r.type || '',
-      date:r.date, name:r.name.slice(0, 60), orderNo:r.orderNo.slice(0, 60), nos:shipNosK(texts), items:texts.join(' / ').slice(0, 300),
+      date:r.date, name:r.name.slice(0, 60), tel:String(r.tel || '').slice(0, 30), zip:String(r.zip || '').replace(/\D/g, '').slice(0, 10),
+      orderNo:r.orderNo.slice(0, 60), nos:shipNosK(texts), items:texts.join(' / ').slice(0, 300),
       file:String(r.file || '').slice(0, 100), importedAt:Math.floor(Date.now() / 1000), importedFrom:'まとまるくん', importedBy:issuedUser.email || '' };
     data.keys = shipKeysK({ tracking:data.tracking, orderNo:data.orderNo, name:data.name, texts, nos:data.nos });
     return { id, data };
@@ -5138,6 +5140,23 @@ async function rbOrderFiles(date, fresh){
   uploadedFiles.filter(rbIsOrderFile).forEach(f => map.set(f.name, { name:f.name, header:f.header, rows:f.rows, kept:false }));
   return [...map.values()];
 }
+function rbRecipient(src, header){
+  const find = re => (header || []).findIndex(h => re.test(String(h || '').trim()));
+  const ci = find(/^(お届け先名称|お届け先名)[１1]?$/);
+  const ti = find(/^お届け先電話番号(?:枝番)?$/);
+  const zi = find(/^お届け先郵便番号$/);
+  return { name:ci >= 0 ? src[ci] : '', tel:ti >= 0 ? src[ti] : '', postal:zi >= 0 ? src[zi] : '' };
+}
+function rbResolveShipmentCandidates(ships, exactCandidates, key, src, header){
+  const recipient = rbRecipient(src, header);
+  const sagawa = ShipKeys.resolveSagawaOrder(ships, key, recipient);
+  const exact = exactCandidates || [];
+  if (sagawa.length) {
+    const other = exact.filter(x => x.carrier !== 'sagawa');
+    return [...other, ...sagawa];
+  }
+  return exact;
+}
 async function rbRenderInfo(){
   const el = document.getElementById('rbInfo'); if (!el) return;
   const date = (document.getElementById('rbDate') || {}).value || rbYmd();
@@ -5211,7 +5230,7 @@ async function rbMake(){
       if (code === '2' || /^-/.test(code)) { done.add(key); return; }
       if (cxSet.has(key)) { cx.add(String(src[5]).trim()); return; }   // キャンセル済みの受注番号
       if (holdSet.has(key)) { held.add(String(src[5]).trim()); return; }   // 梱包くんで欠品で保留にした注文
-      const list = byOrder.get(key);
+      const list = rbResolveShipmentCandidates(ships, byOrder.get(key), key, src, f.header);
       if (!list || !list.length) { if (!seen.has(key)) none.push(String(src[5]).trim()); seen.add(key); return; }
       const pick = list.slice().sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0))[0];   // 作り直しがあれば、あとから取り込んだほう
       if (!seen.has(key)) {

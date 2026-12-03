@@ -151,8 +151,22 @@ const db = getFirestore(app);
 /* ---------- 共通 ---------- */
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
-const toHalf = s => String(s || '').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/　/g, ' ');
-const norm = s => toHalf(s).trim().toUpperCase();
+// 共通正規化：全角英数字・記号を半角化し、途中・前後の全角/半角スペースと記号を除いて比較する
+const normalizeText = s => String(s ?? '').normalize('NFKC').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s\u3000\uFEFF]+/g, '').toUpperCase();
+const normalizeName = s => normalizeText(s).replace(/(様|殿|御中)$/u, '');
+const normalizePhone = s => normalizeText(s).replace(/[^0-9]/g,'');
+const normalizePostal = s => normalizeText(s).replace(/[^0-9]/g,'');
+const phoneVariants = s => {
+  const n = normalizePhone(s);
+  if (!n) return [];
+  return n.startsWith('0') ? [n, n.slice(1)] : [n, '0' + n];
+};
+const phoneMatch = (a,b) => {
+  const av = phoneVariants(a), bv = phoneVariants(b);
+  return av.length && bv.length && av.some(v => bv.includes(v));
+};
+const toHalf = s => normalizeText(s);
+const norm = s => normalizeText(s);
 // 記号（- _ . / 空白など）を除いた形。分割くん吉原のマスタはJANを記号なしで保存しているので、シールの「ABC-123」と「ABC123」を同じものとして照合する
 const loose = s => norm(s).replace(/[^0-9A-Z]/g, '');
 
@@ -279,7 +293,7 @@ const US = { cfgId:'', pre:null, labeled:new Set(), cfg:null, rows:{}, flags:{},
    usItemMaster/{お客様ID} に登録した「商品名 → zaicoのコード」で照合する（シートの商品名はzaicoにないので、目で見て手で登録）
    登録のしかた：商品を選んで ① 商品のバーコードを読む ／ ② 「zaicoの商品から選ぶ」で画像を見て選ぶ
    読み取り：箱を開いたとき usItemMaster 1回（zaicoの写しは「選ぶ」を開いたときだけ。端末に6時間保存） */
-const usNameKey = v => String(v || '').normalize('NFKC').replace(/[\s　]+/g, '').toLowerCase().slice(0, 200);
+const usNameKey = v => normalizeName(v).slice(0, 200);
 async function usLoadCodes(){
   US.codeOf = {}; US.codeSrc = {};
   try {
@@ -326,7 +340,7 @@ async function usPickZaico(no){
   setTimeout(() => $('zpQ').focus(), 50); paint();
 }
 const ordRef = no => doc(db, 'deliveryClients', state.us, 'orders', String(no));
-const oidOf = s => String(s == null ? '' : s).trim();
+const oidOf = s => normalizeText(s);
 const NO_OID = o => !o || o === '有在庫用';
 // 同梱の相手が別の荷物（別便）で届いているときは、その注文もシートから取り寄せて一緒に出す
 //   ① 備考の「同梱 No.○○」のNo. ② 同じ注文番号の注文（GASの検索1〜2回。出荷済みは除く）
@@ -1134,8 +1148,25 @@ function shipOrderKeys(d){
   ks.delete(''); return ks;
 }
 function shipOrderMatch(orderNo, d){
-  const want = ordKey(orderNo);
+  const want = normalizeText(orderNo);
   if (!want) return false;
+  // 第1優先：佐川CSVの品名2またはお客様管理番号と受注IDが完全一致
+  const orderIdCandidates = [
+    d.orderId, d.procOrderId, d.customerOrderId, d.受注ID, d.orderNo,
+    d.customerManagementNo, d.managementNo
+  ].map(normalizeText).filter(Boolean);
+  if (orderIdCandidates.some(id => id === want)) return true;
+
+  // 品名2の「No:...」からも受注IDを取り出して完全一致する
+  for (const t of String(d.items || '').split(' / ')) {
+    const v = segOrderNo(t);
+    if (v && normalizeText(v) === want) return true;
+  }
+
+  // 第2優先：受注番号の完全一致、その後10文字以上の前方一致
+  for (const key of shipOrderKeys(d)) {
+    if (normalizeText(key) === want) return true;
+  }
   for (const key of shipOrderKeys(d)) {
     if (ShipKeys.orderMatch(want, key)) return true;
   }

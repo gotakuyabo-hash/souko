@@ -49,6 +49,8 @@
       const sagawa = head.some(h => /お問い?合せ送り状|お問合せ送り状/.test(h)) || /佐川|e飛伝|sagawa/i.test(fileName);
       const cTrk = find(/伝票番号|お問い?合せ送り状|送り状(No|番号|NO)/), cDate = find(/出荷(予定)?日/);
       const cName = head.findIndex(h => /^お届け先名(称)?[1１]?$/.test(h) || /^お届け先名称[1１]/.test(h));
+      const cTel = head.findIndex(h => /^お届け先電話番号/.test(h));
+      const cZip = head.findIndex(h => /^お届け先郵便番号/.test(h));
       const cOrder = find(/お客様管理番号/), cType = find(/送り状種類/), cDel = find(/^削除区分$/);   // e飛伝で削除した送り状は保存しない
       const cTexts = head.map((h, i) => /品名|記事/.test(h) ? i : -1).filter(i => i >= 0);
       if (cTrk < 0) return { rows:[], error:`${fileName}：追跡番号の列が見つかりません` };
@@ -57,6 +59,7 @@
         // e飛伝で削除した送り状：保存しない。保存済みなら取り消しにする（作り直したときに古い送り状を使わないため）
         if (cDel >= 0 && clean(r[cDel]) && clean(r[cDel]) !== '0') { deleted.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '' }); return; }
         out.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '', name: cName >= 0 ? clean(r[cName]) : '',
+          tel:cTel >= 0 ? clean(r[cTel]) : '', zip:cZip >= 0 ? clean(r[cZip]) : '',
           orderNo: cOrder >= 0 ? clean(r[cOrder]) : '', type: cType >= 0 ? clean(r[cType]) : '', texts: cTexts.map(i => clean(r[i])).filter(Boolean), file:fileName });
       });
     } else {

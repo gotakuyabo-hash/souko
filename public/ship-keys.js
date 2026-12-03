@@ -16,8 +16,8 @@
    ============================================================= */
 (function (global) {
   'use strict';
-  const norm = s => String(s || '').replace(/[Ａ-Ｚａ-ｚ０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s　\-‐－−ー―]/g, '').toUpperCase();
-  const normName = s => String(s || '').replace(/[\s　]/g, '').replace(/(様|殿|御中)$/, '');
+  const norm = s => String(s ?? '').normalize('NFKC').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s\u3000\uFEFF\-‐－−ー―]+/g, '').toUpperCase();
+  const normName = s => String(s ?? '').normalize('NFKC').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s\u3000\uFEFF]+/g, '').replace(/(様|殿|御中)$/u, '').toUpperCase();
 
   function nosFromTexts(texts) {
     const out = [];
@@ -60,6 +60,50 @@
     return x.startsWith(y) || y.startsWith(x);
   };
   const cancelKey = v => String(v || '').normalize('NFKC').replace(/[\s　\-‐－−ー―]/g, '').toUpperCase();
+  const normalizeText = v => String(v ?? '').normalize('NFKC').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s\u3000\uFEFF]+/g, '').toUpperCase();
+  const normalizeName = v => normalizeText(v).replace(/(様|殿|御中)$/u, '');
+  const normalizePhone = v => normalizeText(v).replace(/[^0-9]/g, '');
+  const normalizePostal = v => normalizeText(v).replace(/[^0-9]/g, '');
+  const phoneMatch = (a, b) => {
+    const x = normalizePhone(a), y = normalizePhone(b);
+    if (!x || !y) return false;
+    return x === y || x.startsWith('0') && x.slice(1) === y || y.startsWith('0') && y.slice(1) === x;
+  };
+  function resolveSagawaOrder(candidates, orderId, recipient) {
+    const want = normalizeText(orderId);
+    if (!want) return [];
+    const idFields = c => [c.orderId, c.procOrderId, c.customerOrderId, c.受注ID, c.customerManagementNo, c.managementNo, c.orderNo]
+      .map(normalizeText).filter(Boolean);
+    const textFields = c => (String(c.items || '').split(' / ').map(t => segOrderNo(t)).map(normalizeText).filter(Boolean));
+    let hits = (candidates || []).filter(c => c.carrier === 'sagawa' && idFields(c).includes(want));
+    if (!hits.length) {
+      hits = (candidates || []).filter(c => c.carrier === 'sagawa' && String(c.items || '').split(' / ').some(t => {
+        const v = segOrderNo(t); return v && normalizeText(v) === want;
+      }));
+    }
+    if (hits.length) return hits;
 
-  global.ShipKeys = { norm, normName, nosFromTexts, keys, segOrderNo, orderKey, orderMatch, cancelKey, VERSION: 2 };
+    hits = (candidates || []).filter(c => c.carrier === 'sagawa' && idFields(c).some(v => v === want));
+    if (!hits.length) {
+      hits = (candidates || []).filter(c => c.carrier === 'sagawa').filter(c => [...idFields(c), ...textFields(c)].some(v => {
+        if (Math.max(v.length, want.length) < 10) return false;
+        return v.startsWith(want) || want.startsWith(v);
+      }));
+    }
+    if (hits.length > 1) {
+      const name = normalizeName(recipient && recipient.name);
+      const tel = normalizePhone(recipient && recipient.tel);
+      const postal = normalizePostal(recipient && recipient.postal);
+      const narrowed = hits.filter(c =>
+        (name && normalizeName(c.name) === name) ||
+        (tel && phoneMatch(c.tel, tel)) ||
+        (postal && normalizePostal(c.zip) === postal)
+      );
+      if (narrowed.length) hits = narrowed;
+    }
+    return hits;
+  }
+
+  global.ShipKeys = { norm, normName, nosFromTexts, keys, segOrderNo, orderKey, orderMatch, cancelKey,
+    normalizeText, normalizeName, normalizePhone, normalizePostal, phoneMatch, resolveSagawaOrder, VERSION: 4 };
 })(window);
