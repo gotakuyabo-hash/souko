@@ -37,5 +37,12 @@
     const u = (x && x.item_image && x.item_image.url) || (x && (x.imageUrl || x.image_url || x.img)) || '';
     return typeof u === 'string' ? u : '';
   }
-  global.ZaicoCache = { join, applyPatches, imageOf, VERSION: 1 };
+  function quantityOf(x) {
+    if (!x || typeof x !== 'object') return null;
+    const raw = x.quantity ?? x.qty ?? x.stock ?? x.logical_quantity ?? x.available_quantity ?? x.count;
+    if (raw === undefined || raw === null || raw === '') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+  global.ZaicoCache = { join, applyPatches, imageOf, quantityOf, VERSION: 2 };
 })(window);

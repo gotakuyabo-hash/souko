@@ -171,7 +171,7 @@ main{ padding:12px 12px 130px; max-width:760px; margin:0 auto; }
     <div class="controls">
       <input type="date" id="dateInput">
       <button type="button" class="chip" id="toggleDoneBtn">済を表示</button>
-      <button type="button" class="chip" id="reloadZaicoBtn">画像更新</button>
+      <button type="button" class="chip" id="reloadZaicoBtn">画像・在庫更新</button>
     </div>
   </div>
   <div class="prog-wrap">
@@ -268,7 +268,7 @@ function todayJst() {
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
-const LS_KEY = 'pick_zaico_map_v1';
+const LS_KEY = 'pick_zaico_map_v2';
 const MAX_AGE = 6 * 60 * 60 * 1000;
 let zmap = {};
 let zlooseMap = {};
@@ -280,6 +280,14 @@ function buildLooseMap(map) {
     if (lk && !out[lk]) out[lk] = v;
   });
   return out;
+}
+
+function extractZaicoQty(x) {
+  if (!x || typeof x !== 'object') return null;
+  const raw = x.quantity ?? x.qty ?? x.stock ?? x.logical_quantity ?? x.available_quantity ?? x.count;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
 }
 
 async function loadZaicoCache(force = false) {
@@ -305,7 +313,16 @@ async function loadZaicoCache(force = false) {
     const c = norm(x.code);
     if (!c) return;
     const img = window.ZaicoCache ? window.ZaicoCache.imageOf(x) : (x.imageUrl || x.image_url || '');
-    nextMap[c] = { t: String(x.title || ''), img: String(img || '') };
+    const qty = window.ZaicoCache && window.ZaicoCache.quantityOf
+      ? window.ZaicoCache.quantityOf(x)
+      : extractZaicoQty(x);
+    if (nextMap[c]) {
+      if (!nextMap[c].t && x.title) nextMap[c].t = String(x.title);
+      if (!nextMap[c].img && img) nextMap[c].img = String(img);
+      if (qty !== null) nextMap[c].qty = (nextMap[c].qty ?? 0) + qty;
+    } else {
+      nextMap[c] = { t: String(x.title || ''), img: String(img || ''), qty };
+    }
   });
   zmap = nextMap;
   zlooseMap = buildLooseMap(zmap);
@@ -399,14 +416,14 @@ $('toggleDoneBtn').onclick = () => {
 };
 
 $('reloadZaicoBtn').onclick = async () => {
-  setStatus('zaico画像を更新中…');
+  setStatus('zaico画像・在庫を更新中…');
   try {
     await loadZaicoCache(true);
     await resolveBarcodesFromMasters(items);
     setStatus(`${currentDate} のピックリスト（${items.length}種）`);
     render();
   } catch (e) {
-    setStatus('画像更新に失敗しました');
+    setStatus('画像・在庫の更新に失敗しました');
   }
 };
 
@@ -595,6 +612,10 @@ function render() {
     const z = findZaicoInfo(it.code) || (it.altCode && findZaicoInfo(it.altCode));
     const title = it.name || (z && z.t) || it.code || '（名称なし）';
     const imgUrl = (z && z.img) || '';
+    const zQty = z && typeof z.qty === 'number' ? z.qty : null;
+    const stockHtml = zQty !== null
+      ? ` ／ <span class="zstock ${zQty < it.qty ? 'low' : ''}"${zQty < it.qty ? ' style="color: var(--ng); font-weight: 700;"' : ''}>zaico在庫：${esc(zQty)}個</span>`
+      : ' ／ <span class="zstock">zaico在庫：未登録</span>';
     const thumbHtml = imgUrl
       ? `<img src="${esc(imgUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
       : `<div class="noimg">画像なし</div>`;
@@ -610,7 +631,7 @@ function render() {
         <div class="thumb-box">${thumbHtml}</div>
         <div class="info">
           <div class="pname">${esc(title)}</div>
-          <div class="pmeta">コード：${esc(it.code)}${it.orderNos.length ? ` ／ 注文 ${it.orderNos.length}件` : ''}</div>
+          <div class="pmeta">コード：${esc(it.code)}${it.orderNos.length ? ` ／ 注文 ${it.orderNos.length}件` : ''}${stockHtml}</div>
           ${shortHtml}
         </div>
         <div class="qty-box">
