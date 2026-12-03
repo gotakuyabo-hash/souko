@@ -32,25 +32,6 @@
             margin-bottom: 16px;
             box-shadow: 0 1px 3px rgba(0,0,0,0.1);
         }
-        .video-container {
-            position: relative;
-            width: 100%;
-            height: 240px;
-            background: #000;
-            border-radius: 8px;
-            overflow: hidden;
-            margin-bottom: 12px;
-        }
-        video { width: 100%; height: 100%; object-fit: cover; }
-        .scan-overlay {
-            position: absolute;
-            top: 50%; left: 50%;
-            transform: translate(-50%, -50%);
-            width: 85%; height: 45%;
-            border: 2px dashed rgba(255,255,255,0.8);
-            border-radius: 6px;
-            pointer-events: none;
-        }
         .btn {
             display: block;
             width: 100%;
@@ -131,8 +112,6 @@
         .history-item .body { min-width: 0; word-break: break-all; }
         .meta { font-size: 0.75rem; color: var(--sub-color); margin-top: 2px; }
         .empty { color: var(--sub-color); text-align: center; padding: 8px; }
-        .file-input-wrap { margin-bottom: 8px; }
-        .file-input-wrap input { display: none; }
         dialog {
             border: none;
             border-radius: 12px;
@@ -191,6 +170,14 @@
         #tabLedger .tag.un { background:var(--warnbg); color:var(--warn); }
         #tabLedger .tag.bi { background:var(--okbg); color:var(--ok); }
         #tabLedger .muted { color:var(--sub); font-size:13px; }
+        #tabLedger #list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+        #tabLedger #list .seller { min-width:0; margin-bottom:0; }
+        @media (max-width: 600px) {
+            #tabLedger #list { gap:6px; }
+            #tabLedger #list .seller { padding:8px; }
+            #tabLedger #list .seller-head { display:block; }
+            #tabLedger #list .seller-head .total { text-align:left; margin-top:6px; }
+        }
         /* ===== タブ ===== */
         .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #e2e8f0; padding: 4px; border-radius: 12px; margin-bottom: 16px; position: sticky; top: 8px; z-index: 5; }
         .tabs button { border: 0; border-radius: 9px; padding: 10px; font-size: 0.95rem; font-weight: bold; background: transparent; color: var(--sub-color); cursor: pointer; }
@@ -200,22 +187,10 @@
 <body>
     <h1>請求台帳</h1>
     <div class="tabs">
-        <button type="button" id="tabBtnScan" class="active" onclick="showTab('scan')">📷 着払いを記録</button>
+        <button type="button" id="tabBtnScan" class="active" onclick="showTab('scan')">▮ 着払いを記録</button>
         <button type="button" id="tabBtnLedger" onclick="showTab('ledger')">🧾 台帳・月末集計</button>
     </div>
     <section id="tabScan">
-    <div class="card">
-        <div class="video-container">
-            <video id="camera" autoplay playsinline muted></video>
-            <div class="scan-overlay"></div>
-        </div>
-        <button type="button" class="btn" id="startCameraBtn">カメラを起動する</button>
-        <div class="file-input-wrap">
-            <label class="btn btn-secondary" for="fileInput">画像ファイルから読み取る</label>
-            <input type="file" id="fileInput" accept="image/*">
-        </div>
-        <p id="statusMsg"></p>
-    </div>
     <div class="card">
         <form id="logForm" novalidate>
             <label for="kanriInput">請求先（管理番号 または 名前）<span style="color:var(--danger-color)">*</span></label>
@@ -235,6 +210,7 @@
             <label for="memo">宛先・メモ</label>
             <textarea id="memo" rows="2" placeholder="〇〇様 / 返送品など"></textarea>
             <button type="submit" class="btn" id="saveBtn" style="margin-top: 16px;">記録を保存する</button>
+            <p id="statusMsg"></p>
         </form>
     </div>
     <div class="card">
@@ -421,17 +397,10 @@
             return n || "未設定";
         }
         // ===== 設定値 =====
-        const SCAN_INTERVAL = 350;   // 何ミリ秒ごとに読み取るか
-        const REQUIRED_MATCHES = 2;  // 同じ番号を何回連続で読んだら確定するか
         const MONTHS_IN_FILTER = 24; // 月の絞り込みに何か月分出すか
         const RECENT_LIMIT = 100;    // 「最新」表示の件数
-        // iPhoneなどBarcodeDetector非対応端末用の読み取りライブラリ
-        const ZXING_URL = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
         // ===== 画面要素 =====
         const $ = (id) => document.getElementById(id);
-        const video = $('camera');
-        const startCameraBtn = $('startCameraBtn');
-        const fileInput = $('fileInput');
         const trackingInput = $('trackingNumber');
         const amountInput = $('amount');
         const memoInput = $('memo');
@@ -443,14 +412,7 @@
         const summaryCount = $('summaryCount');
         const summaryTotal = $('summaryTotal');
         const csvBtn = $('csvBtn');
-        let mediaStream = null;
-        let scanning = false;
-        let lastScanTime = 0;
-        let lastDetectedValue = "";
-        let matchCount = 0;
         let currentData = [];
-        const workCanvas = document.createElement('canvas');
-        const workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
         // ===== 共通関数 =====
         function setStatus(text, type = "") {
             statusMsg.textContent = text;
@@ -509,208 +471,6 @@
                 dlg.showModal();
             });
         }
-        // ===== バーコード読み取り（Android：標準機能／iPhone：ZXing） =====
-        let detectorPromise = null;
-        function loadZXing() {
-            return new Promise((resolve, reject) => {
-                if (window.ZXing) return resolve(window.ZXing);
-                const s = document.createElement('script');
-                s.src = ZXING_URL;
-                s.onload = () => window.ZXing ? resolve(window.ZXing) : reject(new Error("ZXing not found"));
-                s.onerror = () => reject(new Error("読み取りライブラリを読み込めませんでした"));
-                document.head.appendChild(s);
-            });
-        }
-        async function createDetector() {
-            if ('BarcodeDetector' in window) {
-                try {
-                    const supported = await BarcodeDetector.getSupportedFormats();
-                    const wanted = ['codabar', 'code_128', 'itf', 'code_39', 'ean_13', 'qr_code'].filter(f => supported.includes(f));
-                    if (wanted.length) {
-                        const det = new BarcodeDetector({ formats: wanted });
-                        return {
-                            name: 'native',
-                            detect: async (canvas) => (await det.detect(canvas)).map(b => b.rawValue)
-                        };
-                    }
-                } catch (e) { /* 使えなければZXingへ */ }
-            }
-            const ZX = await loadZXing();
-            const hints = new Map();
-            hints.set(ZX.DecodeHintType.POSSIBLE_FORMATS, [
-                ZX.BarcodeFormat.CODABAR, ZX.BarcodeFormat.CODE_128, ZX.BarcodeFormat.ITF,
-                ZX.BarcodeFormat.CODE_39, ZX.BarcodeFormat.EAN_13, ZX.BarcodeFormat.QR_CODE
-            ]);
-            hints.set(ZX.DecodeHintType.TRY_HARDER, true);
-            const reader = new ZX.MultiFormatReader();
-            reader.setHints(hints);
-            return {
-                name: 'zxing',
-                detect: async (canvas) => {
-                    try {
-                        const lum = new ZX.HTMLCanvasElementLuminanceSource(canvas);
-                        const bmp = new ZX.BinaryBitmap(new ZX.HybridBinarizer(lum));
-                        const result = reader.decodeWithState(bmp);
-                        return result ? [result.getText()] : [];
-                    } catch (e) {
-                        return []; // 見つからない場合も例外になるため空で返す
-                    } finally {
-                        reader.reset();
-                    }
-                }
-            };
-        }
-        function getDetector() {
-            if (!detectorPromise) {
-                detectorPromise = createDetector().catch(err => { detectorPromise = null; throw err; });
-            }
-            return detectorPromise;
-        }
-        // 読み取り結果から送り状番号として正しいものだけを拾う
-        function pickTracking(values) {
-            for (const raw of values) {
-                const v = normalizeTracking(raw);
-                if (isValidTracking(v)) return v;
-            }
-            return null;
-        }
-        // 映像や画像をキャンバスに描く（cropRatio: 中央をどれだけ切り出すか）
-        function drawToCanvas(source, srcW, srcH, cropW = 1, cropH = 1, maxW = 1280, rotate = 0) {
-            const sw = Math.round(srcW * cropW);
-            const sh = Math.round(srcH * cropH);
-            const sx = Math.round((srcW - sw) / 2);
-            const sy = Math.round((srcH - sh) / 2);
-            const scale = Math.min(1, maxW / Math.max(sw, sh));
-            const dw = Math.round(sw * scale);
-            const dh = Math.round(sh * scale);
-            if (rotate) {
-                workCanvas.width = dh; workCanvas.height = dw;
-                workCtx.save();
-                workCtx.translate(dh / 2, dw / 2);
-                workCtx.rotate(rotate * Math.PI / 180);
-                workCtx.drawImage(source, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
-                workCtx.restore();
-            } else {
-                workCanvas.width = dw; workCanvas.height = dh;
-                workCtx.drawImage(source, sx, sy, sw, sh, 0, 0, dw, dh);
-            }
-            return workCanvas;
-        }
-        function onScanSuccess(value) {
-            trackingInput.value = value;
-            setStatus(`読み取りました：${value}`, "ok");
-            if (navigator.vibrate) navigator.vibrate(100);
-            amountInput.focus();
-        }
-        // ===== カメラ =====
-        startCameraBtn.addEventListener('click', async () => {
-            if (scanning) { stopCamera(); return; }
-            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-                setStatus("この端末・ブラウザではカメラが使えません（https で開いているか確認してください）", "err");
-                return;
-            }
-            startCameraBtn.disabled = true;
-            setStatus("準備中...");
-            try {
-                await getDetector();
-                mediaStream = await navigator.mediaDevices.getUserMedia({
-                    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-                    audio: false
-                });
-                video.srcObject = mediaStream;
-                await video.play();
-                scanning = true;
-                lastDetectedValue = "";
-                matchCount = 0;
-                startCameraBtn.textContent = "カメラを停止する";
-                setStatus("バーコードを枠内に合わせてください");
-                requestAnimationFrame(scanVideoFrame);
-            } catch (err) {
-                stopCamera();
-                const msg = (err && err.name === 'NotAllowedError')
-                    ? "カメラの使用が許可されていません。ブラウザの設定で許可してください"
-                    : "カメラを起動できませんでした：" + (err?.message || err);
-                setStatus(msg, "err");
-            } finally {
-                startCameraBtn.disabled = false;
-            }
-        });
-        function stopCamera() {
-            if (mediaStream) {
-                mediaStream.getTracks().forEach(t => t.stop());
-                mediaStream = null;
-            }
-            video.srcObject = null;
-            scanning = false;
-            startCameraBtn.textContent = "カメラを起動する";
-        }
-        // 画面を閉じた・アプリを切り替えたらカメラを止める
-        document.addEventListener('visibilitychange', () => {
-            if (document.hidden && scanning) { stopCamera(); setStatus(""); }
-        });
-        async function scanVideoFrame(timestamp) {
-            if (!scanning) return;
-            if (timestamp - lastScanTime >= SCAN_INTERVAL && video.readyState >= video.HAVE_ENOUGH_DATA) {
-                lastScanTime = timestamp;
-                try {
-                    const detector = await getDetector();
-                    // 枠のあたり（中央）を切り出して読み取る
-                    const canvas = drawToCanvas(video, video.videoWidth, video.videoHeight, 0.9, 0.6, 1280);
-                    const val = pickTracking(await detector.detect(canvas));
-                    if (!scanning) return;
-                    if (val) {
-                        if (val === lastDetectedValue) {
-                            matchCount++;
-                        } else {
-                            lastDetectedValue = val;
-                            matchCount = 1;
-                        }
-                        setStatus(`読み取り中...（${val}）`);
-                        if (matchCount >= REQUIRED_MATCHES) {
-                            stopCamera();
-                            onScanSuccess(val);
-                            return;
-                        }
-                    } else {
-                        matchCount = 0;
-                        lastDetectedValue = "";
-                        setStatus("バーコードを枠内に合わせてください");
-                    }
-                } catch (e) { /* 1コマの失敗は無視して続ける */ }
-            }
-            requestAnimationFrame(scanVideoFrame);
-        }
-        // ===== 画像ファイルから読み取り =====
-        fileInput.addEventListener('change', async (e) => {
-            const file = e.target.files[0];
-            fileInput.value = ""; // 同じ画像を続けて選べるように
-            if (!file) return;
-            if (scanning) stopCamera();
-            setStatus("画像を解析中...");
-            try {
-                const detector = await getDetector();
-                const url = URL.createObjectURL(file);
-                const img = new Image();
-                await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url; });
-                URL.revokeObjectURL(url);
-                // 全体 → 中央切り出し → 90度回転 の順で試す
-                const attempts = [
-                    [1, 1, 1600, 0],
-                    [0.8, 0.5, 1600, 0],
-                    [1, 1, 1600, 90]
-                ];
-                let found = null;
-                for (const [cw, ch, mw, rot] of attempts) {
-                    const canvas = drawToCanvas(img, img.naturalWidth, img.naturalHeight, cw, ch, mw, rot);
-                    found = pickTracking(await detector.detect(canvas));
-                    if (found) break;
-                }
-                if (found) onScanSuccess(found);
-                else setStatus("送り状番号のバーコードが見つかりませんでした。明るい場所で、バーコードが大きく写るように撮影してください", "err");
-            } catch (err) {
-                setStatus("画像を読み取れませんでした：" + (err?.message || "形式を確認してください"), "err");
-            }
-        });
         // ===== セラー（管理番号）の確認 =====
         const kanriInput = $('kanriInput');
         const sellerNameEl = $('sellerName');
@@ -1611,7 +1371,6 @@
             $('tabLedger').style.display = ledger ? 'block' : 'none';
             $('tabBtnScan').classList.toggle('active', !ledger);
             $('tabBtnLedger').classList.toggle('active', ledger);
-            if (ledger && scanning) stopCamera();
             history.replaceState(null, '', ledger ? '#ledger' : '#scan');
             if (ledger && !ledgerLoaded) { ledgerLoaded = true; loadMonth(); }
             if (!ledger) loadHistory();
@@ -1621,7 +1380,6 @@
         renderRecentSellers();
         loadHistory();
         loadSellerSuggest();
-        getDetector().catch(() => {}); // 読み取り機能を先に準備しておく
         if (location.hash === '#ledger') showTab('ledger');
     </script>
 </body>
