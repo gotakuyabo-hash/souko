@@ -256,18 +256,6 @@ function printPlanSheet(id, p) {
   printPackSheets([{ orderId: p.orderId, src: 'hk', plan: id, sub: [p.sub, '梱包OKで在庫から出庫'].filter(Boolean).join(' '), items: [...m.values()] }], '保管在庫（梱包くんで梱包OKになったら出庫）');
 }
 
-function printInPackSheet(r, seller, items, date) {
-  const m = new Map();
-  items.forEach((it, idx) => {
-    const j = half(it.jan || '').replace(/\s/g, '');
-    const key = isJan(j) ? 'j:' + j : 'i:' + idx;
-    if (!m.has(key)) m.set(key, { code: isJan(j) ? j : '', name: it.product + (it.model ? ' ' + it.model : ''), qty: 0, unknown: !isJan(j) });
-    m.get(key).qty += Number(it.qty) || 0;
-  });
-  const oid = reqOrderId(r) || [seller, date].filter(Boolean).join(' ');
-  printPackSheets([{ orderId: oid, src: 'hk-in', sub: [r.type, seller, r.name, '入庫検品'].filter(Boolean).join(' '), items: [...m.values()] }], '保管在庫（入庫検品）');
-}
-
 async function cancelPlan(id, quiet) {
   if (!quiet && !confirm('この検品書（梱包待ち）を取り消しますか？\n在庫は減らさず、梱包くんで読んでも出庫されなくなります。')) return false;
   await updateDoc(PACK_DOC(), new FieldPath('plans', id, 'status'), 'canceled', new FieldPath('plans', id, 'canceledAt'), new Date().toISOString(), new FieldPath('plans', id, 'canceledBy'), S.user.email);
@@ -1023,10 +1011,8 @@ function hokanPanelBody(r) {
 
       <label class="field"><span>入庫日（新規登録時は保管日）</span><input type="date" id="hkDate" value="${todayYmd()}"></label>
       <div class="actions" style="flex-wrap:wrap">
-        <button class="primary" id="hkRegPack">📦 検品書を出力して完了</button>
-        <button class="mini" id="hkRegOnly">検品書なしで登録して完了</button>
-      </div>
-      <p class="hint">「検品書を出力して完了」を押すと、梱包くん照合用の検品書を印刷し、在庫登録と依頼完了を同時に行います。</p></div>`;
+        <button class="primary" id="hkRegIn">登録して完了</button>
+      </div></div>`;
   }
 
   const outs = outsOf(r.id);
@@ -1079,7 +1065,7 @@ function bindHokanPanel(r) {
     };
   }
 
-  const doHokanIn = async withPrint => {
+  const doHokanIn = async () => {
     const modeBtn = $('hkInMode') && $('hkInMode').querySelector('[aria-pressed="true"]');
     const mode = modeBtn ? modeBtn.dataset.m : 'new';
     const date = $('hkDate').value;
@@ -1091,13 +1077,6 @@ function bindHokanPanel(r) {
       try {
         await appendToLots(plan, { date, reqId: r.id });
         if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
-        if (withPrint) {
-          const printItems = plan.map(p => {
-            const l = S.lots.get(p.id);
-            return { product: l.product, model: l.model || '', jan: l.jan || '', qty: p.qty };
-          });
-          printInPackSheet(r, sellerKey(r), printItems, date);
-        }
         toast(`既存在庫に${sumQty(plan)}点追加入庫しました`);
         refill();
         promptSheetIfNone(r);
@@ -1108,15 +1087,13 @@ function bindHokanPanel(r) {
       try {
         await addLots(r, items, date);
         if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
-        if (withPrint) printInPackSheet(r, sellerKey(r), items, date);
         toast(`在庫に${sumQty(items)}点新規登録しました`);
         refill();
         promptSheetIfNone(r);
       } catch (e) { toast('保存できませんでした：' + e.message); }
     }
   };
-  if ($('hkRegPack')) $('hkRegPack').onclick = () => doHokanIn(true);
-  if ($('hkRegOnly')) $('hkRegOnly').onclick = () => doHokanIn(false);
+  if ($('hkRegIn')) $('hkRegIn').onclick = doHokanIn;
 
   if ($('hkPlan')) $('hkPlan').onclick = async () => {
     const lines = [...document.querySelectorAll('.hk-o')].map(x => ({ lotId: x.dataset.lot, qty: toNum(x.value) })).filter(p => p.qty > 0);
@@ -1889,7 +1866,7 @@ async function toggleDone(id, isUndo) {
     }
     if (next && !isUndo && needsHokanDialog(r)) {
       openSheet(r, true);
-      toast(isHokanOut(r) ? 'どの在庫品を出荷するか選択し、検品書を出力して完了にしてください' : '入庫する商品（新規／追加入庫）を選択し、検品書を出力して完了にしてください');
+      toast(isHokanOut(r) ? 'どの在庫品を出荷するか選択し、検品書を出力して完了にしてください' : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
       return;
     }
     if (!next) await stockOnUndo(r, isUndo);
