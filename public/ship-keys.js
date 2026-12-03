@@ -45,8 +45,21 @@
     const m = t.match(/^No[:：]\s*(\S.{0,60})$/i); if (m) return m[1].trim();
     return /^(No\.?\s*)?[0-9A-Za-z][0-9A-Za-z\-]{5,}$/i.test(t) ? t : '';
   }
-  const orderKey = v => String(v || '').normalize('NFKC').replace(/^No[:：.]?\s*/i, '').replace(/[\s\-_‐－−ー―]/g, '').toUpperCase();
+  const orderKey = v => String(v || '')
+    .normalize('NFKC')
+    .replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/^No[:：.]?\s*/i, '')
+    .replace(/[\s　\-_\-_‐－−ー―]/g, '')
+    .toUpperCase();
+  // 完全一致、または比較する文字列のどちらかが10文字以上あるときだけ前方一致
+  const orderMatch = (a, b) => {
+    const x = orderKey(a), y = orderKey(b);
+    if (!x || !y) return false;
+    if (x === y) return true;
+    if (Math.max(x.length, y.length) < 10) return false;
+    return x.startsWith(y) || y.startsWith(x);
+  };
   const cancelKey = v => String(v || '').normalize('NFKC').replace(/[\s　\-‐－−ー―]/g, '').toUpperCase();
 
-  global.ShipKeys = { norm, normName, nosFromTexts, keys, segOrderNo, orderKey, cancelKey, VERSION: 1 };
+  global.ShipKeys = { norm, normName, nosFromTexts, keys, segOrderNo, orderKey, orderMatch, cancelKey, VERSION: 2 };
 })(window);

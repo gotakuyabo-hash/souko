@@ -2657,18 +2657,22 @@ function issuedRows(kind, rows, fileName){
   if (kind === 'yamato') (rows || []).forEach(r => {
     if (!r || !/^\d{8,}$/.test(t(r[3]))) return;
     out.push({ carrier:'ヤマト運輸', type:t(r[1]), tracking:t(r[3]), orderNo:t(r[0]), nos:parseNos(r[29]), date:normDate(r[4]),
-      name:t(r[15]), texts:[26,27,28,29,30,31,32].map(i => t(r[i])).filter(Boolean), file:fileName || '' });
+      name:t(r[15]), tel:t(r[8]), zip:t(r[10]),
+      texts:[26,27,28,29,30,31,32].map(i => t(r[i])).filter(Boolean), file:fileName || '' });
   });
   else {
     const head = ((rows || [])[0] || []).map(t);
     const cName = head.findIndex(h => /^お届け先名称[1１]?$/.test(h));
+    const cTel = head.findIndex(h => /^お届け先電話番号$/.test(h));
+    const cZip = head.findIndex(h => /^お届け先郵便番号$/.test(h));
     const cTexts = head.map((h, i) => /品名|記事/.test(h) ? i : -1).filter(i => i >= 0);
     const cDel = head.findIndex(h => /^削除区分$/.test(h));   // e飛伝で削除した送り状は使わない
     (rows || []).slice(1).forEach(r => {
       if (!r || !t(r[0])) return;
       if (cDel >= 0 && t(r[cDel]) && t(r[cDel]) !== '0') return;
       out.push({ carrier:'佐川急便', type:'', tracking:t(r[0]), orderNo:t(r[40]), nos:parseNos(r[39]), date:normDate(r[2]),
-        name: cName >= 0 ? t(r[cName]) : '', texts: cTexts.map(i => t(r[i])).filter(Boolean), file:fileName || '' });
+        name: cName >= 0 ? t(r[cName]) : '', tel:cTel >= 0 ? t(r[cTel]) : '', zip:cZip >= 0 ? t(r[cZip]) : '',
+        texts: cTexts.map(i => t(r[i])).filter(Boolean), file:fileName || '' });
     });
   }
   return out;
@@ -2712,6 +2716,7 @@ async function saveSharedShipments(list, deleted){
     const texts = (c.texts || []).slice(0, 8);
     const data = { carrier:code, carrierName:SHIP_NAME[code], tracking:trk, type:c.type || '',
       date: /^\d{4}-\d{2}-\d{2}$/.test(c.date || '') ? c.date : '', name:String(c.name || '').slice(0, 60),
+      tel:String(c.tel || '').slice(0, 30), zip:String(c.zip || '').replace(/\D/g, '').slice(0, 10),
       orderNo:String(c.orderNo || '').slice(0, 60), nos:(c.nos || []).map(Number).filter(Boolean).slice(0, 30),
       items:texts.join(' / ').slice(0, 300), file:String(c.file || '').slice(0, 100),
       importedAt:Math.floor(Date.now() / 1000), importedFrom:'配送管理アプリ', importedBy:(state.user && state.user.email) || '' };
@@ -3067,20 +3072,56 @@ function buildCarrierMap(rows, recByOid){
   recByOid = recByOid || {};
   const lists = new Map();
   rows.forEach(c => {
-    const key = cleanOrderNoNormalized(c.orderNo);
-    if (!key || !c.tracking) return;
-    if (!lists.has(key)) lists.set(key, []);
-    lists.get(key).push(c);
+    if (!c.tracking) return;
+    const keys = [cleanOrderNoNormalized(c.orderNo)];
+    (c.texts || []).forEach(t => { const v = ShipKeys.segOrderNo(t); if (v) keys.push(cleanOrderNoNormalized(v)); });
+    [...new Set(keys.filter(Boolean))].forEach(key => {
+      if (!lists.has(key)) lists.set(key, []);
+      lists.get(key).push(c);
+    });
   });
-  const map = new Map(); let multi = 0; const reissued = [], unsure = [];
+  const map = new Map(); let multi = 0; const reissued = [], unsure = [], prefixRows = [];
   lists.forEach((list, key) => {
     const r = pickNewest(list, recByOid[list[0].orderNo]);
     if (r.unsure) { unsure.push(list[0].orderNo+'：'+list.map(c=>c.tracking).join('、')); return; }
     if (r.multi) multi++;
     if (r.old.length) reissued.push(r.pick.orderNo+'：'+r.pick.tracking+'を使用（古い '+r.old.map(o=>o.tracking).join('、')+'）');
     map.set(key, { carrier:r.pick.carrier, tracking:r.pick.tracking, rawOrderNo:r.pick.orderNo, used:false });
+    list.forEach(c => {
+      if (!prefixRows.some(x => x.key === key && x.row.tracking === c.tracking)) prefixRows.push({ key, row:c });
+    });
   });
-  return { map, multi, reissued, unsure };
+  return { map, multi, reissued, unsure, prefixRows };
+}
+function recipientFilterCandidates(candidates, src, header){
+  const findCol = re => { const i = header.findIndex(h => re.test(String(h || '').trim())); return i >= 0 ? i : -1; };
+  const ciName = findCol(/お届け先(?:名|名称)/);
+  const ciTel = findCol(/お届け先(?:電話番号|TEL)/);
+  const ciZip = findCol(/お届け先郵便番号|郵便番号/);
+  const name = ciName >= 0 ? ShipKeys.normName(src[ciName]) : '';
+  const tel = ciTel >= 0 ? String(src[ciTel] || '').replace(/\D/g, '') : '';
+  const zip = ciZip >= 0 ? String(src[ciZip] || '').replace(/\D/g, '') : '';
+  if (!name && !tel && !zip) return candidates;
+  const filtered = candidates.filter(({row:c}) => {
+    const cName = ShipKeys.normName(c.name || '');
+    const cTel = String(c.tel || '').replace(/\D/g, '');
+    const cZip = String(c.zip || '').replace(/\D/g, '');
+    return (name && cName && name === cName)
+      || (tel && cTel && tel === cTel)
+      || (zip && cZip && zip === cZip);
+  });
+  return filtered.length ? filtered : candidates;
+}
+function resolveCarrierEntry(cmap, key, src, header){
+  if (cmap.map.has(key)) return { entry:cmap.map.get(key), ambiguous:false };
+  const candidates = cmap.prefixRows.filter(x => ShipKeys.orderMatch(key, x.key));
+  if (!candidates.length) return { entry:null, ambiguous:false };
+  const narrowed = recipientFilterCandidates(candidates, src, header);
+  if (narrowed.length === 1) {
+    const c = narrowed[0].row;
+    return { entry:{ carrier:c.carrier, tracking:c.tracking, rawOrderNo:c.orderNo, used:false }, ambiguous:false };
+  }
+  return { entry:null, ambiguous:narrowed.map(x => x.row.tracking).filter(Boolean), rawOrderNos:narrowed.map(x => x.row.orderNo) };
 }
 const sjisCache = new Map();
 function isSjisSafe(ch){
@@ -3146,7 +3187,7 @@ async function notifyCsvRun(acc){
   while (header.length <= 56) header.push('');
   const out = [header];
   const today = new Date().toLocaleDateString('ja-JP', { year:'numeric', month:'2-digit', day:'2-digit' });
-  let yc = 0, sc = 0; const unmatched = [], skippedInq = [];
+  let yc = 0, sc = 0; const unmatched = [], ambiguous = [], skippedInq = [];
 
   for (let i = 1; i < files.order.length; i++) {
     const src = files.order[i];
@@ -3154,9 +3195,12 @@ async function notifyCsvRun(acc){
     const key = cleanOrderNoNormalized(src[5]);
     if (!key) continue;
     let carrier = null, entry = null;
-    if (cmap.map.has(key)) { entry = cmap.map.get(key); carrier = entry.carrier; }
+    const resolved = resolveCarrierEntry(cmap, key, src, header);
+    entry = resolved.entry;
+    if (entry) carrier = entry.carrier;
+    if (resolved.ambiguous) ambiguous.push(String(src[5]).trim() + '（候補：' + [...new Set(resolved.ambiguous)].join('、') + '）');
     if (scopeOids && !scopeOids.has(key)) { if (entry) { entry.used = true; skippedScope.push(String(src[5]).trim()); } continue; }
-    if (!entry) { unmatched.push(String(src[5]).trim()); continue; }
+    if (!entry) { if (!resolved.ambiguous) unmatched.push(String(src[5]).trim()); continue; }
     entry.used = true;
     if (inqOids.has(key)) { skippedInq.push(String(src[5]).trim()); continue; }
     if (cxSet.has(key)) { skippedCx.push(String(src[5]).trim()); continue; }
@@ -3175,6 +3219,7 @@ async function notifyCsvRun(acc){
   logList('⚠️ 問い合わせ中・出荷保留・保管のため外した注文', skippedInq);
   logList('⚠️ 依頼まとめ管理でキャンセル済みにしたため外した注文', [...new Set(skippedCx)]);
   if (scopeOids) linkLog('ℹ️ 作業タブで検索した注文だけを対象にしました（検索結果にない送り状 '+skippedScope.length+'件は外しています）');
+  logList('⚠️ 前方一致で複数の送り状候補があり、配送先氏名・電話番号・郵便番号でも一意に特定できなかった注文', ambiguous);
   logList('⚠️ 受注CSVにあるが、追跡番号が見つからなかった注文', unmatched);
   logList('⚠️ ヤマトCSVにあるが、受注CSVに見当たらない注文番号', [...cmap.map.values()].filter(e=>!e.used && e.carrier==='ヤマト運輸').map(e=>e.rawOrderNo));
   logList('⚠️ 佐川CSVにあるが、受注CSVに見当たらない注文番号', [...cmap.map.values()].filter(e=>!e.used && e.carrier==='佐川急便').map(e=>e.rawOrderNo));
