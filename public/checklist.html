@@ -1286,9 +1286,14 @@ const normCode = v => String(v == null ? '' : v).replace(/[０-９Ａ-Ｚａ-ｚ
 
 function teishaLines(x) {
   const remark = String(x.remark || '');
-  const re = /\d{8,14}/g, hits = [];
+  const re = /(?:[A-Za-z0-9]+-[A-Za-z0-9-]+|\d{8,14})/g, hits = [];
   let m;
-  while ((m = re.exec(remark))) hits.push({ code: normCode(m[0]), at: m.index, end: re.lastIndex });
+  while ((m = re.exec(remark))) {
+    const code = normCode(m[0]).toUpperCase();
+    if (code.length >= 4 && !/^\d{4}-\d{2}-\d{2}$/.test(code)) {
+      hits.push({ code, at: m.index, end: re.lastIndex });
+    }
+  }
   const seen = new Set();
   return hits.filter(hh => !seen.has(hh.code) && seen.add(hh.code)).map((hh, i, arr) => {
     const guess = remark.slice(hh.end, arr[i + 1] ? arr[i + 1].at : undefined).trim();
@@ -1398,8 +1403,8 @@ function teishaStockMap(data) {
   const map = new Map();
   if (!data) return map;
   const nm = new Map();
-  (data.inbound || []).concat(data.stock || []).forEach(r => { const c = normCode(r.code), n = String(r.name || '').trim(); if (c && n) nm.set(n, c); });
-  const codeOf = (c, n) => normCode(c) || nm.get(String(n || '').trim()) || '';
+  (data.inbound || []).concat(data.stock || []).forEach(r => { const c = normCode(r.code).toUpperCase(), n = String(r.name || '').trim(); if (c && n) nm.set(n, c); });
+  const codeOf = (c, n) => normCode(c).toUpperCase() || nm.get(String(n || '').trim()) || '';
   const add = (c, q) => { if (c) map.set(c, (map.get(c) || 0) + q); };
   (data.stock || []).forEach(r => add(codeOf(r.code, r.name), 0));
   (data.inbound || []).forEach(b => { if (b.inQty !== '' && b.inQty != null) add(codeOf(b.code, b.name), Number(b.inQty) || 0); });
@@ -1408,7 +1413,7 @@ function teishaStockMap(data) {
   man.forEach(m => add(codeOf(m.code, m.name), -(Number(m.qty) || 0)));
   Object.entries(TEISHA.outs || {}).forEach(([no, o]) => {
     if (!Array.isArray(o?.lines) || man.some(m => String(m.note || '').indexOf(no) >= 0)) return;
-    o.lines.forEach(l => add(normCode(l.code), -(Number(l.qty) || 0)));
+    o.lines.forEach(l => add(normCode(l.code).toUpperCase(), -(Number(l.qty) || 0)));
   });
   return map;
 }
@@ -1461,7 +1466,7 @@ async function teishaOut(orderNo) {
     const data = await lzRun(user, seller.sheetId, 'getData', []);
     if (!data || !Array.isArray(data.manual)) throw new Error('定者さんの最新の手動出庫記録を読めませんでした。時間をおいて再度お試しください');
     const names = new Map();
-    (data.stock || []).concat(data.inbound || []).forEach(r => { const c = normCode(r.code); if (c && !names.has(c)) names.set(c, String(r.name || '').trim()); });
+    (data.stock || []).concat(data.inbound || []).forEach(r => { const c = normCode(r.code).toUpperCase(); if (c && !names.has(c)) names.set(c, String(r.name || '').trim()); });
     const lines = teishaLines(x).map(l => ({ ...l, name: names.get(l.code) || '' }));
     const ok = lines.filter(l => l.name), ng = lines.filter(l => !l.name);
     if (!ok.length) throw new Error('備考の商品コード（' + lines.map(l => l.code).join('・') + '）が、定者さんの在庫に見つかりません。Lazadaくんの「手動出庫」から記録してください');
@@ -1470,7 +1475,7 @@ async function teishaOut(orderNo) {
     const existing = new Map();
     data.manual.forEach(m => {
       if (String(m.note || '').trim() !== note) return;
-      const code = normCode(m.code);
+      const code = normCode(m.code).toUpperCase();
       if (!code) return;
       if (!existing.has(code)) existing.set(code, []);
       existing.get(code).push(Number(m.qty));
