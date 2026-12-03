@@ -4,7 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>梱包チェック</title>
-<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <style>
 :root{ --ink:#1c2733; --muted:#5d6b77; --line:#d3d9d7; --ok:#1e8e4f; --ng:#c0392b; --warn:#d68910; --accent:#0f5f8a; }
 *{ box-sizing:border-box; }
@@ -42,11 +41,6 @@ main{ padding:12px 12px 140px; }
 .btn{ flex:1; font-size:17px; font-weight:700; padding:14px; border-radius:10px; border:none; background:var(--accent); color:#fff; }
 .btn.ghost{ background:#fff; color:var(--accent); border:2px solid var(--accent); flex:none; }
 #manualInput{ width:100%; font-size:16px; padding:10px; border:1px solid var(--line); border-radius:8px; margin-top:8px; }
-#readerWrap{ display:none; position:fixed; left:0; right:0; bottom:0; top:0; background:rgba(0,0,0,.85); z-index:10; padding:12px; }
-#readerWrap.on{ display:block; }
-#reader{ width:100%; max-width:520px; margin:40px auto 0; background:#000; border-radius:10px; overflow:hidden; }
-#readerWrap .close{ display:block; margin:14px auto 0; max-width:520px; width:100%; }
-#readerMsg{ color:#fff; text-align:center; margin-top:10px; font-size:15px; min-height:22px; }
 #flash{ position:fixed; inset:0; z-index:20; display:none; align-items:center; justify-content:center; flex-direction:column; color:#fff; font-weight:700; text-align:center; padding:20px; }
 #flash.on{ display:flex; }
 #flash.ok{ background:rgba(30,142,79,.92); }
@@ -110,16 +104,10 @@ main{ padding:12px 12px 140px; }
 </main>
 <div class="foot">
   <div class="row">
-    <button class="btn" id="scanBtn">📷 商品のシールをスキャン</button>
+    <button class="btn" id="scanBtn">バーコードスキャン欄へ</button>
     <button class="btn ghost" id="resetBtn">やり直し</button>
   </div>
   <input id="manualInput" inputmode="text" autocomplete="off" placeholder="スキャナ・手入力はここ（Enterで照合）" autocapitalize="off" spellcheck="false">
-</div>
-<div id="readerWrap">
-  <div id="reader"></div>
-  <div id="readerMsg">シールのバーコードを枠に入れてください</div>
-  <button class="btn ghost close" id="camSwitchBtn" style="background:#fff">🔄 カメラ切り替え（いま：背面）</button>
-  <button class="btn ghost close" id="closeBtn">閉じる</button>
 </div>
 <div id="flash"><div class="big" id="flashBig"></div><div class="small" id="flashSmall"></div></div>
 
@@ -396,7 +384,7 @@ async function usGas(action, extra){
   return j;
 }
 async function usStart(){
-  $('scanBtn').textContent = '📷 検品書のQRを読む';
+  $('scanBtn').textContent = 'バーコードスキャン欄へ';
   $('resetBtn').style.display = 'none';
   $('cacheNote').textContent = '';
   $('allok').classList.remove('show');
@@ -1142,16 +1130,26 @@ function check(code) {
 //   USくんの送り状：お客様管理番号＝受注番号。Robot-inのデータから作った送り状：ヤマトは記事、佐川はお客様管理番号に受注番号
 const ordKey = v => ShipKeys.orderKey(v);
 function shipOrderKeys(d){
-  const ks = new Set([ordKey(d.orderNo)]);
-  if (d.carrier !== 'sagawa') {
+  const ks = new Set();
+  if (d.carrier === 'sagawa') {
+    const fixed = [d.fixedNo, d.fixed, d.itemName2, d.item2]
+      .map(normalizeText).filter(Boolean);
+    fixed.forEach(k => ks.add(k));
+  } else {
+    ks.add(ordKey(d.orderNo));
     String(d.items || '').split(' / ').forEach(t => { const v = segOrderNo(t); if (v) ks.add(ordKey(v)); });
+    (d.keys || []).forEach(k => ks.add(String(k)));
   }
-  (d.keys || []).forEach(k => ks.add(String(k)));
   ks.delete(''); return ks;
 }
 function shipOrderMatch(orderNo, d){
   const want = normalizeText(orderNo);
   if (!want) return false;
+  if (d.carrier === 'sagawa') {
+    const generated = normalizeText(ShipKeys.sagawaManagementNo(orderNo));
+    if (!generated) return false;
+    return generated && [...shipOrderKeys(d)].includes(generated);
+  }
   // 第1優先：お客様管理番号と受注番号または受注IDが完全一致
   const orderIdCandidates = [
     d.orderId, d.procOrderId, d.customerOrderId, d.受注ID, d.orderNo,
@@ -1159,12 +1157,9 @@ function shipOrderMatch(orderNo, d){
   ].map(normalizeText).filter(Boolean);
   if (orderIdCandidates.some(id => id === want)) return true;
 
-  // 佐川は品名欄の文字数制限で受注番号が切れるため、品名からは照合しない
-  if (d.carrier !== 'sagawa') {
-    for (const t of String(d.items || '').split(' / ')) {
-      const v = segOrderNo(t);
-      if (v && normalizeText(v) === want) return true;
-    }
+  for (const t of String(d.items || '').split(' / ')) {
+    const v = segOrderNo(t);
+    if (v && normalizeText(v) === want) return true;
   }
 
   // 第2優先：受注番号の完全一致、その後10文字以上の前方一致
@@ -1712,66 +1707,11 @@ async function checkOrderCanceled(){
 }
 function afterChange() {
   render();
-  // 梱包OKでもカメラは止めない（そのまま次の検品シートのQRを読めるように）
+  // 梱包OKでもスキャン欄は使えるままにする（そのまま次の検品シートのバーコードを読める）
 }
 
-/* ---------- カメラ（html5-qrcode：iPhoneのSafariでも動く） ---------- */
-let scanner = null, lastCode = '', lastAt = 0;
-// 使うカメラ（'environment' = 背面 / 'user' = フロント）。端末に覚えておき、次に開いたときも同じカメラで起動する
-const CAM_KEY = 'pack_cam_facing';
-let camFacing = (() => { try { return localStorage.getItem(CAM_KEY) === 'user' ? 'user' : 'environment'; } catch (e) { return 'environment'; } })();
-function camLabel() { $('camSwitchBtn').textContent = '🔄 カメラ切り替え（いま：' + (camFacing === 'user' ? 'フロント' : '背面') + '）'; }
-camLabel();
-// 据え置きで使うとき、カメラを開いている間は画面が自動で消えないようにする
-let wakeLock = null;
-async function lockScreen() { try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) {} }
-function unlockScreen() { try { if (wakeLock) wakeLock.release(); } catch (e) {} wakeLock = null; }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('readerWrap').classList.contains('on')) lockScreen(); });
-$('camSwitchBtn').onclick = async () => {
-  camFacing = camFacing === 'user' ? 'environment' : 'user';
-  try { localStorage.setItem(CAM_KEY, camFacing); } catch (e) {}
-  camLabel();
-  if (scanner) { try { await scanner.stop(); scanner.clear(); } catch (e) {} scanner = null; }
-  startCamera();
-};
-async function startCamera() {
-  lockScreen();
-  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch (e) {}   // 音を鳴らせるようにする
-  $('readerWrap').classList.add('on');
-  $('readerMsg').textContent = 'シールのバーコードを枠に入れてください';
-  if (scanner) return;
-  const F = window.Html5QrcodeSupportedFormats;
-  scanner = new Html5Qrcode('reader', {
-    verbose: false,
-    formatsToSupport: [F.CODE_128, F.CODE_39, F.CODABAR, F.EAN_13, F.EAN_8, F.UPC_A, F.ITF, F.QR_CODE],
-    experimentalFeatures: { useBarCodeDetectorIfSupported: true }
-  });
-  try {
-    await scanner.start({ facingMode: camFacing }, { fps: 12, qrbox: (w, h) => ({ width: Math.floor(w * 0.85), height: Math.floor(Math.min(h, w) * 0.45) }) },
-      text => {
-        const now = Date.now();
-        if ($('flash').classList.contains('ng')) return;          // 赤いエラーを閉じるまでは読まない
-        if (text === lastCode && now - lastAt < 1500) return;   // 同じシールを続けて読まない
-        lastCode = text; lastAt = now;
-        if (/#o=.*&i=/.test(text) || /#u=.*&n=/.test(text)) {
-          const nextHash = text.slice(text.indexOf('#') + 1);
-          if (location.hash.replace(/^#/, '') !== nextHash) guardNextSheet(() => openOrder(nextHash), '次の検品書');
-          return;
-        }
-        check(text);
-      }, () => {});
-  } catch (e) {
-    $('readerMsg').textContent = 'カメラを起動できませんでした：' + (e && e.message ? e.message : e);
-    scanner = null;
-  }
-}
-async function stopCamera() {
-  $('readerWrap').classList.remove('on');
-  unlockScreen();
-  if (scanner) { try { await scanner.stop(); scanner.clear(); } catch (e) {} scanner = null; }
-}
-$('scanBtn').onclick = startCamera;
-$('closeBtn').onclick = stopCamera;
+/* ---------- スキャナ・手入力 ---------- */
+$('scanBtn').onclick = () => keepFocus();
 $('resetBtn').onclick = () => { if (confirm('数え直しますか？')) { state.items.forEach(x => { x.scanned = 0; x.manual = 0; }); render(); } };
 /* ---------- スキャナ（USB・Bluetooth）・手入力 ----------
    スキャナの配列設定（US）とパソコン（日本語配列）が違うと、記号が化けて入る（= → ^、& → '、* → ( など）。
@@ -1815,7 +1755,7 @@ $('manualInput').addEventListener('input', e => {
 // パソコン（マウスで操作する端末）では、入力欄にずっとカーソルを置いておく（クリック不要でスキャナが使える）
 const isPC = window.matchMedia && window.matchMedia('(pointer: fine)').matches;
 function keepFocus() {
-  if (!isPC || $('readerWrap').classList.contains('on')) return;
+  if (!isPC) { $('manualInput').focus({ preventScroll: true }); return; }
   const a = document.activeElement;
   if (a && a !== document.body && a !== $('manualInput') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
   $('manualInput').focus({ preventScroll: true });
@@ -1838,7 +1778,7 @@ document.addEventListener('click', e => {
 /* ---------- 起動 ----------
    検品シートのQRから開いたとき：その注文を表示
    ポータルから開いたとき（QRの情報なし）：「検品シートのQRを読む」から始める。
-   照合中のカメラで次の注文の検品シートQRを読むと、そのまま次の注文に切り替わる */
+   スキャン中に次の注文の検品シートQRを読むと、そのまま次の注文に切り替わる */
 function openOrder(hash) {
   if (location.hash.replace(/^#/, '') === hash) return;
   location.hash = hash;   // hashchange で読み直す
@@ -1857,13 +1797,13 @@ async function start() {
     $('progress').textContent = '検品シートのQRを読んでください';
     $('bar').style.width = '0';
     $('allok').classList.remove('show');
-    $('list').innerHTML = '<div class="note" style="font-size:14px;">' + (isPC ? 'スキャナで検品シートのQR、または荷物の配送伝票（倉庫追跡番号）のバーコードを読むと、その注文の商品が表示されます。バーコードのある商品はシール・PKGIDを読んで照合、ない商品は画像のタイルから選んで照合します。' : '下の「📷」ボタンでカメラを起動し、検品シートのQRを読むと、その注文の商品が表示されます。続けて商品のシールを読んで照合します。') + '</div>';
-    $('scanBtn').textContent = '📷 検品シートのQRを読む';
+    $('list').innerHTML = '<div class="note" style="font-size:14px;">バーコードスキャナで検品シートのQR、または荷物の配送伝票（倉庫追跡番号）のバーコードを読むと、その注文の商品が表示されます。バーコードのある商品はシール・PKGIDを読んで照合、ない商品は画像のタイルから選んで照合します。</div>';
+    $('scanBtn').textContent = 'バーコードスキャン欄へ';
     $('resetBtn').style.display = 'none';
     keepFocus();
     return;
   }
-  $('scanBtn').textContent = '📷 商品のシールをスキャン';
+  $('scanBtn').textContent = 'バーコードスキャン欄へ';
   $('resetBtn').style.display = '';
   window.scrollTo(0, 0);
   render();

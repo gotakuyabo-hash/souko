@@ -4416,8 +4416,16 @@ async function rbMake(){
   // お客様管理番号のほか、品名・記事の欄ひとつずつも照合する
   // 佐川は固定の16桁管理番号を受注番号から生成して紐づける
   ships.forEach(x => {
-    const ks = new Set([cleanOrderNoNormalized(x.orderNo), cleanOrderNoNormalized(x.managementNo), cleanOrderNoNormalized(x.fixedNo)]);
-    // 佐川は品名欄の文字数制限で受注番号が切れるため、お客様管理番号だけを照合に使う。
+    const ks = new Set();
+    // 佐川は品名2欄の固定16桁だけを照合キーに使う。受注番号・管理番号へフォールバックしない。
+    if (x.carrier === 'sagawa') {
+      const fixed = cleanOrderNoNormalized(x.fixedNo);
+      if (/^\d{16}$/.test(fixed)) ks.add(fixed);
+    } else {
+      ks.add(cleanOrderNoNormalized(x.orderNo));
+      ks.add(cleanOrderNoNormalized(x.managementNo));
+      ks.add(cleanOrderNoNormalized(x.fixedNo));
+    }
     if (x.carrier !== 'sagawa') {
       String(x.items || '').split(' / ').forEach(t => { const v = segOrderNo(t); if (v) ks.add(cleanOrderNoNormalized(v)); });
     }

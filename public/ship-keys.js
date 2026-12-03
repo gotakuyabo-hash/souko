@@ -94,18 +94,12 @@
     const want = normalizeText(orderId);
     if (!want) return [];
     const managementNo = sagawaManagementNo(orderId);
-    const idFields = c => [c.orderId, c.procOrderId, c.customerOrderId, c.受注ID, c.customerManagementNo, c.managementNo, c.fixedNo, c.orderNo, managementNo]
-      .map(normalizeText).filter(Boolean);
-    let hits = (candidates || []).filter(c => c.carrier === 'sagawa' && idFields(c).includes(want));
-    if (hits.length) return hits;
-
-    hits = (candidates || []).filter(c => c.carrier === 'sagawa' && idFields(c).some(v => v === want));
-    if (!hits.length) {
-      hits = (candidates || []).filter(c => c.carrier === 'sagawa').filter(c => idFields(c).some(v => {
-        if (Math.max(v.length, want.length) < 10) return false;
-        return v.startsWith(want) || want.startsWith(v);
-      }));
-    }
+    const fixedFields = c => [c.fixedNo, c.fixed, c.itemName2, c.item2]
+      .map(normalizeText).filter(v => /^\d{16}$/.test(v));
+    let hits = (candidates || []).filter(c =>
+      c.carrier === 'sagawa' && fixedFields(c).includes(managementNo)
+    );
+    if (!hits.length) return [];
     if (hits.length > 1) {
       const name = normalizeName(recipient && recipient.name);
       const tel = normalizePhone(recipient && recipient.tel);
