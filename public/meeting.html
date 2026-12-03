@@ -759,6 +759,104 @@
     return { text: result, count };
   }
 
+  function normalizeSpeakerName(name) {
+    let result = String(name || '').trim();
+    result = result.replace(/^[\s【】\[\]()（）「」『』]+|[\s【】\[\]()（）「」『』:：]+$/g, '');
+    result = result.replace(/(?:さん|くん|君|ちゃん|氏|様)$/u, '').trim();
+    return result;
+  }
+
+  function isExcludedSpeakerName(name) {
+    const excluded = new Set([
+      '男性', '女性', '男性A〜D', '女性A〜D', '話者', '司会', '進行', '議長', '書記',
+      '全体', '全員', '相手', 'お客様', 'お客さん', 'セラー', 'スタッフ', '担当者'
+    ]);
+    if (excluded.has(name)) return true;
+    if (/^話者(?:[1-4１-４]|[1-4１-４][〜～-][1-4１-４])$/u.test(name)) return true;
+    if (/^(?:男性|女性)[A-DＡ-Ｄ1-4１-４]?$/u.test(name)) return true;
+    if (/^(?:男性|女性)[A-DＡ-Ｄ1-4１-４][〜～-][A-DＡ-Ｄ1-4１-４]$/u.test(name)) return true;
+    return false;
+  }
+
+  function extractSpeakerNames(text) {
+    const replaced = applyTranscriptRules(text).text;
+    const excludedLineLabels = new Set([
+      '概要', '発話者', 'タスク', '期限', '担当', '日付', '参加者',
+      '定例タイトル', '文字起こし'
+    ]);
+    const names = [];
+    const seen = new Set();
+    const addName = (raw) => {
+      const name = normalizeSpeakerName(raw);
+      if (!name || name.length > 30 || isExcludedSpeakerName(name) || excludedLineLabels.has(name)) return;
+      if (!seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    };
+
+    String(replaced || '').split(/\r?\n/).forEach(line => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let match = trimmed.match(/^【([^】]{1,30})】(?:\s*[:：]?)/u);
+      if (match) {
+        addName(match[1]);
+        return;
+      }
+      match = trimmed.match(/^\[([^\]]{1,30})\](?:\s*[:：]?)/u);
+      if (match) {
+        addName(match[1]);
+        return;
+      }
+      match = trimmed.match(/^([^:：]{1,30})[:：]/u);
+      if (match) addName(match[1]);
+    });
+
+    if (names.length === 0) {
+      const fallbackRegex = /([^\s【】\[\]()（）,:：がはものでんってからに]{1,20})(?:さん|くん|君|ちゃん|氏|様)(?:[:：]|が|は|も|の|って|から|に)/gu;
+      let match;
+      while ((match = fallbackRegex.exec(replaced)) !== null) addName(match[1]);
+    }
+    return names;
+  }
+
+  function reflectTranscriptAttendees(card) {
+    const transcriptEl = card.querySelector('.m-transcript');
+    const names = extractSpeakerNames(transcriptEl ? transcriptEl.value : '');
+    if (names.length === 0) return [];
+
+    const inputs = [...card.querySelectorAll('.m-attendee-input')];
+    const existing = new Set(
+      inputs.map(input => normalizeSpeakerName(input.value)).filter(Boolean)
+    );
+    const added = [];
+
+    names.forEach(name => {
+      if (existing.has(name)) return;
+      const blank = inputs.find(input => normalizeSpeakerName(input.value) === '');
+      if (blank) {
+        blank.value = name;
+      } else {
+        addAttendeeItem(card, name);
+      }
+      existing.add(name);
+      added.push(name);
+    });
+
+    if (added.length > 0) {
+      triggerAutoSave();
+      const toolNote = card.querySelector('.tool-note');
+      if (toolNote) {
+        const message = `参加者を追加しました：${added.join('、')}`;
+        toolNote.style.color = '#27ae60';
+        toolNote.textContent = toolNote.textContent
+          ? `${toolNote.textContent}\n${message}`
+          : message;
+      }
+    }
+    return added;
+  }
+
   // =========================================================
   // 確認ダイアログ（ボタン文言を切り替えられるように拡張）
   // =========================================================
@@ -1400,7 +1498,10 @@
         : '🎙️ 文字起こし・議事録の取り込み';
     };
     updateTranscriptSummary();
-    transcriptEl.addEventListener('input', updateTranscriptSummary);
+    transcriptEl.addEventListener('input', () => {
+      updateTranscriptSummary();
+      reflectTranscriptAttendees(card);
+    });
     detailsEl.addEventListener('toggle', () => { if (detailsEl.open) autoResize(transcriptEl); });
 
     const txtFileInput = card.querySelector('.txt-file-input');
@@ -1425,6 +1526,7 @@
         triggerAutoSave();
         toolNote.style.color = '#27ae60';
         toolNote.textContent = `「${file.name}」を読み込みました（${text.length.toLocaleString()}文字）`;
+        reflectTranscriptAttendees(card);
       } catch (e) {
         console.error('テキストファイルの読込エラー:', e);
         toolNote.style.color = '#e74c3c';
@@ -1442,6 +1544,7 @@
       triggerAutoSave();
       toolNote.style.color = '#27ae60';
       toolNote.textContent = `${result.count.toLocaleString()}箇所を置換しました`;
+      reflectTranscriptAttendees(card);
     });
 
     card.querySelector('.btn-open-dict').addEventListener('click', openTranscriptDictModal);
@@ -1457,6 +1560,7 @@
       updateTranscriptSummary();
       autoResize(transcriptEl);
       triggerAutoSave();
+      reflectTranscriptAttendees(card);
       const ok = await copyText(buildClaudePrompt(card));
       toolNote.style.color = ok ? '#27ae60' : '#e74c3c';
       toolNote.textContent = ok
@@ -1472,6 +1576,7 @@
       updateTranscriptSummary();
       autoResize(transcriptEl);
       triggerAutoSave();
+      reflectTranscriptAttendees(card);
       const transcript = transcriptEl.value.trim();
       if (transcript === '') {
         toolNote.style.color = '#e74c3c';
