@@ -781,6 +781,35 @@ const PACK_URL = "https://souko-2de57.web.app/pack.html";
 // 受注CSVの列番号（0始まり）
 const COL = { SHOP: 3, ORDER: 5, KOBAN: 6, NAME_ALT: 14, MEMO: 27, SKU: 30, ITEM: 31, QTY: 34, NAME: 40, PREF: 43 /* AR列 */ };
 
+function findOrderIdHeaderIndex(header) {
+  return (header || []).findIndex(h => {
+    const s = String(h || '').replace(/[　\s]/g, '').replace(/ＩＤ/gi, 'ID');
+    return /受注.*ID/i.test(s);
+  });
+}
+
+function getOrderIdForOrderNo(orderNo) {
+  const normalizedNo = cleanOrderNoNormalized(orderNo);
+  if (!normalizedNo) return '';
+  for (const file of uploadedFiles.filter(f => f.type === 'order')) {
+    const idIndex = findOrderIdHeaderIndex(file.header);
+    if (idIndex < 0) continue;
+    const row = (file.rows || []).find(r =>
+      r && cleanOrderNoNormalized(r[COL.ORDER]) === normalizedNo
+    );
+    if (row) {
+      const id = normText(row[idIndex]);
+      if (id) return id;
+    }
+  }
+  return '';
+}
+
+function getSagawaIdentifier(orderNo) {
+  const id = getOrderIdForOrderNo(orderNo);
+  return id || String(orderNo || '').trim();
+}
+
 let uploadedFiles = [];
 let pickGroups = [];        // バーコード単位でまとめたピック行
 let masterMapCache = null;  // 商品マスタ（SKU → マスタ）。ピック数算出か検品シート印刷で1回だけ読む
@@ -3390,6 +3419,9 @@ window.exportEhidenCsv = () => {
     for (let c = 0; c < newRow.length; c++) {
       if (String(newRow[c]).startsWith('+81')) newRow[c] = cleanPhone(newRow[c]);
     }
+    const sagawaIdentifier = getSagawaIdentifier(oNum);
+    newRow[SG.MGMT] = sagawaIdentifier;
+    newRow[SG.ITEM2] = cutByChars('No:' + sagawaIdentifier, SAGAWA_ITEM_MAX);
     // 品名1：半角・全角に関係なく16文字まで（余分な空白はまとめ、最後の空白は削る）
     if (newRow[targetIdx]) {
       const item = normText(newRow[targetIdx]);
@@ -4815,14 +4847,15 @@ window.importCwRequest = async function (i) {
     [row[SG.ADDR1], row[SG.ADDR2], row[SG.ADDR3]] = a.fields;
     row[SG.NAME1] = cutByWidth(normText(rc.name), 32);
     row[SG.NAME2] = cutByWidth(normText(rc.company), 32);
-    row[SG.MGMT] = orderNo;
+    const sagawaIdentifier = normText(r.orderId) || getSagawaIdentifier(orderNo);
+    row[SG.MGMT] = sagawaIdentifier;
     row[SG.S_TEL] = cleanPhone(sender.tel);
     row[SG.S_ZIP] = sender.zip;
     const sa = splitIntoFields(sender.addr, [32, 32]);
     [row[SG.S_ADDR1], row[SG.S_ADDR2]] = sa.fields;
     row[SG.S_NAME1] = cutByWidth(shop, 32);
     row[SG.ITEM1] = cutByChars(label, SAGAWA_ITEM_MAX);
-    row[SG.ITEM2] = cutByChars('No:' + orderNo, SAGAWA_ITEM_MAX);
+    row[SG.ITEM2] = cutByChars('No:' + sagawaIdentifier, SAGAWA_ITEM_MAX);
     // 元着区分（1=元払い／2=着払い）。列の位置は読み込んだ佐川CSVの見出しから探す
     const hdr = sFile ? sFile.header : [];
     const payIdx = hdr.findIndex(h => String(h).includes('元着区分'));
