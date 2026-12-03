@@ -509,6 +509,7 @@ exports.apiCreateZaicoShipment = onRequest(
             res.json({
                 success: true,
                 slipNum: slipNum,
+                packingSlipId: String(zaicoData.data_id || zaicoData.id || (zaicoData.packing_slip && zaicoData.packing_slip.id) || (zaicoData.data && zaicoData.data.id) || ""),
                 count: deliveries.length,
                 missingCount: missingBarcodes.length,
                 missingBarcodes: missingBarcodes,

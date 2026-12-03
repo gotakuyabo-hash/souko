@@ -197,6 +197,7 @@ async function fetchZaicoMap() {
   writeLocal(o);
   return o;
 }
+const URL_COMPLETE_ZAICO_PACKING_SLIP = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiCompleteZaicoPackingSlip";
 const URL_LIST_ZAICO_INVENTORIES = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiListZaicoInventories";
 async function fillImagesFromList(o) {
   let page = 1, n = 0, seen = 0;
@@ -1171,10 +1172,12 @@ function watchCancels(){
   onSnapshot(doc(db, 'settings', 'ship_holds'), snap => {
     HOLDS = (snap.exists() && snap.data().holds) || {};
     if (!state.us && state.items.length) render();
+    completeZaicoSlips();
   }, e => console.warn('ship_holds', e));
   onSnapshot(doc(db, 'settings', 'ship_cancels'), snap => {
     CXMAP = (snap.exists() && snap.data().keys) || {};
     if (!state.us && state.order && !state.canceled) checkOrderCanceled();
+    completeZaicoSlips();
   }, e => { console.warn('ship_cancels', e); cxWatching = false; });
 }
 /* ---------- 欠品で保留・出荷保留（settings/ship_holds） ----------
@@ -1189,7 +1192,7 @@ let HOLDS = {};
 let PROG = null, progWatching = false;
 function watchProgress(){
   if (progWatching || !authUser) return; progWatching = true;
-  onSnapshot(doc(db, 'packProgress', todayStr()), snap => { PROG = snap.exists() ? snap.data() : null; renderDayProg(); },
+  onSnapshot(doc(db, 'packProgress', todayStr()), snap => { PROG = snap.exists() ? snap.data() : null; renderDayProg(); completeZaicoSlips(); },
     e => { console.warn('packProgress', e); progWatching = false; });
 }
 /* ---------- 梱包で請求する商品（請求台帳の「梱包料を取り込む」で月ごとに集計） ----------
@@ -1315,6 +1318,31 @@ function countMaterials(){
   const upd = {}; mats.forEach(m => { upd[m] = { used: increment(1) }; });
   return setDoc(doc(db, 'settings', 'pack_material_usage'), { mats: upd, updatedAt: new Date().toISOString() }, { merge: true })
     .catch(e => console.warn('資材の使用枚数を記録できませんでした', e));
+}
+/* その日の検品シートが全部梱包済み（保留・キャンセルを除く）になったら、まとまるくんが作ったzaicoの出庫伝票を「出庫済み」にする */
+let zaicoCompleteBusy = false;
+async function completeZaicoSlips(){
+  if (zaicoCompleteBusy || !authUser || !PROG) return;
+  const plan = PROG.plan || {}, done = PROG.done || {}, slips = PROG.zaicoSlips || {};
+  const keys = Object.keys(plan);
+  const todo = Object.values(slips).filter(s => s && s.id && !s.completedAt);
+  if (!keys.length || !todo.length) return;
+  const cxm = CXMAP || {};
+  if (!CXMAP || keys.some(k => !done[k] && !HOLDS[k] && !cxm[k])) return;
+  zaicoCompleteBusy = true;
+  try {
+    const idToken = await authUser.getIdToken();
+    for (const s of todo) {
+      const res = await fetch(URL_COMPLETE_ZAICO_PACKING_SLIP, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken }, body: JSON.stringify({ packingSlipId: s.id }) });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'HTTP ' + res.status);
+      await setDoc(doc(db, 'packProgress', todayStr()), { zaicoSlips: { [s.id]: { completedAt: new Date().toISOString(), completedBy: holdWho() } } }, { merge: true });
+    }
+    $('cacheNote').textContent = '✓ zaicoの出庫伝票 ' + todo.length + '件を「出庫済み」にしました';
+  } catch (e) {
+    console.warn('zaico出庫済み', e);
+    $('cacheNote').textContent = '✕ zaicoの伝票を出庫済みにできませんでした：' + (e.message || e) + '（zaicoで手動で出庫済みにしてください）';
+  } finally { zaicoCompleteBusy = false; }
 }
 function renderDayProg(){
   const el = $('dayProg'); if (!el) return;

@@ -765,6 +765,16 @@ async function zaicoIdToken() {
   if (!u) throw new Error('ログインしていないため、zaicoにつなげません。ログインしてから、もう一度お試しください');
   return u.getIdToken();
 }
+// 出庫指示の伝票を packProgress/{日付} に控える（梱包くんが、その日の梱包が全部終わったとき「出庫済み」にする）
+async function recordZaicoSlip(data) {
+  const id = String((data && data.packingSlipId) || '').trim();
+  if (!id) { console.warn('zaicoの伝票IDが返っていないため、梱包くんでの自動「出庫済み」はできません'); return false; }
+  const d0 = new Date(), day = `${d0.getFullYear()}-${String(d0.getMonth() + 1).padStart(2, '0')}-${String(d0.getDate()).padStart(2, '0')}`;
+  try {
+    await setDoc(doc(db, 'packProgress', day), { date: day, zaicoSlips: { [id]: { id, slipNum: String(data.slipNum || ''), at: d0.toISOString(), completedAt: '' } } }, { merge: true });
+    return true;
+  } catch (e) { console.warn('zaico伝票の記録', e); return false; }
+}
 // 検品シートのQRを読んだときに開く梱包チェックページ（Firebase Hostingに置いた pack.html）
 const PACK_URL = "https://souko-2de57.web.app/pack.html";
 
@@ -2704,6 +2714,7 @@ window.resendZaicoProblems = async (id) => {
   const registered = Number(data.count);
   const hasCount = !isNaN(registered) && data.count !== undefined && data.count !== null;
   const unknownGap = !failures.length && hasCount && registered < validItems.length ? validItems.length - registered : 0;
+  recordZaicoSlip(data);
   const newLog = buildZaicoLog({ kind: 'success', customerName: log.customerName, slipNum: data.slipNum, validItems, notSentItems: still, failures, unknownGap, registered: hasCount ? registered : null });
   newLog.resendOf = log.id;
   await saveZaicoLog(newLog);
@@ -2794,6 +2805,7 @@ window.sendToZaico = async () => {
       alert(msg);
       lastZaicoSend = { ok: true, slipNum: data.slipNum || '', customerName, at: new Date(), failedBarcodes: new Set(failures.map(f => String(f.barcode || '')).filter(Boolean)) };
       showZaicoNextNote({ ok: true, slipNum: data.slipNum, problems: failures.length + notSent.length, unknownGap, saved });
+      recordZaicoSlip(data);
       learnZaicoIds(data.inventoryIds);
       toast(failures.length || unknownGap ? '登録できなかった商品があります（出荷は続けてOK）' : 'zaicoに送信しました');
       if (failures.length) console.warn('zaicoに登録できなかった商品', failures);
