@@ -3274,7 +3274,7 @@ function convertSagawaRowToB2(s, template, settings, addrOverride) {
   [row[B2.S_ADDR], row[B2.S_APT]] = sAddr.fields;
   row[B2.S_NAME] = cutByWidth(normText(s[SG.S_NAME1]), 32);
 
-  // 品名（全角25）。品名2には受注番号（No:〜）が入ります
+  // 品名欄は文字数制限のため、受注番号はお客様管理番号に入れる
   row[B2.ITEM1] = cutByWidth(normText(s[SG.ITEM1]), 50);
   row[B2.ITEM2] = cutByWidth(normText(s[SG.ITEM2]), 50);
 
@@ -3420,9 +3420,9 @@ window.exportEhidenCsv = () => {
     for (let c = 0; c < newRow.length; c++) {
       if (String(newRow[c]).startsWith('+81')) newRow[c] = cleanPhone(newRow[c]);
     }
-    const sagawaIdentifier = getSagawaIdentifier(oNum);
-    newRow[SG.MGMT] = sagawaIdentifier;
-    newRow[SG.ITEM2] = cutByChars('No:' + sagawaIdentifier, SAGAWA_ITEM_MAX);
+    // 品名欄は16文字制限があるため、照合用の受注番号はお客様管理番号へ入れる。
+    newRow[SG.MGMT] = String(oNum || '').trim();
+    newRow[SG.ITEM2] = '';
     // 品名1：半角・全角に関係なく16文字まで（余分な空白はまとめ、最後の空白は削る）
     if (newRow[targetIdx]) {
       const item = normText(newRow[targetIdx]);
@@ -4848,15 +4848,14 @@ window.importCwRequest = async function (i) {
     [row[SG.ADDR1], row[SG.ADDR2], row[SG.ADDR3]] = a.fields;
     row[SG.NAME1] = cutByWidth(normText(rc.name), 32);
     row[SG.NAME2] = cutByWidth(normText(rc.company), 32);
-    const sagawaIdentifier = normText(r.orderId) || getSagawaIdentifier(orderNo);
-    row[SG.MGMT] = sagawaIdentifier;
+    row[SG.MGMT] = String(orderNo || '').trim();
     row[SG.S_TEL] = cleanPhone(sender.tel);
     row[SG.S_ZIP] = sender.zip;
     const sa = splitIntoFields(sender.addr, [32, 32]);
     [row[SG.S_ADDR1], row[SG.S_ADDR2]] = sa.fields;
     row[SG.S_NAME1] = cutByWidth(shop, 32);
     row[SG.ITEM1] = cutByChars(label, SAGAWA_ITEM_MAX);
-    row[SG.ITEM2] = cutByChars('No:' + sagawaIdentifier, SAGAWA_ITEM_MAX);
+    row[SG.ITEM2] = '';
     // 元着区分（1=元払い／2=着払い）。列の位置は読み込んだ佐川CSVの見出しから探す
     const hdr = sFile ? sFile.header : [];
     const payIdx = hdr.findIndex(h => String(h).includes('元着区分'));
@@ -5203,10 +5202,13 @@ async function rbMake(){
   const byOrder = new Map();
   // お客様管理番号のほか、品名・記事の欄ひとつずつも受注番号として探す
   //  USくんで作った送り状：お客様管理番号＝受注番号
-  //  Robot-inのデータから作った送り状（まとまるくん含む）：お客様管理番号は別の番号。ヤマトは記事（AG列）に受注番号、佐川は品名2に「No:受注番号」
+  //  Robot-inのデータから作った送り状（まとまるくん含む）：ヤマトは記事（AG列）に受注番号、佐川はお客様管理番号に受注番号
   ships.forEach(x => {
     const ks = new Set([cleanOrderNoNormalized(x.orderNo)]);
-    String(x.items || '').split(' / ').forEach(t => { const v = segOrderNo(t); if (v) ks.add(cleanOrderNoNormalized(v)); });
+    // 佐川は品名欄の文字数制限で受注番号が切れるため、お客様管理番号だけを照合に使う。
+    if (x.carrier !== 'sagawa') {
+      String(x.items || '').split(' / ').forEach(t => { const v = segOrderNo(t); if (v) ks.add(cleanOrderNoNormalized(v)); });
+    }
     ks.forEach(k => { if (!k) return; if (!byOrder.has(k)) byOrder.set(k, []); byOrder.get(k).push(x); });
   });
   const now = new Date(), today = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;

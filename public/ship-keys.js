@@ -28,7 +28,8 @@
   function keys(r) {
     const ks = new Set(), add = k => { k = String(k || ''); if (k.length >= 4 && k.length <= 60) ks.add(k); };
     add(norm(r.tracking)); add(norm(r.orderNo)); add(normName(r.name));
-    // 欄まるごとが受注番号のもの（Robot-inの送り状：ヤマトの記事・佐川の品名2「No:受注番号」）を先に入れる（30個までで切れないように）
+    if (r.carrier === 'sagawa') return Array.from(ks).slice(0, 30);
+    // 欄まるごとが受注番号のもの（主にヤマトの記事）を先に入れる（30個までで切れないように）
     (r.texts || []).forEach(t => { const s = String(t || '').trim(); const m = s.match(/^No[:：]\s*(\S.{0,60})$/i); if (m) add(norm(m[1])); else if (/^(No\.?\s*)?[0-9A-Za-z][0-9A-Za-z\-]{5,}$/i.test(s)) add(norm(s.replace(/^No[:：.]?\s*/i, ''))); });
     (r.texts || []).forEach(t => {
       const s = String(t || ''), m = s.match(/No\.?\s*([\d,，、\s]+)/i);
@@ -74,18 +75,12 @@
     if (!want) return [];
     const idFields = c => [c.orderId, c.procOrderId, c.customerOrderId, c.受注ID, c.customerManagementNo, c.managementNo, c.orderNo]
       .map(normalizeText).filter(Boolean);
-    const textFields = c => (String(c.items || '').split(' / ').map(t => segOrderNo(t)).map(normalizeText).filter(Boolean));
     let hits = (candidates || []).filter(c => c.carrier === 'sagawa' && idFields(c).includes(want));
-    if (!hits.length) {
-      hits = (candidates || []).filter(c => c.carrier === 'sagawa' && String(c.items || '').split(' / ').some(t => {
-        const v = segOrderNo(t); return v && normalizeText(v) === want;
-      }));
-    }
     if (hits.length) return hits;
 
     hits = (candidates || []).filter(c => c.carrier === 'sagawa' && idFields(c).some(v => v === want));
     if (!hits.length) {
-      hits = (candidates || []).filter(c => c.carrier === 'sagawa').filter(c => [...idFields(c), ...textFields(c)].some(v => {
+      hits = (candidates || []).filter(c => c.carrier === 'sagawa').filter(c => idFields(c).some(v => {
         if (Math.max(v.length, want.length) < 10) return false;
         return v.startsWith(want) || want.startsWith(v);
       }));

@@ -1139,28 +1139,32 @@ function check(code) {
   afterChange();
 }
 // まとまるくんの検品シートの注文：送り状を読んだら、その受注番号の送り状か確かめる
-//   USくんの送り状：お客様管理番号＝受注番号。Robot-inのデータから作った送り状：ヤマトは記事、佐川は品名2「No:受注番号」
+//   USくんの送り状：お客様管理番号＝受注番号。Robot-inのデータから作った送り状：ヤマトは記事、佐川はお客様管理番号に受注番号
 const ordKey = v => ShipKeys.orderKey(v);
 function shipOrderKeys(d){
   const ks = new Set([ordKey(d.orderNo)]);
-  String(d.items || '').split(' / ').forEach(t => { const v = segOrderNo(t); if (v) ks.add(ordKey(v)); });
+  if (d.carrier !== 'sagawa') {
+    String(d.items || '').split(' / ').forEach(t => { const v = segOrderNo(t); if (v) ks.add(ordKey(v)); });
+  }
   (d.keys || []).forEach(k => ks.add(String(k)));
   ks.delete(''); return ks;
 }
 function shipOrderMatch(orderNo, d){
   const want = normalizeText(orderNo);
   if (!want) return false;
-  // 第1優先：佐川CSVの品名2またはお客様管理番号と受注IDが完全一致
+  // 第1優先：お客様管理番号と受注番号または受注IDが完全一致
   const orderIdCandidates = [
     d.orderId, d.procOrderId, d.customerOrderId, d.受注ID, d.orderNo,
     d.customerManagementNo, d.managementNo
   ].map(normalizeText).filter(Boolean);
   if (orderIdCandidates.some(id => id === want)) return true;
 
-  // 品名2の「No:...」からも受注IDを取り出して完全一致する
-  for (const t of String(d.items || '').split(' / ')) {
-    const v = segOrderNo(t);
-    if (v && normalizeText(v) === want) return true;
+  // 佐川は品名欄の文字数制限で受注番号が切れるため、品名からは照合しない
+  if (d.carrier !== 'sagawa') {
+    for (const t of String(d.items || '').split(' / ')) {
+      const v = segOrderNo(t);
+      if (v && normalizeText(v) === want) return true;
+    }
   }
 
   // 第2優先：受注番号の完全一致、その後10文字以上の前方一致

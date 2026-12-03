@@ -59,9 +59,13 @@
         const trk = clean(r[cTrk]).replace(/[^0-9]/g, ''); if (trk.length < 10) return;
         // e飛伝で削除した送り状：保存しない。保存済みなら取り消しにする（作り直したときに古い送り状を使わないため）
         if (cDel >= 0 && clean(r[cDel]) && clean(r[cDel]) !== '0') { deleted.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '' }); return; }
+        const texts = cTexts.map(i => clean(r[i])).filter(Boolean);
+        // 品名欄は文字数制限で受注番号が切れるため、照合キーには使わない。
+        // お客様管理番号（e飛伝の管理番号欄）の完全な受注番号だけを使う。
+        const orderNo = cOrder >= 0 ? clean(r[cOrder]) : '';
         out.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '', name: cName >= 0 ? clean(r[cName]) : '',
           tel:cTel >= 0 ? clean(r[cTel]) : '', zip:cZip >= 0 ? clean(r[cZip]) : '',
-          orderNo: cOrder >= 0 ? clean(r[cOrder]) : '', type: cType >= 0 ? clean(r[cType]) : '', texts: cTexts.map(i => clean(r[i])).filter(Boolean), file:fileName });
+          orderNo, type: cType >= 0 ? clean(r[cType]) : '', texts, file:fileName });
       });
     } else {
       rows.forEach(r => {
