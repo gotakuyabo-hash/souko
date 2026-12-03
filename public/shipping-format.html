@@ -3530,28 +3530,44 @@ function getShipTargets() {
   getOrderNosInSheetOrder().forEach(no => {
     const y = findRowByOrder(yRows, no);
     if (y) {
-      out.push({ no, dest: 'yamato', from: 'yamato', name: normText(y[B2.NAME]), zip: normText(y[B2.ZIP]),
-        addr: normText(y[B2.ADDR]), item: normText(y[B2.ITEM1]), type: String(y[B2.TYPE] || '').trim().toUpperCase(),
-        hasDate: !!normText(y[B2.DELIV_DATE]) || !!normText(y[B2.TIME]) });
+      const yType = String(y[B2.TYPE] || '').trim().toUpperCase();
+      out.push({
+        no, dest: 'yamato', from: 'yamato', name: normText(y[B2.NAME]), zip: normText(y[B2.ZIP]),
+        addr: normText(y[B2.ADDR]), item: normText(y[B2.ITEM1]), type: yType,
+        isNekopos: NEKOPOS_TYPES.has(yType),
+        hasDate: !!normText(y[B2.DELIV_DATE]) || !!normText(y[B2.TIME])
+      });
       return;
     }
     const s = findRowByOrder(sRows, no);
     if (!s) return;
     const toYamato = oki.enabled && okiNos.has(no);
-    out.push({ no, dest: toYamato ? 'yamato' : 'sagawa', from: 'sagawa', name: normText(s[SG.NAME1]), zip: normText(s[SG.ZIP]),
+    const sType = toYamato ? (oki.invoiceType !== 'auto' ? oki.invoiceType : (template ? String(template[B2.TYPE]).trim() : '0') || '0') : '';
+    out.push({
+      no, dest: toYamato ? 'yamato' : 'sagawa', from: 'sagawa', name: normText(s[SG.NAME1]), zip: normText(s[SG.ZIP]),
       addr: normText([s[SG.ADDR1], s[SG.ADDR2], s[SG.ADDR3]].map(v => v || '').join('')), item: normText(s[SG.ITEM1]),
-      type: toYamato ? (oki.invoiceType !== 'auto' ? oki.invoiceType : (template ? String(template[B2.TYPE]).trim() : '0') || '0') : '',
-      hasDate: /^\d{8}$/.test(normText(s[SG.DATE])) || (!!normText(s[SG.TIME]) && normText(s[SG.TIME]) !== '00'), oki: toYamato });
+      type: sType,
+      isNekopos: NEKOPOS_TYPES.has(sType),
+      hasDate: /^\d{8}$/.test(normText(s[SG.DATE])) || (!!normText(s[SG.TIME]) && normText(s[SG.TIME]) !== '00'), oki: toYamato
+    });
   });
   return out;
 }
 
 // 出力時に送り状種類ごとの制限を適用する
 function applyTypeOverride(row, oNum, who, warnLines) {
-  if (typeOverrides.has(oNum)) row[B2.TYPE] = typeOverrides.get(oNum);
+  const origType = String(row[B2.TYPE] || '').trim().toUpperCase();
+  if (NEKOPOS_TYPES.has(origType)) {
+    if (typeOverrides.has(oNum) && typeOverrides.get(oNum) !== origType) {
+      warnLines.push(`・${who}：ネコポスは送り状種類の変更対象外のため「${typeName(origType)}」のまま維持しました`);
+    }
+  } else if (typeOverrides.has(oNum)) {
+    row[B2.TYPE] = typeOverrides.get(oNum);
+  }
   const type = String(row[B2.TYPE] || '').trim().toUpperCase();
   if (NEKOPOS_TYPES.has(type) && (normText(row[B2.DELIV_DATE]) || normText(row[B2.TIME]))) {
-    row[B2.DELIV_DATE] = ''; row[B2.TIME] = '';
+    row[B2.DELIV_DATE] = '';
+    row[B2.TIME] = '';
     warnLines.push(`・${who}：ネコポスは日時指定できないため、指定日・時間帯を外しました`);
   }
   while (row.length <= B2.DROP_LOC) row.push('');
@@ -3577,9 +3593,9 @@ function renderCheckSection() {
   if (!enB) return;
   const targets = getAllOrderRows().length ? getShipTargets() : [];
   const ids = new Set(targets.map(t => t.no));
-  // 読み込み直しなどで無くなった注文の設定は消す
   [addrEdits, typeOverrides].forEach(m => [...m.keys()].forEach(k => { if (!ids.has(k)) m.delete(k); }));
   [...addrChecked].forEach(k => { if (!ids.has(k)) addrChecked.delete(k); });
+  targets.forEach(t => { if (t.isNekopos) typeOverrides.delete(t.no); });
   document.getElementById('checkEmpty').classList.toggle('hidden', targets.length > 0);
   if (isAddrConvertOn()) prefetchZips(targets.filter(t => t.addr && !hasJapanese(t.addr)).map(t => zip7Of(t.zip)));
   renderEnBlock(enB, targets);
@@ -3587,7 +3603,6 @@ function renderCheckSection() {
   if (jpB) renderJpBlock(jpB, targets);
 }
 
-// ===== 英語住所 =====
 function enItems(targets) {
   const on = isAddrConvertOn();
   return targets.filter(t => t.addr && !hasJapanese(t.addr)).map(t => {
@@ -3600,6 +3615,7 @@ function enItems(targets) {
     return { ...t, loc, text, split, need, edited: addrEdits.has(t.no) };
   });
 }
+
 function renderEnBlock(box, targets) {
   const items = enItems(targets);
   box.classList.toggle('hidden', !items.length);
@@ -3614,16 +3630,16 @@ function renderEnBlock(box, targets) {
     html += `<p class="chk-note">住所欄を直して Enter で次へ進みます。英語のまま入れても、郵便番号から町名まで日本語にし直します。直した内容はCSVにだけ使い、元のCSVは変えません。</p><div class="chk-list">`
       + items.map(i => {
         const z7 = zip7Of(i.zip), zc = zipTownCache.get(z7), info = lookupZip(i.zip);
-        const hint = zc ? `〒${i.zip}　${zc.pref}${zc.city}${zc.towns.map(x => x.town).filter(t => t && !/以下/.test(t)).slice(0, 3).join('・')}`
-          : zipPending.has(z7) ? `〒${i.zip}　調べています…`
-          : info ? `〒${i.zip}　${info.pref}${info.city}` : `〒${i.zip}（郵便番号から住所が見つかりません）`;
+        const hint = zc ? `〒${i.zip} ${zc.pref}${zc.city}${zc.towns.map(x => x.town).filter(t => t && !/以下/.test(t)).slice(0, 3).join('・')}`
+          : zipPending.has(z7) ? `〒${i.zip} 調べています…`
+          : info ? `〒${i.zip} ${info.pref}${info.city}` : `〒${i.zip}（郵便番号から住所が見つかりません）`;
         const f = i.split.fields;
         const split = i.dest === 'yamato'
-          ? `ヤマト${i.oki ? '（沖縄・佐川から書き換え）' : ''}：${escapeHtml(f[0])}${f[1] ? '　／　建物名欄：' + escapeHtml(f[1]) : ''}${f[2] ? '　／　会社名欄：' + escapeHtml(f.slice(2).filter(Boolean).join(' ')) : ''}`
-          : `佐川：${f.filter(Boolean).map(escapeHtml).join('　／　')}`;
+          ? `ヤマト${i.oki ? '（沖縄・佐川から書き換え）' : ''}：${escapeHtml(f[0])}${f[1] ? ' ／ 建物名欄：' + escapeHtml(f[1]) : ''}${f[2] ? ' ／ 会社名欄：' + escapeHtml(f.slice(2).filter(Boolean).join(' ')) : ''}`
+          : `佐川：${f.filter(Boolean).map(escapeHtml).join(' ／ ')}`;
         const warns = [i.loc.warn, !hasJapanese(i.text) ? '日本語になっていません' : '', i.split.overflow ? '住所が長く、末尾が入りきりません' : ''].filter(Boolean);
         const cls = 'en-row' + (i.need ? ' is-need' : '') + (addrChecked.has(i.no) ? ' is-ok' : '');
-        return `<div class="${cls}">
+        return `<div class="${cls}" data-no="${escapeHtml(i.no)}">
           <div class="who"><b>${escapeHtml(orderLabel(i.no))}</b><br>${escapeHtml(i.name)}</div>
           <div><div class="en-src">元：${escapeHtml(i.addr)}</div><div class="en-src">${escapeHtml(hint)}</div>
             <input class="en-in" data-no="${escapeHtml(i.no)}" value="${escapeHtml(i.text)}" enterkeyhint="next" aria-label="お届け先住所">
@@ -3640,14 +3656,19 @@ function renderEnBlock(box, targets) {
 }
 function enFocus(no) {
   const el = no && document.querySelector(`#enBlock .en-in[data-no="${CSS.escape(no)}"]`);
-  if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); el.scrollIntoView({ block: 'nearest' }); }
+  if (el) {
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+    el.scrollIntoView({ block: 'nearest' });
+  }
 }
 function enNext(no) {
   const nos = enItems(getShipTargets()).map(i => i.no), k = nos.indexOf(no);
   return nos.slice(k + 1).find(n => !addrChecked.has(n)) || nos.find(n => !addrChecked.has(n)) || null;
 }
 function enApply(no, value, markChecked) {
-  const t = getShipTargets().find(x => x.no === no); if (!t) return;
+  const t = getShipTargets().find(x => x.no === no);
+  if (!t) return;
   let v = normText(value);
   const cur = enItems([t])[0];
   if (v && v !== cur.text) {
@@ -3657,33 +3678,58 @@ function enApply(no, value, markChecked) {
   if (markChecked) addrChecked.add(no);
   renderCheckSection();
 }
-document.addEventListener('click', e => {
-  const t = e.target;
-  if (t.id === 'enToggle') {
-    enOpen = !enOpen; renderCheckSection();
-    if (enOpen) { const f = enItems(getShipTargets()).find(i => i.need); enFocus(f && f.no); }
-    return;
-  }
-  if (t.classList.contains('en-ok')) {
-    const no = t.dataset.no;
-    if (addrChecked.has(no)) { addrChecked.delete(no); renderCheckSection(); return; }
-    const inp = document.querySelector(`#enBlock .en-in[data-no="${CSS.escape(no)}"]`);
-    enApply(no, inp ? inp.value : '', true); enFocus(enNext(no));
-  } else if (t.classList.contains('en-reset')) {
-    addrEdits.delete(t.dataset.no); addrChecked.delete(t.dataset.no);
-    renderCheckSection(); enFocus(t.dataset.no); toast('自動変換に戻しました');
-  }
-});
-document.addEventListener('keydown', e => {
-  const t = e.target;
-  if (e.key === 'Enter' && t.classList && t.classList.contains('en-in') && !e.isComposing) {
-    e.preventDefault(); const no = t.dataset.no; enApply(no, t.value, true); enFocus(enNext(no));
-  }
-});
-document.addEventListener('change', e => {
-  const t = e.target;
-  if (t.classList && t.classList.contains('en-in')) enApply(t.dataset.no, t.value, false);
-});
+
+if (!window.__enBlockBound) {
+  window.__enBlockBound = true;
+  document.addEventListener('click', e => {
+    const t = e.target;
+    if (t.id === 'enToggle') {
+      enOpen = !enOpen;
+      renderCheckSection();
+      if (enOpen) {
+        const f = enItems(getShipTargets()).find(i => i.need);
+        enFocus(f && f.no);
+      }
+      return;
+    }
+    const row = t.closest('.en-row');
+    if (!row) return;
+    const no = row.dataset.no;
+    if (t.classList.contains('en-ok')) {
+      if (addrChecked.has(no)) {
+        addrChecked.delete(no);
+        renderCheckSection();
+        return;
+      }
+      const inp = row.querySelector('.en-in');
+      enApply(no, inp ? inp.value : '', true);
+      const nextNo = enNext(no);
+      if (nextNo) enFocus(nextNo);
+      else toast('英語住所の確認がすべて完了しました');
+    } else if (t.classList.contains('en-reset')) {
+      addrEdits.delete(no);
+      addrChecked.delete(no);
+      renderCheckSection();
+      enFocus(no);
+      toast('自動変換に戻しました');
+    }
+  });
+  document.addEventListener('keydown', e => {
+    const t = e.target;
+    if (e.key === 'Enter' && t.classList && t.classList.contains('en-in') && !e.isComposing) {
+      e.preventDefault();
+      const no = t.dataset.no;
+      enApply(no, t.value, true);
+      const nextNo = enNext(no);
+      if (nextNo) enFocus(nextNo);
+      else toast('英語住所の確認がすべて完了しました');
+    }
+  });
+  document.addEventListener('change', e => {
+    const t = e.target;
+    if (t.classList && t.classList.contains('en-in')) enApply(t.dataset.no, t.value, false);
+  });
+}
 
 function sagawaDataHeader() {
   const f = uploadedFiles.find(item => item.type === 'sagawa');
@@ -3693,7 +3739,10 @@ function sagawaDataHeader() {
 /* ---------- トータルピックリスト ---------- */
 // 画面のピックリスト（＝zaicoに送った並び順）を、そのまま100×150mmで印刷する。zaicoに入っていない行もピックは必要なので全部出す
 window.openTotalPickList = () => {
-  if (!pickGroups.length || pickStale) { alert('先に「ピック数を算出」を押してください。'); return; }
+  if (!pickGroups.length || pickStale) {
+    alert('先に「ピック数を算出」を押してください。');
+    return;
+  }
   syncInputs();
   if (!lastZaicoSend && !confirm('まだzaicoに出庫指示を送信していません。\n（送信後に印刷すると、伝票番号とzaico未登録の商品がリストに出ます）\n\nこのまま印刷しますか？')) return;
   const z = lastZaicoSend;
@@ -3702,18 +3751,17 @@ window.openTotalPickList = () => {
   const totalPick = pickGroups.reduce((s, g) => s + g.pickCount, 0);
   const rows = pickGroups.map((g, i) => {
     const notes = [];
-    if (g.skus.some(s => s.fromSet)) notes.push('セットの中身：' + [...new Set(g.skus.filter(s => s.fromSet).map(s => s.setName))].join('、'));
+    if (g.skus.some(s => s.fromSet)) notes.push(escapeHtml('セットの中身：' + [...new Set(g.skus.filter(s => s.fromSet).map(s => s.setName))].join('、')));
     if (g.skus.length > 1) notes.push(`${g.skus.length}SKU合算`);
-    if (g.shelfConflict) notes.push('棚番が食い違い：' + [...new Set(g.skus.map(s => s.shelfNumber).filter(Boolean))].join(' / '));
+    if (g.shelfConflict) notes.push(escapeHtml('棚番が食い違い：' + [...new Set(g.skus.map(s => s.shelfNumber).filter(Boolean))].join(' / ')));
     if (!g.barcode || !g.shelfNumber) notes.push('<b>zaico未送信</b>');
     else if (z && z.failedBarcodes.has(String(g.barcode))) notes.push('<b>zaico未登録</b>');
     const skuTxt = [...new Set(g.skus.map(s => s.fromSet ? s.setCode : s.skuCode).filter(Boolean))].join(', ');
-    const multi = g.pickCount >= 2;
-    const qty = multi ? `<span class="qty-multi">${g.pickCount}</span>` : `${g.pickCount}`;
+    const qty = g.pickCount >= 2 ? `<span class="qty-multi">${g.pickCount}</span>` : `${g.pickCount}`;
     return `<tr>
       <td class="c"><div class="box"></div><div class="no">${i + 1}</div></td>
       <td class="shelf">${escapeHtml(g.shelfNumber) || '<span class="none">棚番なし</span>'}</td>
-      <td><div class="nm">${escapeHtml(g.productName)}</div><div class="sub">${escapeHtml(skuTxt)}${g.barcode ? `　JAN ${escapeHtml(g.barcode)}` : ''}</div>${notes.length ? `<div class="note">${notes.join('／')}</div>` : ''}</td>
+      <td><div class="nm">${escapeHtml(g.productName)}</div><div class="sub">${escapeHtml(skuTxt)}${g.barcode ? ` JAN ${escapeHtml(g.barcode)}` : ''}</div>${notes.length ? `<div class="note">${notes.join('／')}</div>` : ''}</td>
       <td class="c qty">${qty}</td>
     </tr>`;
   }).join('');
@@ -3750,13 +3798,19 @@ window.openTotalPickList = () => {
       <thead><tr><th style="width:9%">確認</th><th style="width:20%">棚番</th><th style="text-align:left">商品名 / SKU / JAN</th><th style="width:13%">数</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    <div class="foot">合計 <b>${totalPick}</b>　担当：＿＿＿＿　確認：＿＿＿＿</div>
-    <script>window.onload = function() { setTimeout(() => window.print(), 400); };<\/script>
+    <div class="foot">合計 <b>${totalPick}</b> 担当：＿＿＿＿ 確認：＿＿＿＿</div>
   </body></html>`;
   const w = window.open('', '_blank');
-  if (!w) { alert('ポップアップがブロックされました。ブラウザでこのページのポップアップを許可してください。'); return; }
+  if (!w) {
+    alert('ポップアップがブロックされました。ブラウザでこのページのポップアップを許可してください。');
+    return;
+  }
   w.document.write(html);
   w.document.close();
+  setTimeout(() => {
+    w.focus();
+    w.print();
+  }, 300);
 };
 
 /* ---------- 検品シートのQR（スマホで読むと梱包チェックページが開く） ----------
