@@ -168,6 +168,7 @@ let draggedIndex = null;
 window.addEventListener('DOMContentLoaded', () => {
   initDropZone();
   initBulkDrop();
+  initCustomerNameStorage();
   initOkiSettings();
   initAddrSetting();
   updateAccumulatedData(false);
@@ -187,6 +188,17 @@ function toast(msg) {
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function initCustomerNameStorage() {
+  const inputEl = document.getElementById('customerNameInput');
+  if (!inputEl) return;
+  let saved = null;
+  try { saved = localStorage.getItem('zaico_customer_name'); } catch (e) {}
+  inputEl.value = saved !== null ? saved : "受注一括出荷";
+  inputEl.addEventListener('input', () => {
+    try { localStorage.setItem('zaico_customer_name', inputEl.value); } catch (e) {}
+  });
 }
 
 window.switchTab = (tabId) => {
@@ -327,6 +339,8 @@ function updateButtons() {
   setBtn('yamatoBtn', hasOrder && (yCount > 0 || okiConvertible), 'yamatoHint', yHint);
   setBtn('ehidenBtn', hasOrder && sCount > 0, 'sagawaHint', !hasOrder ? '受注CSVが必要です' : (!sCount ? '佐川CSVが必要です' : (okiOn && okiCount ? `沖縄 ${okiCount}件はヤマトへ` : '')));
   setBtn('calcPickBtn', hasOrder, 'calcHint', hasOrder ? (pickStale ? '受注が変わったので再計算してください' : '') : '受注CSVが必要です');
+  const canSend = pickGroups.length > 0 && !pickStale;
+  setBtn('zaicoBtn', canSend, 'zaicoHint', canSend ? `${pickGroups.filter(g => g.barcode && g.shelfNumber).length}明細` : '先にピック数を算出してください');
 }
 function setBtn(id, enabled, hintId, hint) {
   document.getElementById(id).disabled = !enabled;
@@ -1023,6 +1037,90 @@ window.saveAllOrderPickItems = async () => {
   renderPickSection();
   updateButtons();
   alert(`保存しました。\n保存: ${ok} SKU\n未保存（棚番またはSKUなし）: ${skipped} SKU`);
+};
+
+window.sendToZaico = async () => {
+  if (!pickGroups.length || pickStale) { alert('先に「ピック数を算出」を押してください。'); return; }
+  const inputEl = document.getElementById('customerNameInput');
+  const customerName = (inputEl ? inputEl.value.trim() : '') || '受注一括出荷';
+
+  syncInputs();
+  const validItems = [];
+  const notSent = [];
+  const notSentItems = [];
+  pickGroups.forEach(g => {
+    if (!g.barcode || !g.shelfNumber) {
+      const lack = [!g.barcode ? 'バーコード' : '', !g.shelfNumber ? '棚番' : ''].filter(Boolean).join('・');
+      notSent.push(`・${g.productName || g.skus[0].skuCode || '（名前なし）'}（ピック数 ${g.pickCount}）：${lack}がありません`);
+      notSentItems.push({ barcode: g.barcode || '', productName: g.productName || g.skus[0].skuCode || '（名前なし）', shelfNumber: g.shelfNumber || '', pickCount: g.pickCount, skuCodes: g.skus.filter(s => !s.fromSet).map(s => s.skuCode).filter(Boolean), reason: `${lack}がないため送信していません` });
+      return;
+    }
+    const mult = g.uniformMultiplier ? (g.skus[0].multiplier || 1) : 1;
+    validItems.push({
+      barcode: g.barcode,
+      productName: g.productName,
+      orderQty: g.uniformMultiplier ? g.orderQty : g.pickCount,
+      multiplier: mult,
+      shelfNumber: g.shelfNumber,
+      pickCount: g.pickCount,
+      inventoryId: zaicoIdForGroup(g),
+      status: "REGISTERED"
+    });
+  });
+
+  if (!validItems.length) { alert('送信できる明細がありません。\nバーコードと棚番の両方が入っている行だけが送信されます。\n\n' + notSent.join('\n')); return; }
+  if (!confirm(`取引先「${customerName}」として、画面の並び順で ${validItems.length} 明細をzaicoに送信しますか？${notSent.length ? `\n\n※次の ${notSent.length} 行はzaicoに送られませんが、このまま送信してOKです。\n（出荷作業はふだん通り続けてください。あとで「zaico出庫履歴」タブから送れます）\n${notSent.join('\n')}` : ''}`)) return;
+
+  const btn = document.getElementById('zaicoBtn');
+  btn.disabled = true;
+  document.getElementById('zaicoHint').textContent = '送信中…';
+  try {
+    const idToken = await zaicoIdToken();
+    const res = await fetch(URL_CREATE_SHIPMENT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: validItems, customerName, idToken })
+    });
+    const data = await res.json();
+    if (data.success) {
+      const failures = pickZaicoFailures(data, validItems);
+      const registered = Number(data.count);
+      const hasCount = !isNaN(registered) && data.count !== undefined && data.count !== null;
+      const unknownGap = !failures.length && hasCount && registered < validItems.length ? validItems.length - registered : 0;
+
+      let msg = `zaicoに出庫指示を登録しました。\n伝票番号: ${data.slipNum}（${hasCount ? registered : validItems.length}明細）`;
+      if (failures.length) {
+        msg += `\n\n【zaicoに登録できなかった商品 ${failures.length}件】\nzaicoに商品がない（マスタなし）などの理由です。\n▶ 出荷作業はこのまま続けてOKです。この画面で送り直したり、手で出庫したりしないでください。\n▶「zaico出庫履歴」タブに未対応として残したので、あとで担当者がその商品だけ送り直します。\n`;
+        msg += failures.map(f => `・${f.productName || '（商品名不明）'}${f.barcode ? `／バーコード ${f.barcode}` : ''}${f.shelfNumber ? `／棚番 ${f.shelfNumber}` : ''}${f.pickCount !== '' ? `／ピック数 ${f.pickCount}` : ''}${f.reason ? `（${f.reason}）` : ''}`).join('\n');
+      } else if (unknownGap) {
+        msg += `\n\n【注意】送信した ${validItems.length} 明細のうち ${unknownGap} 明細が登録されていません。\nzaicoにない商品がある可能性があります。zaicoの伝票で、登録されていない商品を確認してください。`;
+      }
+      if (notSent.length) msg += `\n\n【送信しなかった行 ${notSent.length}件】（出荷作業はこのまま続けてOK）\n${notSent.join('\n')}`;
+      const saved = await saveZaicoLog(buildZaicoLog({ kind: 'success', customerName, slipNum: data.slipNum, validItems, notSentItems, failures, unknownGap, registered: hasCount ? registered : null }));
+      msg += saved ? '\n\n※この送信内容は「zaico出庫履歴」タブで確認できます。' : '\n\n※履歴の保存に失敗しました（送信自体は完了しています）。';
+      alert(msg);
+      showZaicoNextNote({ ok: true, slipNum: data.slipNum, problems: failures.length + notSent.length, unknownGap, saved });
+      recordZaicoSlip(data);
+      learnZaicoIds(data.inventoryIds);
+      toast(failures.length || unknownGap ? '登録できなかった商品があります（出荷は続けてOK）' : 'zaicoに送信しました');
+      if (failures.length) console.warn('zaicoに登録できなかった商品', failures);
+    } else {
+      const failures = pickZaicoFailures(data, validItems);
+      let msg = '送信できませんでした：' + (data.error || '');
+      if (failures.length) msg += `\n\n【登録できなかった商品】\n${failures.map(f => `・${f.productName || '（商品名不明）'}${f.barcode ? `／バーコード ${f.barcode}` : ''}${f.reason ? `（${f.reason}）` : ''}`).join('\n')}`;
+      const saved = await saveZaicoLog(buildZaicoLog({ kind: 'error', customerName, slipNum: data.slipNum || '', validItems, notSentItems, failures, errorMessage: data.error || '送信できませんでした' }));
+      if (saved) msg += '\n\n※この内容は「zaico出庫履歴」タブに記録しました。';
+      alert(msg);
+      showZaicoNextNote({ ok: false, saved });
+    }
+  } catch (err) {
+    console.error(err);
+    await saveZaicoLog(buildZaicoLog({ kind: 'network', customerName, slipNum: '', validItems, notSentItems, failures: [], errorMessage: '通信エラー：' + err.message }));
+    alert('通信エラーが発生しました：' + err.message + '\n\nzaico側に登録されたかどうか分からないため、続けて送り直さないでください（二重に出庫される可能性があります）。\n担当者がzaicoの出庫一覧を確認します。（この内容は「zaico出庫履歴」タブに記録しました）');
+    showZaicoNextNote({ ok: false, network: true, saved: true });
+  } finally {
+    updateButtons();
+  }
 };
 
 /* ---------- zaico送信 ---------- */
