@@ -164,7 +164,7 @@ let stockHoldSet = new Set();
 let stockHoldAlerts = [];
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
-let orderSortState = { col: null, asc: true };
+let orderSortState = { col: 'orderDate', asc: true, secondary: null, secondaryAsc: true };
 let masterItemsCache = [];
 let masterRendered = [];
 let draggedIndex = null;
@@ -284,7 +284,7 @@ window.resetAllData = () => {
   uploadedFiles = [];
   pickGroups = []; pickMeta = null; pickStale = false;
   stockAllocationReady = false; stockAllocationStale = true; stockHoldSet = new Set(); stockHoldAlerts = [];
-  orderSortState = { col: null, asc: true };
+  orderSortState = { col: 'orderDate', asc: true, secondary: null, secondaryAsc: true };
   updateAccumulatedData(false);
   toast('リセットしました');
 };
@@ -296,6 +296,7 @@ function getAllSagawaRows() { return uploadedFiles.filter(f => f.type === 'sagaw
 function updateAccumulatedData(dataChanged) {
   if (dataChanged && pickGroups.length > 0) pickStale = true;
   if (dataChanged) { stockAllocationStale = true; stockAllocationReady = false; stockHoldSet = new Set(); stockHoldAlerts = []; }
+  applyOrderSort();
   renderSources();
   renderOrderSection();
   updateButtons();
@@ -505,13 +506,12 @@ function renderOrderSection() {
   document.getElementById('shipNotice').innerHTML = notice;
 
   ['sortAB', 'sortAF', 'sortOrderDate'].forEach(id => document.getElementById(id)?.classList.remove('on'));
-  if (orderSortState.col !== null) {
-    const id = orderSortState.col === 27 ? 'sortAB' : orderSortState.col === 31 ? 'sortAF' : 'sortOrderDate';
-    document.getElementById(id)?.classList.add('on');
-  }
-  document.getElementById('sortAB').textContent = 'AB列（メモ1）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
-  document.getElementById('sortAF').textContent = 'AF列（商品名）' + (orderSortState.col === 31 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
-  document.getElementById('sortOrderDate').textContent = '受注日時（古い順）' + (orderSortState.col === 'orderDate' ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
+  document.getElementById('sortOrderDate')?.classList.add('on');
+  if (orderSortState.secondary === 27) document.getElementById('sortAB')?.classList.add('on');
+  if (orderSortState.secondary === 31) document.getElementById('sortAF')?.classList.add('on');
+  document.getElementById('sortAB').textContent = 'AB列（メモ1）' + (orderSortState.secondary === 27 ? (orderSortState.secondaryAsc ? ' ▲' : ' ▼') : '');
+  document.getElementById('sortAF').textContent = 'AF列（商品名）' + (orderSortState.secondary === 31 ? (orderSortState.secondaryAsc ? ' ▲' : ' ▼') : '');
+  document.getElementById('sortOrderDate').textContent = '受注日時（基本・' + (orderSortState.asc ? '古い' : '新しい') + '順）' + (orderSortState.asc ? ' ▲' : ' ▼');
 
   renderOrderPreview();
   renderCheckSection();
@@ -520,37 +520,24 @@ function renderOrderSection() {
 window.sortOrderRowsByCol = (colIndex) => {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   if (!orderFiles.length) return;
-  if (orderSortState.col === colIndex) orderSortState.asc = !orderSortState.asc;
-  else { orderSortState.col = colIndex; orderSortState.asc = true; }
-
-  orderFiles.forEach(file => {
-    const groups = new Map();
-    file.rows.forEach(row => {
-      const no = row[COL.ORDER] !== undefined ? String(row[COL.ORDER]) : '';
-      if (!groups.has(no)) groups.set(no, []);
-      groups.get(no).push(row);
-    });
-    const arr = Array.from(groups.values());
-    arr.sort((a, b) => {
-      const va = a[0][colIndex] !== undefined ? String(a[0][colIndex]) : '';
-      const vb = b[0][colIndex] !== undefined ? String(b[0][colIndex]) : '';
-      const c = va.localeCompare(vb, 'ja', { numeric: true });
-      return orderSortState.asc ? c : -c;
-    });
-    file.rows = arr.flat();
-  });
+  if (orderSortState.secondary === colIndex) orderSortState.secondaryAsc = !orderSortState.secondaryAsc;
+  else { orderSortState.secondary = colIndex; orderSortState.secondaryAsc = true; }
+  applyOrderSort();
   renderOrderSection();
 };
 
 window.sortOrderRowsByDate = () => {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   if (!orderFiles.length) return;
-  if (orderSortState.col === 'orderDate') orderSortState.asc = !orderSortState.asc;
-  else { orderSortState.col = 'orderDate'; orderSortState.asc = true; }
+  orderSortState.asc = !orderSortState.asc;
+  applyOrderSort();
+  renderOrderSection();
+};
 
+function applyOrderSort() {
+  const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   orderFiles.forEach(file => {
     const dateIdx = findOrderDateHeaderIndex(file.header);
-    if (dateIdx < 0) return;
     const groups = new Map();
     file.rows.forEach(row => {
       const no = row[COL.ORDER] !== undefined ? String(row[COL.ORDER]) : '';
@@ -559,17 +546,24 @@ window.sortOrderRowsByDate = () => {
     });
     const arr = Array.from(groups.values());
     arr.sort((a, b) => {
-      const da = parseOrderDateMs(a[0][dateIdx]);
-      const db = parseOrderDateMs(b[0][dateIdx]);
-      if (da == null && db != null) return 1;
-      if (da != null && db == null) return -1;
-      if (da == null && db == null) return 0;
-      return orderSortState.asc ? da - db : db - da;
+      if (dateIdx >= 0) {
+        const da = parseOrderDateMs(a[0][dateIdx]);
+        const db = parseOrderDateMs(b[0][dateIdx]);
+        if (da == null && db != null) return 1;
+        if (da != null && db == null) return -1;
+        if (da != null && db != null && da !== db) return orderSortState.asc ? da - db : db - da;
+      }
+      if (orderSortState.secondary !== null) {
+        const va = a[0][orderSortState.secondary] !== undefined ? String(a[0][orderSortState.secondary]) : '';
+        const vb = b[0][orderSortState.secondary] !== undefined ? String(b[0][orderSortState.secondary]) : '';
+        const c = va.localeCompare(vb, 'ja', { numeric: true });
+        if (c !== 0) return orderSortState.secondaryAsc ? c : -c;
+      }
+      return 0;
     });
     file.rows = arr.flat();
   });
-  renderOrderSection();
-};
+}
 
 function renderOrderPreview() {
   const all = getAllOrderRows();
