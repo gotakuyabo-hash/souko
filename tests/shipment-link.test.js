@@ -32,3 +32,18 @@ test('shipment No. extraction accepts No. text with or without parentheses', () 
     [10266, 10267, 10300]
   );
 });
+
+test('legacy Yamato CSV uses AG for the order number', () => {
+  const window = loadWindowScript('issued-csv.js');
+  const row = Array(33).fill('');
+  row[0] = 'A-COLUMN-VALUE';
+  row[1] = '0';
+  row[3] = '123456789012';
+  row[4] = '20261204';
+  row[32] = 'No:ABC-12345';
+
+  const result = window.IssuedCsv.fromRows([row], 'yamato.csv');
+
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0].orderNo, 'No:ABC-12345');
+});

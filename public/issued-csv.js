@@ -77,7 +77,8 @@
     } else {
       rows.forEach(r => {
         const trk = clean(r[3]).replace(/[^0-9]/g, ''); if (!/^\d{10,12}$/.test(trk)) return;
-        out.push({ carrier:'yamato', tracking:trk, date:issuedDate(r[4]), name:clean(r[15]), orderNo:clean(r[0]), type:clean(r[1]),
+        const orderNo = clean(r[32]) || clean(r[0]);
+        out.push({ carrier:'yamato', tracking:trk, date:issuedDate(r[4]), name:clean(r[15]), orderNo, type:clean(r[1]),
           texts:[26,27,28,29,30,31,32].map(i => clean(r[i])).filter(Boolean), file:fileName });
       });
     }
