@@ -31,11 +31,6 @@ main{ padding:12px 12px 140px; }
 .item .manual{ margin-top:6px; font-size:14px; padding:8px 12px; border-radius:8px; border:1px solid var(--warn); background:#fff8e8; color:#7a4d00; }
 .allok{ display:none; text-align:center; background:var(--ok); color:#fff; border-radius:12px; padding:18px; font-size:26px; font-weight:700; margin-bottom:12px; }
 .allok.show{ display:block; }
-.zaico-status-box{ margin-top:10px; padding-top:8px; border-top:1px solid rgba(255,255,255,.55); font-size:14px; font-weight:400; }
-#zaicoStatus{ min-height:20px; word-break:break-word; }
-#zaicoStatus.zaico-error{ color:#fff; background:#c0392b; border-radius:8px; padding:8px; font-weight:700; }
-.zaico-status-box button{ margin:6px 3px 0; border:0; border-radius:8px; padding:8px 12px; background:#fff; color:#19633b; font-size:14px; font-weight:700; }
-.zaico-status-box button:disabled{ opacity:.65; cursor:not-allowed; }
 .foot{ position:fixed; left:0; right:0; bottom:0; background:#fff; border-top:1px solid var(--line); padding:10px 12px calc(10px + env(safe-area-inset-bottom)); z-index:6; }
 .foot .row{ display:flex; gap:8px; }
 .btn{ flex:1; font-size:17px; font-weight:700; padding:14px; border-radius:10px; border:none; background:var(--accent); color:#fff; }
@@ -95,7 +90,7 @@ main{ padding:12px 12px 140px; }
   <div class="bar"><i id="bar"></i></div>
 </header>
 <main>
-  <div class="allok" id="allok">✓ 梱包OK<div id="allokSub" style="font-size:14px;font-weight:400;margin-top:6px;">次の検品シートのQRを読むと、次の注文に進みます</div><div id="planNote" style="font-size:14px;font-weight:700;margin-top:6px;display:none"></div><button type="button" id="planRetry" style="display:none;margin-top:6px">もう一度、在庫を出庫する</button><div class="zaico-status-box"><div id="zaicoStatus">zaicoへ出庫送信の状態を確認しています</div><button type="button" id="zaicoSendBtn">zaicoへ出庫送信</button><button type="button" id="zaicoRetry" style="display:none">再試行</button></div></div>
+  <div class="allok" id="allok">✓ 梱包OK<div id="allokSub" style="font-size:14px;font-weight:400;margin-top:6px;">次の検品シートのQRを読むと、次の注文に進みます</div><div id="planNote" style="font-size:14px;font-weight:700;margin-top:6px;display:none"></div><button type="button" id="planRetry" style="display:none;margin-top:6px">もう一度、在庫を出庫する</button></div>
   <div id="matTag" style="display:none;margin:6px 0;padding:10px 12px;border-radius:10px;background:#fff3c4;border:3px solid #d68910;color:#5a3a00;font-weight:800;font-size:22px;text-align:center"></div>
   <div id="labelTag" style="display:none;margin:6px 0;padding:8px 10px;border-radius:8px;font-weight:700;font-size:14px"></div>
   <div id="holdBox" style="display:none;margin:6px 0"></div>
@@ -204,22 +199,7 @@ async function fetchZaicoMap() {
   writeLocal(o);
   return o;
 }
-const URL_COMPLETE_ZAICO_PACKING_SLIP = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiCompleteZaicoPackingSlip";
 const URL_LIST_ZAICO_INVENTORIES = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiListZaicoInventories";
-const URL_CREATE_ZAICO_PACKING_SLIP = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiCreateZaicoPackingSlip";
-let zaicoBusy = false;
-let zaicoSentKey = '';
-const zaicoSentKeys = new Set();
-let zaicoBusyKey = '';
-const zaicoStatusByKey = new Map();
-try {
-  const savedZaicoKeys = JSON.parse(localStorage.getItem('pack_zaico_sent_keys_v1') || '[]');
-  if (Array.isArray(savedZaicoKeys)) savedZaicoKeys.forEach(k => zaicoSentKeys.add(String(k)));
-} catch (_) {}
-function saveZaicoSentKey(k) {
-  zaicoSentKeys.add(k);
-  try { localStorage.setItem('pack_zaico_sent_keys_v1', JSON.stringify([...zaicoSentKeys].slice(-100))); } catch (_) {}
-}
 async function fillImagesFromList(o) {
   let page = 1, n = 0, seen = 0;
   // zaicoの関数はログインした人だけ使える。ログインのしるし（IDトークン）を付けて送る
@@ -269,7 +249,7 @@ onAuthStateChanged(auth, u => {
   authUser = u; authReadyResolve(); if (state.us && US.needLogin && u) usStart();
   // ログイン必須：ログインしていなければ画面を覆う（キャンセル済みの警告・送り状の照合にログインが要るため）
   const g = document.getElementById('loginGate'); if (g) g.style.display = u ? 'none' : 'flex';
-  if (u) { const n = document.getElementById('loginNote'); if (n) n.remove(); watchCancels(); watchProgress(); if (!state.us && state.order) checkOrderCanceled(); createZaicoPackingSlip(); }
+  if (u) { const n = document.getElementById('loginNote'); if (n) n.remove(); watchCancels(); watchProgress(); if (!state.us && state.order) checkOrderCanceled(); }
 });
 document.getElementById('gateLoginBtn').onclick = () => {
   document.getElementById('gateErr').textContent = '';
@@ -932,10 +912,9 @@ function render() {
   $('progress').textContent = `${done} / ${total} 点`;
   $('bar').style.width = total ? (done / total * 100) + '%' : '0';
   const allOk = state.items.length && state.items.every(x => x.scanned === x.qty);
-  if (allOk) { markPacked(); applyPackPlan(); createZaicoPackingSlip(); }
+  if (allOk) { markPacked(); applyPackPlan(); }
   renderDayProg();
   $('allok').classList.toggle('show', !!allOk);
-  renderZaicoStatus();
   // 指定資材（検品書のQRに入っているときだけ表示）
   const mt = $('matTag');
   mt.style.display = state.items.length && (state.mat || state.skus.length) ? '' : 'none';
@@ -1234,12 +1213,10 @@ function watchCancels(){
   onSnapshot(doc(db, 'settings', 'ship_holds'), snap => {
     HOLDS = (snap.exists() && snap.data().holds) || {};
     if (!state.us && state.items.length) render();
-    completeZaicoSlips();
   }, e => console.warn('ship_holds', e));
   onSnapshot(doc(db, 'settings', 'ship_cancels'), snap => {
     CXMAP = (snap.exists() && snap.data().keys) || {};
     if (!state.us && state.order && !state.canceled) checkOrderCanceled();
-    completeZaicoSlips();
   }, e => { console.warn('ship_cancels', e); cxWatching = false; });
 }
 /* ---------- 欠品で保留・出荷保留（settings/ship_holds） ----------
@@ -1254,7 +1231,7 @@ let HOLDS = {};
 let PROG = null, progWatching = false;
 function watchProgress(){
   if (progWatching || !authUser) return; progWatching = true;
-  onSnapshot(doc(db, 'packProgress', todayStr()), snap => { PROG = snap.exists() ? snap.data() : null; renderDayProg(); syncZaicoStatusFromProgress(); completeZaicoSlips(); },
+  onSnapshot(doc(db, 'packProgress', todayStr()), snap => { PROG = snap.exists() ? snap.data() : null; renderDayProg(); },
     e => { console.warn('packProgress', e); progWatching = false; });
 }
 /* ---------- 梱包で請求する商品（請求台帳の「梱包料を取り込む」で月ごとに集計） ----------
@@ -1345,7 +1322,6 @@ async function applyPackPlan() {
   } finally { state.planBusy = false; renderPlanNote(); }
 }
 document.addEventListener('click', e => { if (e.target && e.target.id === 'planRetry') { state.planErr = false; state.planMsg = ''; applyPackPlan(); } });
-document.addEventListener('click', e => { if (e.target && (e.target.id === 'zaicoRetry' || e.target.id === 'zaicoSendBtn')) createZaicoPackingSlip(true); });
 function markPacked(){
   if (state.us || !state.order || state.canceled || holdOf() || !authUser) return;
   const k = cxKey(state.order);
@@ -1358,216 +1334,6 @@ function markPacked(){
     .then(() => countMaterials())
     .then(() => countShukka())
     .catch(e => { console.warn('packProgress', e); state.doneWritten = ''; });
-}
-function zaicoPackingKey() {
-  const items = (state.items || [])
-    .filter(x => x && String(x.code || '').trim())
-    .map(x => ({ barcode: String(x.code).trim(), qty: Number(x.qty) || 1 }))
-    .sort((a, b) => a.barcode.localeCompare(b.barcode));
-  return `${cxKey(state.order)}|${JSON.stringify(items)}`;
-}
-
-function zaicoRecordFromProgress(key) {
-  if (!PROG) return null;
-  return (PROG.zaicoPackingSlips && PROG.zaicoPackingSlips[key]) || null;
-}
-
-function syncZaicoStatusFromProgress() {
-  if (!state.order || state.us) return;
-  const key = zaicoPackingKey();
-  const rec = zaicoRecordFromProgress(key);
-  if (!rec) return;
-  const current = zaicoStatusByKey.get(key);
-  if (zaicoBusy && zaicoBusyKey === key) return;
-  if (!current || current.type !== 'error') {
-    zaicoStatusByKey.set(key, {
-      type: 'success',
-      message: '✓ zaico出庫登録済み' + (rec.slipNum ? '（伝票番号 ' + String(rec.slipNum) + '）' : '（送信済み）')
-    });
-  }
-  renderZaicoStatus();
-}
-
-function renderZaicoStatus() {
-  const status = $('zaicoStatus');
-  const sendBtn = $('zaicoSendBtn');
-  const retryBtn = $('zaicoRetry');
-  if (!status || !sendBtn || !retryBtn) return;
-  status.className = '';
-  retryBtn.style.display = 'none';
-
-  const allOk = !!(state.items.length && state.items.every(x => x.scanned === x.qty));
-  if (allOk && hasUnregisteredPackItems()) {
-    status.textContent = '商品マスタ未登録の商品があるため、zaicoへ出庫しません';
-    status.className = '';
-    sendBtn.style.display = 'none';
-    sendBtn.disabled = true;
-    retryBtn.style.display = 'none';
-    return;
-  }
-  if (!allOk || state.us || state.canceled || holdOf()) {
-    sendBtn.style.display = 'none';
-    sendBtn.disabled = true;
-    status.textContent = '';
-    return;
-  }
-
-  if (!state.order) {
-    sendBtn.style.display = 'none';
-    return;
-  }
-  const key = zaicoPackingKey();
-  const rec = zaicoRecordFromProgress(key);
-  if (rec && !(zaicoStatusByKey.get(key) && zaicoStatusByKey.get(key).type === 'error')) {
-    zaicoStatusByKey.set(key, {
-      type: 'success',
-      message: '✓ zaico出庫登録済み' + (rec.slipNum ? '（伝票番号 ' + String(rec.slipNum) + '）' : '（送信済み）')
-    });
-  }
-  const s = zaicoStatusByKey.get(key);
-  sendBtn.style.display = 'inline-block';
-
-  if (zaicoBusy && zaicoBusyKey === key) {
-    status.textContent = 'zaicoへ出庫送信中…';
-    sendBtn.textContent = 'zaicoへ出庫送信中…';
-    sendBtn.disabled = true;
-  } else if (s && s.type === 'success') {
-    status.textContent = s.message;
-    sendBtn.textContent = '再送する';
-    sendBtn.disabled = false;
-  } else if (s && s.type === 'skipped') {
-    status.textContent = s.message;
-    sendBtn.textContent = '再送する';
-    sendBtn.disabled = false;
-  } else if (s && s.type === 'error') {
-    status.textContent = s.message;
-    status.className = 'zaico-error';
-    sendBtn.style.display = 'none';
-    sendBtn.disabled = false;
-    retryBtn.style.display = 'inline-block';
-  } else if (!authUser) {
-    status.textContent = '未送信：ログインするとzaicoへ出庫送信できます';
-    sendBtn.textContent = 'zaicoへ出庫送信';
-    sendBtn.disabled = false;
-  } else {
-    status.textContent = '未送信：zaicoへ出庫送信できます';
-    sendBtn.textContent = 'zaicoへ出庫送信';
-    sendBtn.disabled = false;
-  }
-}
-
-async function createZaicoPackingSlip(force = false) {
-  if (state.us || !state.order || state.canceled || holdOf()) return;
-  const allOk = state.items.length && state.items.every(x => x.scanned === x.qty);
-  if (!allOk) return;
-  if (hasUnregisteredPackItems()) {
-    zaicoStatusByKey.set(zaicoPackingKey(), {
-      type: 'skipped',
-      message: '商品マスタ未登録の商品があるため、zaicoへ出庫しません'
-    });
-    renderZaicoStatus();
-    return;
-  }
-  const key = zaicoPackingKey();
-  renderZaicoStatus();
-  await authReady;
-  if (zaicoBusy) {
-    if (zaicoBusyKey === key) {
-      zaicoStatusByKey.set(key, { type: 'busy', message: 'zaicoへ出庫送信中…' });
-      renderZaicoStatus();
-    }
-    return;
-  }
-  if (!authUser) {
-    if (force) {
-      zaicoStatusByKey.set(key, { type: 'error', message: '✕ zaico出庫エラー：ログインしていません。ログイン後に再試行してください' });
-    } else {
-      zaicoStatusByKey.delete(key);
-    }
-    renderZaicoStatus();
-    return;
-  }
-  if (!force && (zaicoSentKey === key || zaicoSentKeys.has(key))) {
-    zaicoStatusByKey.set(key, { type: 'skipped', message: '✓ zaico出庫送信済み（重複スキップ）' });
-    renderZaicoStatus();
-    return;
-  }
-  zaicoBusy = true;
-  zaicoBusyKey = key;
-  zaicoStatusByKey.set(key, { type: 'busy', message: 'zaicoへ出庫送信中…' });
-  renderZaicoStatus();
-  try {
-    let idToken;
-    try {
-      idToken = await authUser.getIdToken(true);
-    } catch (e) {
-      throw new Error('ログイン認証トークンを取得できませんでした：' + (e.message || e));
-    }
-    const items = (state.items || [])
-      .filter(x => x && !x.unknown && x.kind !== 'unreg' && String(x.code || '').trim())
-      .map(x => ({ barcode: String(x.code).trim(), pickCount: Number(x.qty) || 1, unregistered: false }));
-    let res;
-    try {
-      res = await fetch(URL_CREATE_ZAICO_PACKING_SLIP, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
-        body: JSON.stringify({
-          dedupKey: key,
-          customerName: '受注一括出荷',
-          estimatedDeliveryDate: todayStr(),
-          items
-        })
-      });
-    } catch (e) {
-      throw new Error('zaicoサーバーへ接続できませんでした：' + (e.message || e));
-    }
-    let data;
-    try { data = await res.json(); } catch (_) { data = null; }
-    if (!res.ok || !data || !data.success) throw new Error((data && data.error) || ('HTTP ' + res.status));
-    zaicoSentKey = key;
-    saveZaicoSentKey(key);
-    const slipNum = String(data.slipNum || '');
-    const packingSlipId = String(data.packingSlipId || '');
-    zaicoStatusByKey.set(key, {
-      type: 'success',
-      message: '✓ zaico出庫登録済み' + (slipNum ? '（伝票番号 ' + slipNum + '）' : '')
-    });
-    try {
-      await setDoc(doc(db, 'packProgress', todayStr()), {
-      date: todayStr(),
-      zaicoPackingSlips: {
-        [key]: {
-          at: new Date().toISOString(),
-          by: holdWho(),
-          slipNum,
-          packingSlipId
-        }
-      },
-      ...(packingSlipId ? { zaicoSlips: {
-        [packingSlipId]: {
-          id: packingSlipId,
-          at: new Date().toISOString(),
-          by: holdWho(),
-          slipNum
-        }
-      } } : {})
-    }, { merge: true });
-    } catch (e) {
-      console.warn('packProgress zaico記録の保存に失敗しました', e);
-    }
-    if (state.order && zaicoPackingKey() === key) renderZaicoStatus();
-  } catch (e) {
-    console.warn('zaico packing slip', e);
-    zaicoStatusByKey.set(key, { type: 'error', message: '✕ zaico出庫エラー：' + (e.message || e) });
-  } finally {
-    if (zaicoBusyKey === key) {
-      zaicoBusy = false;
-      zaicoBusyKey = '';
-    } else {
-      zaicoBusy = false;
-    }
-    if (state.order && zaicoPackingKey() === key) renderZaicoStatus();
-  }
 }
 /* ---------- チェックリストの出荷件数に自動で足す（QRに c= があるときだけ） ----------
    まとまるくんの shukkaAuto と同じ保存の仕方：shukka_auto_ids/{データID}__{日付} に受注番号を貯めて（同じ番号は1件）、
@@ -1591,50 +1357,6 @@ function countMaterials(){
   const upd = {}; mats.forEach(m => { upd[m] = { used: increment(1) }; });
   return setDoc(doc(db, 'settings', 'pack_material_usage'), { mats: upd, updatedAt: new Date().toISOString() }, { merge: true })
     .catch(e => console.warn('資材の使用枚数を記録できませんでした', e));
-}
-/* その日の検品シートが全部梱包済み（保留・キャンセルを除く）になったら、まとまるくんが作ったzaicoの出庫伝票を「出庫済み」にする */
-let zaicoCompleteBusy = false;
-async function completeZaicoSlips(){
-  if (zaicoCompleteBusy || !authUser || !PROG) return;
-  const plan = PROG.plan || {}, done = PROG.done || {}, slips = PROG.zaicoSlips || {};
-  const keys = Object.keys(plan);
-  const packingSlips = PROG.zaicoPackingSlips || {};
-  const todoById = new Map();
-  Object.values(slips).forEach(s => { if (s && s.id && !s.completedAt) todoById.set(String(s.id), s); });
-  Object.entries(packingSlips).forEach(([packingKey, s]) => {
-    if (s && s.packingSlipId && !s.completedAt) todoById.set(String(s.packingSlipId), { id: String(s.packingSlipId), packingKey, ...s });
-  });
-  const todo = [...todoById.values()];
-  if (!keys.length || !todo.length) return;
-  const cxm = CXMAP || {};
-  if (!CXMAP || keys.some(k => !done[k] && !HOLDS[k] && !cxm[k])) return;
-  zaicoCompleteBusy = true;
-  try {
-    let idToken;
-    try {
-      idToken = await authUser.getIdToken(true);
-    } catch (e) {
-      throw new Error('ログイン認証トークンを取得できませんでした：' + (e.message || e));
-    }
-    for (const s of todo) {
-      const res = await fetch(URL_COMPLETE_ZAICO_PACKING_SLIP, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken }, body: JSON.stringify({ packingSlipId: s.id }) });
-      let data;
-      try { data = await res.json(); } catch (_) { data = null; }
-      if (!res.ok || !data || !data.success) throw new Error((data && data.error) || ('HTTP ' + res.status));
-      try {
-        const completed = { completedAt: new Date().toISOString(), completedBy: holdWho() };
-        const update = { zaicoSlips: { [s.id]: completed } };
-        if (s.packingKey) update.zaicoPackingSlips = { [s.packingKey]: completed };
-        await setDoc(doc(db, 'packProgress', todayStr()), update, { merge: true });
-      } catch (e) {
-        console.warn('zaico伝票の出庫済み記録を保存できませんでした', e);
-      }
-    }
-    $('cacheNote').textContent = '✓ zaicoの出庫伝票 ' + todo.length + '件を「出庫済み」にしました';
-  } catch (e) {
-    console.warn('zaico出庫済み', e);
-    $('cacheNote').textContent = '✕ zaicoの伝票を出庫済みにできませんでした：' + (e.message || e) + '（zaicoで手動で出庫済みにしてください）';
-  } finally { zaicoCompleteBusy = false; }
 }
 function renderDayProg(){
   const el = $('dayProg'); if (!el) return;
