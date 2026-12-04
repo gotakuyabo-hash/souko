@@ -527,13 +527,11 @@ function renderOrderSection() {
   }
   document.getElementById('shipNotice').innerHTML = notice;
 
-  ['sortAB', 'sortAF', 'sortOrderDate'].forEach(id => document.getElementById(id)?.classList.remove('on'));
-  if (orderSortState.col === 'orderDate') document.getElementById('sortOrderDate')?.classList.add('on');
+  ['sortAB', 'sortAF'].forEach(id => document.getElementById(id)?.classList.remove('on'));
   if (orderSortState.col === 27) document.getElementById('sortAB')?.classList.add('on');
   if (orderSortState.col === 31) document.getElementById('sortAF')?.classList.add('on');
   document.getElementById('sortAB').textContent = 'AB列（メモ1）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
   document.getElementById('sortAF').textContent = 'AF列（商品名）' + (orderSortState.col === 31 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
-  document.getElementById('sortOrderDate').textContent = '受注日時（古い順）' + (orderSortState.col === 'orderDate' ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
 
   renderOrderPreview();
   renderCheckSection();
@@ -544,15 +542,6 @@ window.sortOrderRowsByCol = (colIndex) => {
   if (!orderFiles.length) return;
   if (orderSortState.col === colIndex) orderSortState.asc = !orderSortState.asc;
   else { orderSortState.col = colIndex; orderSortState.asc = true; }
-  applyOrderSort();
-  renderOrderSection();
-};
-
-window.sortOrderRowsByDate = () => {
-  const orderFiles = uploadedFiles.filter(f => f.type === 'order');
-  if (!orderFiles.length) return;
-  if (orderSortState.col === 'orderDate') orderSortState.asc = !orderSortState.asc;
-  else { orderSortState.col = 'orderDate'; orderSortState.asc = true; }
   applyOrderSort();
   renderOrderSection();
 };
