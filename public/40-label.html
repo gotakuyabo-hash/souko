@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>棚番40面ラベルメーカー</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root { --accent: #1d4ed8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f1f5f9; color: #0f172a; font-family: "Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif; }
+    @page { size: A4 portrait; margin: 0; }
+    .sheet { width: 210mm; height: 297mm; background: #fff; box-shadow: 0 8px 24px #94a3b8; position: relative; overflow: hidden; }
+    .grid { border-collapse: collapse; table-layout: fixed; }
+    .cell { padding: 0; text-align: center; vertical-align: middle; overflow: hidden; cursor: pointer; position: relative; }
+    .cell:hover { background: #eff6ff; }
+    .cell.selected { outline: 2px solid #2563eb; outline-offset: -2px; background: #dbeafe; }
+    .box { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; padding: 1mm 1.5mm; overflow: hidden; }
+    .text { line-height: 1.05; white-space: nowrap; user-select: none; }
+    .accent .box { border-left: 3.5mm solid var(--accent); }
+    .border-guide .cell { border: .3mm dashed #38bdf8; }
+    .border-dashed .cell { border: .3mm dashed #94a3b8; }
+    .border-solid .cell { border: .35mm solid #334155; }
+    @media print {
+      html, body { width: 210mm; background: #fff !important; margin: 0 !important; overflow: visible !important; }
+      .no-print { display: none !important; }
+      #previewArea { position: static !important; width: 210mm !important; margin: 0 !important; padding: 0 !important; }
+      #zoomWrap { transform: none !important; margin: 0 !important; }
+      .sheet { box-shadow: none; page-break-after: always; break-after: page; }
+      .sheet:last-child { page-break-after: auto; break-after: auto; }
+      .border-guide .cell, .border-none .cell { border: none !important; }
+      .cell { outline: none !important; }
+    }
+  </style>
+</head>
+<body class="h-screen overflow-hidden">
+  <header class="no-print bg-slate-900 text-white px-4 py-2 flex items-center justify-between gap-2">
+    <div class="font-bold">棚番40面ラベルメーカー</div>
+    <button type="button" onclick="window.print()" class="bg-emerald-600 hover:bg-emerald-500 px-4 py-2 rounded-lg font-bold text-sm">印刷 / PDF保存</button>
+  </header>
+  <div class="no-print flex h-[calc(100vh-48px)]">
+    <aside class="w-[420px] bg-white border-r border-slate-200 p-4 overflow-y-auto space-y-4">
+      <section class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-3">
+        <div class="font-bold text-sm">連番・棚番テキスト</div>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="text-xs font-bold">プレフィックス<input id="prefix" value="LZ-" class="mt-1 w-full border rounded p-2"></label>
+          <label class="text-xs font-bold">サフィックス<input id="suffix" class="mt-1 w-full border rounded p-2"></label>
+          <label class="text-xs font-bold">開始番号<input id="start" type="number" value="1" class="mt-1 w-full border rounded p-2"></label>
+          <label class="text-xs font-bold">終了番号<input id="end" type="number" value="40" class="mt-1 w-full border rounded p-2"></label>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <label class="text-xs font-bold">ゼロ埼め<select id="pad" class="mt-1 w-full border rounded p-2"><option value="0">なし</option><option value="2">2桁</option><option value="3">3桁</option><option value="4">4桁</option></select></label>
+          <label class="text-xs font-bold">並び順<select id="direction" class="mt-1 w-full border rounded p-2"><option value="row">横順</option><option value="col">縦順</option></select></label>
+          <label class="text-xs font-bold">開始スキップ<input id="skip" type="number" value="0" min="0" class="mt-1 w-full border rounded p-2"></label>
+        </div>
+        <div class="flex gap-2">
+          <button type="button" onclick="generate()" class="flex-1 bg-blue-600 text-white rounded p-2 font-bold text-sm">連番を再生成</button>
+          <button type="button" onclick="clearLabels()" class="bg-slate-200 rounded px-3 text-xs font-bold">全クリア</button>
+        </div>
+      </section>
+      <section class="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2">
+        <div id="selectedInfo" class="text-xs font-bold text-amber-800">プレビューをクリックで選択</div>
+        <div class="flex gap-2">
+          <input id="cellEditor" disabled class="flex-1 border rounded p-2 text-sm">
+          <button id="blankBtn" type="button" onclick="blankSelected()" disabled class="border rounded px-2 text-xs font-bold">空白</button>
+        </div>
+      </section>
+      <section class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-3">
+        <div class="font-bold text-sm">用紙・レイアウト</div>
+        <select id="preset" onchange="applyPreset()" class="w-full border rounded p-2 text-sm">
+          <option value="full">A4全面 40面 (52.5x29.7mm)</option>
+          <option value="std">標準 40面 (48.3x25.4mm)</option>
+          <option value="top84">特注 40面 (48.3x28.02mm)</option>
+        </select>
+        <div class="grid grid-cols-4 gap-2">
+          <label class="text-[11px] font-bold">列<input id="cols" type="number" value="4" class="w-full border rounded p-1"></label>
+          <label class="text-[11px] font-bold">行<input id="rows" type="number" value="10" class="w-full border rounded p-1"></label>
+          <label class="text-[11px] font-bold">幅mm<input id="width" type="number" value="52.5" step=".01" class="w-full border rounded p-1"></label>
+          <label class="text-[11px] font-bold">高mm<input id="height" type="number" value="29.7" step=".01" class="w-full border rounded p-1"></label>
+        </div>
+        <div class="grid grid-cols-4 gap-2">
+          <label class="text-[11px] font-bold">上<input id="top" type="number" value="0" step=".1" class="w-full border rounded p-1"></label>
+          <label class="text-[11px] font-bold">下<input id="bottom" type="number" value="0" step=".1" class="w-full border rounded p-1"></label>
+          <label class="text-[11px] font-bold">左<input id="left" type="number" value="0" step=".1" class="w-full border rounded p-1"></label>
+          <label class="text-[11px] font-bold">右<input id="right" type="number" value="0" step=".1" class="w-full border rounded p-1"></label>
+        </div>
+      </section>
+      <section class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-3">
+        <div class="font-bold text-sm">文字スタイル</div>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="text-xs font-bold">文字サイズ<select id="fontMode" onchange="render()" class="mt-1 w-full border rounded p-2"><option value="auto">自動</option><option value="fixed">固定</option></select></label>
+          <label class="text-xs font-bold">固定pt<input id="fixedPt" type="number" value="22" onchange="render()" class="mt-1 w-full border rounded p-2"></label>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <select id="borderMode" onchange="render()" class="border rounded p-2 text-xs font-bold"><option value="guide">ガイド線</option><option value="dashed">点線</option><option value="solid">実線</option><option value="none">枠線なし</option></select>
+          <div class="flex items-center gap-2"><input id="textColor" type="color" value="#0f172a" oninput="render()" class="h-9 w-10"><label class="text-xs font-bold"><input id="bold" type="checkbox" checked onchange="render()"> 太字</label></div>
+        </div>
+        <div class="flex items-center gap-2"><label class="text-xs font-bold"><input id="accent" type="checkbox" onchange="render()"> 識別カラー帯</label><input id="accentColor" type="color" value="#1d4ed8" oninput="render()" class="h-7 w-9"></div>
+      </section>
+    </aside>
+    <main class="flex-1 bg-slate-200 overflow-auto p-6 flex justify-center">
+      <div id="zoomWrap" class="origin-top" style="transform:scale(.85)">
+        <div id="previewArea" class="space-y-6"></div>
+      </div>
+    </main>
+  </div>
+  <script>
+    const state = { labels: [], selected: null, config: null };
+    const presets = {
+      full: {cols:4,rows:10,width:52.5,height:29.7,top:0,bottom:0,left:0,right:0},
+      std: {cols:4,rows:10,width:48.3,height:25.4,top:21.5,bottom:21.5,left:8.4,right:8.4},
+      top84: {cols:4,rows:10,width:48.3,height:28.02,top:8.4,bottom:8.4,left:8.4,right:8.4}
+    };
+    function applyPreset() {
+      const p = presets[preset.value];
+      cols.value=p.cols; rows.value=p.rows; width.value=p.width; height.value=p.height;
+      top.value=p.top; bottom.value=p.bottom; left.value=p.left; right.value=p.right;
+      generate();
+    }
+    function syncConfig() {
+      state.config = {
+        cols:+cols.value||4, rows:+rows.value||10, width:+width.value||52.5, height:+height.value||29.7,
+        top:+top.value||0,bottom:+bottom.value||0,left:+left.value||0,right:+right.value||0
+      };
+    }
+    function generate() {
+      syncConfig();
+      const a=parseInt(start.value)||0,b=parseInt(end.value)||0,step=a<=b?1:-1,count=Math.abs(b-a)+1,padN=parseInt(pad.value)||0;
+      const items=[];
+      for(let i=0;i<Math.min(count,2000);i++){const n=a+i*step;items.push(prefix.value+(padN?String(n).padStart(padN,'0'):n)+suffix.value);}
+      const sk=Math.max(0,+skip.value||0);
+      const source=Array(sk).fill('').concat(items);
+      const pp=state.config.cols*state.config.rows,pages=Math.max(1,Math.ceil(source.length/pp)),arr=Array(pages*pp).fill('');
+      for(let p=0;p<pages;p++){
+        for(let i=0;i<pp;i++){
+          const sourceIndex=p*pp+i;
+          if(direction.value==='row') arr[p*pp+i]=source[sourceIndex]||'';
+          else {
+            const c=Math.floor(i/state.config.rows),r=i%state.config.rows;
+            arr[p*pp+r*state.config.cols+c]=source[sourceIndex]||'';
+          }
+        }
+      }
+      state.labels=arr; state.selected=null; clearSelection(); render();
+    }
+    function clearLabels(){syncConfig();state.labels=Array(state.config.cols*state.config.rows).fill('');state.selected=null;clearSelection();render();}
+    function clearSelection(){selectedInfo.textContent='プレビューをクリックで選択';cellEditor.value='';cellEditor.disabled=true;blankBtn.disabled=true;}
+    function selectCell(i){
+      state.selected=i;const pp=state.config.cols*state.config.rows;
+      selectedInfo.textContent=`${Math.floor(i/pp)+1}枚目 - ${i%pp+1}番目を編集中`;
+      cellEditor.disabled=false;cellEditor.value=state.labels[i]||'';cellEditor.focus();cellEditor.select();
+      blankBtn.disabled=false;
+      document.querySelectorAll('.cell').forEach(el=>el.classList.toggle('selected',+el.dataset.index===i));
+    }
+    function blankSelected(){if(state.selected!==null){state.labels[state.selected]='';cellEditor.value='';render();}}
+    cellEditor.addEventListener('input',e=>{if(state.selected!==null){state.labels[state.selected]=e.target.value;render();}});
+    function autoPt(text,w,h){
+      if(!text)return 16;
+      let units=0;for(const ch of text)units+=/[\x20-\x7E]/.test(ch)?.62:1.05;
+      return Math.max(7,Math.min(48,Math.floor(Math.min(h*2.8346*.56,(w-4)*2.8346/Math.max(units,2.2))*10)/10));
+    }
+    function render(){
+      syncConfig();const c=state.config,area=document.getElementById('previewArea');area.innerHTML='';
+      const pp=c.cols*c.rows,pages=Math.max(1,Math.ceil((state.labels.length||pp)/pp));
+      while(state.labels.length<pages*pp)state.labels.push('');
+      for(let p=0;p<pages;p++){
+        const sheet=document.createElement('div');
+        sheet.className=`sheet border-${borderMode.value} ${accent.checked?'accent':''}`;
+        sheet.style.padding=`${c.top}mm ${c.right}mm ${c.bottom}mm ${c.left}mm`;
+        sheet.style.setProperty('--accent',accentColor.value);
+        const table=document.createElement('table');table.className='grid';table.style.width=c.cols*c.width+'mm';table.style.height=c.rows*c.height+'mm';
+        const tbody=document.createElement('tbody');
+        for(let r=0;r<c.rows;r++){const tr=document.createElement('tr');
+          for(let col=0;col<c.cols;col++){const i=p*pp+r*c.cols+col,text=state.labels[i]||'',td=document.createElement('td');
+            td.className='cell'+(state.selected===i?' selected':'');td.dataset.index=i;td.style.width=c.width+'mm';td.style.height=c.height+'mm';td.onclick=()=>selectCell(i);
+            const box=document.createElement('div');box.className='box';
+            if(text){const span=document.createElement('span');span.className='text';span.textContent=text;span.style.color=textColor.value;span.style.fontWeight=bold.checked?'800':'500';
+              span.style.fontSize=(fontMode.value==='fixed'?parseFloat(fixedPt.value)||22:autoPt(text,c.width,c.height))+'pt';box.appendChild(span);}
+            td.appendChild(box);tr.appendChild(td);
+          }tbody.appendChild(tr);
+        }table.appendChild(tbody);sheet.appendChild(table);area.appendChild(sheet);
+      }
+    }
+    [cols,rows,width,height,top,bottom,left,right].forEach(el=>el.addEventListener('change',()=>{preset.value='full';generate();}));
+    [prefix,suffix,start,end,pad,direction,skip].forEach(el=>el.addEventListener('change',generate));
+    window.addEventListener('DOMContentLoaded',()=>{applyPreset();});
+  </script>
+</body>
+</html>
