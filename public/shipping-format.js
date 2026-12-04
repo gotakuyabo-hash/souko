@@ -199,7 +199,7 @@ function initCustomerNameStorage() {
   if (!inputEl) return;
   let saved = null;
   try { saved = localStorage.getItem('zaico_customer_name'); } catch (e) {}
-  inputEl.value = saved !== null ? saved : "受注一括出荷";
+  inputEl.value = saved !== null ? saved : "自己配";
   inputEl.addEventListener('input', () => {
     try { localStorage.setItem('zaico_customer_name', inputEl.value); } catch (e) {}
   });
@@ -1261,7 +1261,7 @@ window.sendToZaico = async () => {
   await ensureStockAllocation();
   if (!pickGroups.length || pickStale) { alert('先に「ピック数を算出」を押してください。'); return; }
   const inputEl = document.getElementById('customerNameInput');
-  const customerName = (inputEl ? inputEl.value.trim() : '') || '受注一括出荷';
+  const customerName = (inputEl ? inputEl.value.trim() : '') || '自己配';
 
   syncInputs();
   const validItems = [];
