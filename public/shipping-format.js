@@ -109,6 +109,50 @@ function getOrderIdForOrderNo(orderNo) {
   return '';
 }
 
+function findOrderDateHeaderIndex(header) {
+  for (let i = 0; i < (header || []).length; i++) {
+    const s = String(header[i] || '').replace(/[　\s]/g, '');
+    if (/^(受注|注文|オーダー)(受付)?(日時|日付|時間)$/.test(s)) return i;
+    if (/(受注|注文|オーダー).*(日時|日付)/.test(s)) return i;
+  }
+  return -1;
+}
+
+function getOrderDateIndexForRow(row) {
+  for (const file of uploadedFiles.filter(f => f.type === 'order')) {
+    if ((file.rows || []).includes(row)) {
+      return findOrderDateHeaderIndex(file.header);
+    }
+  }
+  return -1;
+}
+
+function parseOrderDateMs(value) {
+  const s = String(value || '').trim();
+  if (!s) return null;
+  let m = s.match(/(20\d{2})[\/\-年](\d{1,2})[\/\-月]?(\d{1,2})日?\s*(\d{1,2})?[:時]?(\d{1,2})?/);
+  if (m) {
+    const y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
+    const h = m[4] ? Number(m[4]) : 0, mi = m[5] ? Number(m[5]) : 0;
+    const ms = new Date(y, mo, d, h, mi, 0).getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const ms = Date.parse(s.replace(/\//g, '-'));
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function getOrderDateText(row) {
+  const idx = getOrderDateIndexForRow(row);
+  if (idx < 0) return '';
+  return String(row[idx] || '').trim();
+}
+
+function getOrderDateMs(row) {
+  const idx = getOrderDateIndexForRow(row);
+  if (idx < 0) return null;
+  return parseOrderDateMs(row[idx]);
+}
+
 let uploadedFiles = [];
 let pickGroups = [];        // バーコード単位でまとめたピック行
 let masterMapCache = null;  // 商品マスタ（SKU → マスタ）。ピック数算出か検品シート印刷で1回だけ読む
@@ -369,7 +413,11 @@ function compareShopOrder(a, b) {
   const sa = String(a.shop || '').trim(), sb = String(b.shop || '').trim();
   if (!sa && sb) return 1;
   if (sa && !sb) return -1;
-  return sa.localeCompare(sb, 'ja', { numeric: true });
+  const shopCmp = sa.localeCompare(sb, 'ja', { numeric: true });
+  if (shopCmp) return shopCmp;
+  const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
+  if (da !== db) return da - db;
+  return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
 }
 
 // 受注番号ごとのショップ名（検品シートと同じ決め方：N-0行か最初の行のショップ名）
@@ -390,7 +438,21 @@ function getOrderNosInSheetOrder() {
   const shopMap = getOrderShopMap();
   const kindMap = getOrderKindMap();
   return Array.from(shopMap.entries())
-    .map(([no, shop]) => ({ no, shop, kind: kindMap.get(no) || 'other' }))
+    .map(([no, shop], originalIndex) => {
+      let orderDateMs = null;
+      getAllOrderRows().forEach(r => {
+        if (cleanOrderNoNormalized(r[COL.ORDER]) !== no) return;
+        const ms = getOrderDateMs(r);
+        if (ms != null && (orderDateMs == null || ms < orderDateMs)) orderDateMs = ms;
+      });
+      return {
+        no,
+        shop,
+        kind: kindMap.get(no) || 'other',
+        orderDateMs,
+        originalIndex
+      };
+    })
     .sort(compareShopOrder)
     .map(o => o.no);
 }
@@ -422,13 +484,14 @@ function renderOrderSection() {
   }
   document.getElementById('shipNotice').innerHTML = notice;
 
-  ['sortAB', 'sortAF'].forEach(id => document.getElementById(id).classList.remove('on'));
+  ['sortAB', 'sortAF', 'sortOrderDate'].forEach(id => document.getElementById(id)?.classList.remove('on'));
   if (orderSortState.col !== null) {
-    const btn = document.getElementById(orderSortState.col === 27 ? 'sortAB' : 'sortAF');
-    btn.classList.add('on');
+    const id = orderSortState.col === 27 ? 'sortAB' : orderSortState.col === 31 ? 'sortAF' : 'sortOrderDate';
+    document.getElementById(id)?.classList.add('on');
   }
   document.getElementById('sortAB').textContent = 'AB列（メモ1）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
   document.getElementById('sortAF').textContent = 'AF列（商品名）' + (orderSortState.col === 31 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
+  document.getElementById('sortOrderDate').textContent = '受注日時（古い順）' + (orderSortState.col === 'orderDate' ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
 
   renderOrderPreview();
   renderCheckSection();
@@ -459,17 +522,48 @@ window.sortOrderRowsByCol = (colIndex) => {
   renderOrderSection();
 };
 
+window.sortOrderRowsByDate = () => {
+  const orderFiles = uploadedFiles.filter(f => f.type === 'order');
+  if (!orderFiles.length) return;
+  if (orderSortState.col === 'orderDate') orderSortState.asc = !orderSortState.asc;
+  else { orderSortState.col = 'orderDate'; orderSortState.asc = true; }
+
+  orderFiles.forEach(file => {
+    const dateIdx = findOrderDateHeaderIndex(file.header);
+    if (dateIdx < 0) return;
+    const groups = new Map();
+    file.rows.forEach(row => {
+      const no = row[COL.ORDER] !== undefined ? String(row[COL.ORDER]) : '';
+      if (!groups.has(no)) groups.set(no, []);
+      groups.get(no).push(row);
+    });
+    const arr = Array.from(groups.values());
+    arr.sort((a, b) => {
+      const da = parseOrderDateMs(a[0][dateIdx]);
+      const db = parseOrderDateMs(b[0][dateIdx]);
+      if (da == null && db != null) return 1;
+      if (da != null && db == null) return -1;
+      if (da == null && db == null) return 0;
+      return orderSortState.asc ? da - db : db - da;
+    });
+    file.rows = arr.flat();
+  });
+  renderOrderSection();
+};
+
 function renderOrderPreview() {
   const all = getAllOrderRows();
   const LIMIT = 200;
   const rows = all.slice(0, LIMIT);
+  const dateIdxAvailable = all.some(r => getOrderDateIndexForRow(r) >= 0);
   let html = `<div class="table-wrap"><table><thead><tr>
-      <th>受注番号</th><th>項番</th><th>宛名</th><th>SKU</th><th>AB列（メモ1）</th><th>AF列（商品名）</th><th class="num">数量</th><th>AR列</th>
+      <th>受注番号</th>${dateIdxAvailable ? '<th>受注日時</th>' : ''}<th>項番</th><th>宛名</th><th>SKU</th><th>AB列（メモ1）</th><th>AF列（商品名）</th><th class="num">数量</th><th>AR列</th>
     </tr></thead><tbody>`;
   rows.forEach(r => {
     const oki = isOkinawaFromOrderRow(r);
     html += `<tr class="${oki ? 'row-okinawa' : ''}">
       <td><code>${escapeHtml(r[COL.ORDER])}</code></td>
+      ${dateIdxAvailable ? `<td style="white-space:nowrap">${escapeHtml(getOrderDateText(r))}</td>` : ''}
       <td>${escapeHtml(r[COL.KOBAN])}</td>
       <td>${escapeHtml(r[COL.NAME] || r[COL.NAME_ALT])}</td>
       <td><code>${escapeHtml(r[COL.SKU])}</code></td>
@@ -3120,6 +3214,12 @@ window.openPrintPreview = async () => {
       orderGroupMap.set(normalizedNo, { orderNo, shop: r[COL.SHOP] || '', name: r[COL.NAME] || '', rows: [] });
     }
     const group = orderGroupMap.get(normalizedNo);
+    const orderDateMs = getOrderDateMs(r);
+    if (orderDateMs != null && (group.orderDateMs == null || orderDateMs < group.orderDateMs)) group.orderDateMs = orderDateMs;
+    if (!group.orderDateText) {
+      const orderDateText = getOrderDateText(r);
+      if (orderDateText) group.orderDateText = orderDateText;
+    }
     if (koBanVal.endsWith('-0') || koBanVal === '0' || group.rows.length === 0) {
       if (r[COL.SHOP]) group.shop = r[COL.SHOP];
       if (r[COL.NAME]) group.name = r[COL.NAME];
@@ -3130,11 +3230,11 @@ window.openPrintPreview = async () => {
   // ショップ順に並べる（同じショップ内は今の並び順のまま。ショップ名が空のものは最後）
   const kindMap = getOrderKindMap();
   const groups = Array.from(orderGroupMap.values());
-  groups.forEach(g => { g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other'; });
+  groups.forEach((g, i) => { g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other'; g.originalIndex = i; });
   groups.sort(compareShopOrder);
-  // 「1/5」の数え方：ネコポスとそれ以外で別々に、ショップごとに数える
+  // 「1/5」の数え方：ショップごとにネコポスと通常配送をまたいで連番にする
   const shopTotals = new Map();
-  groups.forEach(g => { const k = g.kind + '|' + String(g.shop || '').trim(); shopTotals.set(k, (shopTotals.get(k) || 0) + 1); });
+  groups.forEach(g => { const k = String(g.shop || '').trim(); shopTotals.set(k, (shopTotals.get(k) || 0) + 1); });
   const shopSeen = new Map();
 
   // QRの中身を先に作り、バーコードで照合できない（マスタ未登録の）商品があれば印刷前に知らせる
@@ -3168,7 +3268,7 @@ window.openPrintPreview = async () => {
 
   const htmlPages = [];
   groups.forEach((group) => {
-    const shopKey = group.kind + '|' + String(group.shop || '').trim();
+    const shopKey = String(group.shop || '').trim();
     const shopNo = (shopSeen.get(shopKey) || 0) + 1;
     shopSeen.set(shopKey, shopNo);
     const shopCountLabel = `${shopNo}/${shopTotals.get(shopKey)}`;
@@ -3210,7 +3310,7 @@ window.openPrintPreview = async () => {
         <span>出荷検品シート${group.kind === 'nekopos' ? '<span class="sheet-kind" style="font-size:8.5pt;font-weight:bold;color:#fff;background:#d35400;padding:1px 6px;border-radius:3px;margin-left:6px;">ネコポス</span>' : ''}</span><span style="font-size:9pt;font-weight:normal;">合計数量: ${totalQty}</span>
       </div>
       <table style="width:100%;margin-bottom:6px;"><tr><td style="font-size:11.5pt;font-weight:bold;border-bottom:2px solid #333;padding-bottom:2px;">${escapeHtml(group.name) || '（宛名なし）'} 様</td><td style="text-align:right;font-weight:bold;font-size:10.5pt;color:#c0392b;">${escapeHtml(group.shop) || '（ショップなし）'}<br><span style="font-size:8.5pt;color:#333;font-weight:normal;">このショップの ${shopCountLabel}</span></td>${qrCell}</tr></table>
-      <table style="width:100%;border-collapse:collapse;margin-bottom:6px;background:#f8f9fa;border:1px solid #ccc;"><tr><td style="padding:3px 5px;font-size:9pt;"><b>受注番号:</b> ${escapeHtml(group.orderNo)}</td><td style="padding:3px 5px;font-size:9pt;text-align:right;"><b>発行日:</b> ${todayStr}</td></tr></table>
+      <table style="width:100%;border-collapse:collapse;margin-bottom:6px;background:#f8f9fa;border:1px solid #ccc;"><tr><td style="padding:3px 5px;font-size:8.5pt;"><b>受注番号:</b> ${escapeHtml(group.orderNo)}</td><td style="padding:3px 5px;font-size:8.5pt;text-align:right;"><b>受注日時:</b> ${escapeHtml(group.orderDateText || '未取得')}</td></tr><tr><td colspan="2" style="padding:3px 5px;font-size:8.5pt;text-align:right;"><b>発行日:</b> ${todayStr}</td></tr></table>
       ${group.mats.length ? `<div style="margin-bottom:6px;padding:3px 6px;border:2px solid #000;border-radius:4px;font-size:11pt;font-weight:900;">📦 資材：${group.mats.map(escapeHtml).join(' ＋ ')}</div>` : ''}
       <table style="width:100%;border-collapse:collapse;">
         <thead><tr style="background:#2c3e50;color:#fff;font-size:9pt;"><th style="width:12%;padding:4px;text-align:center;">確認</th><th style="width:73%;padding:4px;text-align:left;">商品名 / コード</th><th style="width:15%;padding:4px;text-align:center;">数量</th></tr></thead>
