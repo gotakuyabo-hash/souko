@@ -164,7 +164,7 @@ let stockHoldSet = new Set();
 let stockHoldAlerts = [];
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
-let orderSortState = { col: null, asc: true };
+let orderSortState = { col: 'orderDate', asc: true };
 let masterItemsCache = [];
 let masterRendered = [];
 let draggedIndex = null;
@@ -284,7 +284,7 @@ window.resetAllData = () => {
   uploadedFiles = [];
   pickGroups = []; pickMeta = null; pickStale = false;
   stockAllocationReady = false; stockAllocationStale = true; stockHoldSet = new Set(); stockHoldAlerts = [];
-  orderSortState = { col: null, asc: true };
+  orderSortState = { col: 'orderDate', asc: true };
   updateAccumulatedData(false);
   toast('リセットしました');
 };
@@ -296,6 +296,7 @@ function getAllSagawaRows() { return uploadedFiles.filter(f => f.type === 'sagaw
 function updateAccumulatedData(dataChanged) {
   if (dataChanged && pickGroups.length > 0) pickStale = true;
   if (dataChanged) { stockAllocationStale = true; stockAllocationReady = false; stockHoldSet = new Set(); stockHoldAlerts = []; }
+  applyOrderSort();
   renderSources();
   renderOrderSection();
   updateButtons();
@@ -519,7 +520,12 @@ window.sortOrderRowsByCol = (colIndex) => {
   if (!orderFiles.length) return;
   if (orderSortState.col === colIndex) orderSortState.asc = !orderSortState.asc;
   else { orderSortState.col = colIndex; orderSortState.asc = true; }
+  applyOrderSort();
+  renderOrderSection();
+};
 
+function applyOrderSort() {
+  const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   orderFiles.forEach(file => {
     const groups = new Map();
     file.rows.forEach(row => {
@@ -529,15 +535,25 @@ window.sortOrderRowsByCol = (colIndex) => {
     });
     const arr = Array.from(groups.values());
     arr.sort((a, b) => {
-      const va = a[0][colIndex] !== undefined ? String(a[0][colIndex]) : '';
-      const vb = b[0][colIndex] !== undefined ? String(b[0][colIndex]) : '';
-      const c = va.localeCompare(vb, 'ja', { numeric: true });
-      return orderSortState.asc ? c : -c;
+      if (orderSortState.col === 27 || orderSortState.col === 31) {
+        const va = a[0][orderSortState.col] !== undefined ? String(a[0][orderSortState.col]) : '';
+        const vb = b[0][orderSortState.col] !== undefined ? String(b[0][orderSortState.col]) : '';
+        const c = va.localeCompare(vb, 'ja', { numeric: true });
+        if (c !== 0) return orderSortState.asc ? c : -c;
+      }
+      const dateIdx = findOrderDateHeaderIndex(file.header);
+      if (dateIdx >= 0) {
+        const da = parseOrderDateMs(a[0][dateIdx]);
+        const db = parseOrderDateMs(b[0][dateIdx]);
+        if (da == null && db != null) return 1;
+        if (da != null && db == null) return -1;
+        if (da != null && db != null && da !== db) return da - db;
+      }
+      return 0;
     });
     file.rows = arr.flat();
   });
-  renderOrderSection();
-};
+}
 
 function renderOrderPreview() {
   const all = getAllOrderRows();
