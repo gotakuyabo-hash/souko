@@ -177,6 +177,10 @@ async function handleRequest(p) {
 
     if (action === "ping") {
       result = {};
+    } else if (action === "mark_amazon_bag_ordered") {
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(String(p.date || "")) ? String(p.date) : todayJst();
+      const checked = (await autoCheckChecklist(date, AMAZON_BAG_CHECK, "gmail_amazon_bag")).ok;
+      result = { date, checked };
     } else if (action === "get_fb_token") {
       result = await getFirebaseToken(p);
     } else if (action === "get_seller_info") {
@@ -3235,6 +3239,8 @@ const CL_SECTIONS = ["morning", "noon", "afternoon", "peak", "evening", "reflect
 const BUNKATU_MEDI_CHECK = t => /medishopee/i.test(t) && /出荷報告/.test(t);
 // ニッシントーア報告で送った時にレ点を付ける項目
 const NISSHINTOA_CHECK = t => /ニッシントーア/.test(t) && /報告/.test(t);
+// GmailでAmazonバッグの発注完了メールを受信した時にレ点を付ける項目
+const AMAZON_BAG_CHECK = t => /Amazonバッグ/.test(t) && /発注/.test(t) && /確認/.test(t);
 
 function todayJst() { return new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10); }
 
