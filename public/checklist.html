@@ -51,6 +51,10 @@ button,input,textarea{font:inherit;color:inherit}
 .tab-title{display:block;font-weight:800;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tab-sub{display:block;font-size:11px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tab-badge{position:absolute;top:-9px;right:-4px;background:var(--danger);color:#fff;font-size:11px;font-weight:800;min-width:20px;height:20px;padding:0 6px;border-radius:10px;display:flex;align-items:center;justify-content:center;border:2px solid var(--surface)}
+.tab-badge-orders{right:auto;left:-4px;background:#d97706}
+.side-collapse{margin-left:auto;min-width:32px;padding:4px 8px}
+.side-badge{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 7px;border-radius:999px;background:var(--danger);color:#fff;font-size:11px;font-weight:800}
+.side-badge.is-clear{background:var(--ok-soft);color:var(--ok)}
 
 .statusbar{display:flex;align-items:center;gap:8px;padding:0 0 6px;min-height:30px}
 .status{flex:1;font-size:12px;color:var(--muted);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -312,6 +316,7 @@ a.linkbtn:has(.req-badge)::after{content:none}
         <span class="tab-title">📋 チェックリスト</span>
         <span class="tab-sub" id="tabSub-checklist">読み込み中…</span>
         <span class="tab-badge" id="badge-checklist" hidden>0</span>
+        <span class="tab-badge tab-badge-orders" id="badge-orders" hidden>注文 0</span>
       </button>
       <button type="button" class="tab" role="tab" id="tabBtn-shukka" aria-selected="false">
         <span class="tab-title">📊 出荷件数</span>
@@ -344,6 +349,7 @@ a.linkbtn:has(.req-badge)::after{content:none}
             <div class="morning-actions">
               <button type="button" class="btn btn-sm" id="clMorningRefresh">🔄 更新</button>
               <a class="btn btn-sm" id="clMorningDoc" hidden target="_blank" rel="noopener noreferrer">📄 Doc ↗</a>
+              <button type="button" class="btn btn-sm side-collapse" id="clMorningCollapse" aria-expanded="true">－</button>
             </div>
           </div>
           <div class="morning-body" id="clMorningBody">
@@ -667,7 +673,7 @@ class Saver {
 
 let markFirstLoaded; const firstLoaded = new Promise(r => { markFirstLoaded = r; });
 const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null };
-const MORNING = { date: null, data: null, docUrl: '', checks: {}, loading: false };
+const MORNING = { date: null, data: null, docUrl: '', checks: {}, loading: false, collapsed: false };
 function mergeRemoteChecks(st, base, remote) {
   if (!base || !remote) return [];
   const rs = normSections(remote.sections);
@@ -776,6 +782,11 @@ function renderMorning() {
   const body = $('clMorningBody');
   const meta = $('clMorningMeta');
   const docLink = $('clMorningDoc');
+  const collapseBtn = $('clMorningCollapse');
+  collapseBtn.setAttribute('aria-expanded', String(!MORNING.collapsed));
+  collapseBtn.textContent = MORNING.collapsed ? '＋' : '－';
+  body.hidden = MORNING.collapsed;
+  if (MORNING.collapsed) meta.textContent = MORNING.metaCollapsed || 'たたんでいます';
   if (!body || !meta || !docLink) return;
 
   docLink.hidden = !MORNING.docUrl;
@@ -793,6 +804,11 @@ function renderMorning() {
   const data = MORNING.data;
   const metaDate = data.meta?.updatedAt || data.meta?.updated_at || data.meta?.date || data.meta?.lastUpdated || MORNING.date || '';
   meta.textContent = [data.title || '', metaDate ? `更新日：${metaDate}` : ''].filter(Boolean).join(' ／ ');
+  const morningTasks = (Array.isArray(data.sections) ? data.sections : []).flatMap(s => Array.isArray(s?.tasks) ? s.tasks : []);
+  const docId = String(data.id || MORNING.date || '');
+  const unchecked = morningTasks.filter((task, index) => MORNING.checks[`${docId}_${String(task?.id ?? index)}`] !== true).length;
+  MORNING.metaCollapsed = unchecked ? `未完了タスク ${unchecked}件` : '朝礼タスク完了';
+  if (MORNING.collapsed) meta.textContent = MORNING.metaCollapsed;
 
   const sections = [];
   for (const section of (Array.isArray(data.sections) ? data.sections : [])) {
@@ -886,6 +902,7 @@ async function saveMorningTask(key, checked) {
 }
 
 $('clMorningRefresh').onclick = () => { if (MORNING.date) loadMorning(MORNING.date); };
+$('clMorningCollapse').onclick = () => { MORNING.collapsed = !MORNING.collapsed; renderMorning(); };
 
 function clLoad(date) {
   if (CL.unsub) CL.unsub();
@@ -1480,7 +1497,7 @@ const TEISHA_WHO = { '定者': { label: '定者さん', search: '定者' }, '野
 const whoOf = x => (x && x.who && TEISHA_WHO[x.who]) ? x.who : '定者';
 const LZ_API_URL = 'https://script.google.com/macros/s/AKfycbzY5useeP498fwPPMOqw4QYXyHfMP59-uXi8aeR_6XpMrIJ67pTFmqPlFFVbxGO3y95bg/exec';
 const TEISHA_SELLER_WORD = '定者';
-const TEISHA = { data: null, loaded: false, readError: false, refreshing: false, refreshMessage: '', refreshError: false, refreshNeedsLogin: false, outs: {}, busy: '', qty: {}, stockData: null, stockSid: '', stockVer: null, stockUnsub: null };
+const TEISHA = { data: null, loaded: false, readError: false, refreshing: false, refreshMessage: '', refreshError: false, refreshNeedsLogin: false, outs: {}, busy: '', qty: {}, stockData: null, stockSid: '', stockVer: null, stockUnsub: null, collapsed: false };
 const normCode = v => String(v == null ? '' : v).replace(/[０-９Ａ-Ｚａ-ｚ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\s/g, '');
 
 function teishaLines(x) {
@@ -1511,13 +1528,19 @@ function renderTeisha() {
   const d = TEISHA.data;
   const box = $('teishaBox');
   const items = Array.isArray(d?.items) ? d.items : [];
+  const pendingItems = items.filter(x => !TEISHA.outs[x.orderNo]).length;
+  const orderBadge = $('badge-orders');
+  orderBadge.hidden = pendingItems === 0;
+  orderBadge.textContent = `注文 ${pendingItems}件`;
   box.hidden = false;
   const at = d?.at ? new Date(d.at).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + '時点' : '';
   const head = h('div', { class: 'teisha-head' },
     h('div', { class: 'teisha-heading' },
-      h('p', { class: 'teisha-title' }, '📝 定者さん・野中さんの依頼' + (items.length ? ` ${items.length}件` : '')),
+      h('p', { class: 'teisha-title' }, '📝 定者さん・野中さんの依頼',
+        pendingItems ? h('span', { class: 'side-badge', style: 'margin-left:6px' }, String(pendingItems)) : null),
       at ? h('span', { class: 'teisha-time' }, '最終確認：' + at) : null),
-    h('button', { type: 'button', class: 'btn btn-primary teisha-refresh', disabled: TEISHA.refreshing, onclick: refreshTeisha }, TEISHA.refreshing ? '確認中…' : '🔄 注文を確認・更新'));
+    h('button', { type: 'button', class: 'btn btn-primary teisha-refresh', disabled: TEISHA.refreshing, onclick: refreshTeisha }, TEISHA.refreshing ? '確認中…' : '🔄 注文を確認・更新'),
+    h('button', { type: 'button', class: 'btn btn-sm side-collapse', 'aria-expanded': String(!TEISHA.collapsed), onclick: () => { TEISHA.collapsed = !TEISHA.collapsed; renderTeisha(); } }, TEISHA.collapsed ? '＋' : '－'));
   const links = h('div', { class: 'teisha-links' },
     ...Object.entries(TEISHA_WHO).map(([, w]) => h('a', { class: 'btn', href: SHOPEEMATE_URL(w.search), target: '_blank', rel: 'noopener noreferrer' }, `${w.label}をShopeeMateで開く ↗`)));
   const list = h('ul', { class: 'teisha-list' }, items.map(x => {
@@ -1552,7 +1575,7 @@ function renderTeisha() {
   const message = TEISHA.refreshMessage ? h('div', { class: 'teisha-state ' + (TEISHA.refreshError ? 'is-error' : 'is-success'), role: 'status' },
     h('p', { style: 'margin:0' }, TEISHA.refreshMessage),
     TEISHA.refreshNeedsLogin ? h('button', { type: 'button', class: 'btn btn-primary', style: 'margin-top:8px', onclick: showTeishaLogin }, 'Googleでログイン') : null) : null;
-  box.replaceChildren(...[head, links, err, state, message, items.length ? list : null].filter(Boolean));
+  box.replaceChildren(...(TEISHA.collapsed ? [head] : [head, links, err, state, message, items.length ? list : null].filter(Boolean)));
 }
 function watchTeisha() {
   renderTeisha();
@@ -2163,7 +2186,7 @@ function renderNotes() {
     h('p', { class: 'small muted', style: 'margin:6px 0 0' }, `重要・固定のノート（${NOTE_DAYS}日以内）です。確認は連絡くんで。`));
 }
 
-const STAFF = { started: false, date: null, unsub: null, list: [], known: null };
+const STAFF = { started: false, date: null, unsub: null, list: [], known: null, collapsed: false };
 function watchStaffDone(date) {
   if (STAFF.date === date) return;
   STAFF.date = date; STAFF.list = []; STAFF.known = null;
@@ -2189,11 +2212,14 @@ function renderStaffDone() {
   box.hidden = false;
   const unseen = list.filter(x => !x.checklistSeen).length;
   const firstLine = t => { const l = String(t || '').split('\n').map(x => x.trim()).filter(Boolean); return (l[0] || '（内容なし）') + (l.length > 1 ? ' …' : ''); };
-  box.replaceChildren(
-    h('div', { class: 'teisha-head' },
-      h('p', { class: 'teisha-title', style: 'color:var(--ok)' }, `✅ 依頼の完了 ${list.length}件` + (unseen ? `（未確認${unseen}）` : '')),
-      unseen > 1 ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => seeStaffDone(list.filter(x => !x.checklistSeen).map(x => x.id)) }, 'すべて確認') : null,
-      h('a', { class: 'btn btn-sm', href: APP_BASE + 'notes.html?tab=staff', target: '_blank', rel: 'noopener noreferrer' }, '連絡くん ↗')),
+  const head = h('div', { class: 'teisha-head' },
+    h('p', { class: 'teisha-title', style: 'color:var(--ok)' }, `✅ 依頼の完了 ${list.length}件`,
+      unseen ? h('span', { class: 'side-badge', style: 'margin-left:6px' }, `未確認${unseen}`) : null),
+    unseen > 1 ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => seeStaffDone(list.filter(x => !x.checklistSeen).map(x => x.id)) }, 'すべて確認') : null,
+    h('a', { class: 'btn btn-sm', href: APP_BASE + 'notes.html?tab=staff', target: '_blank', rel: 'noopener noreferrer' }, '連絡くん ↗'),
+    h('button', { type: 'button', class: 'btn btn-sm side-collapse', 'aria-expanded': String(!STAFF.collapsed), onclick: () => { STAFF.collapsed = !STAFF.collapsed; renderStaffDone(); } }, STAFF.collapsed ? '＋' : '－'));
+  if (STAFF.collapsed) { box.replaceChildren(head); return; }
+  box.replaceChildren(head,
     h('ul', { class: 'teisha-list' }, list.map(x => h('li', { class: x.checklistSeen ? 'is-seen' : '' },
       h('span', {}, h('span', { class: 't-no' }, firstLine(x.task))),
       h('span', { class: 't-sub' }, `${x.from || '?'} → ${x.to || '?'} ／ 完了：${x.completedBy || '名前なし'} ${tsHm(x.completedAt)}`),
