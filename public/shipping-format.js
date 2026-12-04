@@ -164,7 +164,7 @@ let stockHoldSet = new Set();
 let stockHoldAlerts = [];
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
-let orderSortState = { col: 'orderDate', asc: true, secondary: null, secondaryAsc: true };
+let orderSortState = { col: 'orderDate', asc: true };
 let masterItemsCache = [];
 let masterRendered = [];
 let draggedIndex = null;
@@ -284,7 +284,7 @@ window.resetAllData = () => {
   uploadedFiles = [];
   pickGroups = []; pickMeta = null; pickStale = false;
   stockAllocationReady = false; stockAllocationStale = true; stockHoldSet = new Set(); stockHoldAlerts = [];
-  orderSortState = { col: 'orderDate', asc: true, secondary: null, secondaryAsc: true };
+  orderSortState = { col: 'orderDate', asc: true };
   updateAccumulatedData(false);
   toast('リセットしました');
 };
@@ -506,12 +506,12 @@ function renderOrderSection() {
   document.getElementById('shipNotice').innerHTML = notice;
 
   ['sortAB', 'sortAF', 'sortOrderDate'].forEach(id => document.getElementById(id)?.classList.remove('on'));
-  document.getElementById('sortOrderDate')?.classList.add('on');
-  if (orderSortState.secondary === 27) document.getElementById('sortAB')?.classList.add('on');
-  if (orderSortState.secondary === 31) document.getElementById('sortAF')?.classList.add('on');
-  document.getElementById('sortAB').textContent = 'AB列（メモ1）' + (orderSortState.secondary === 27 ? (orderSortState.secondaryAsc ? ' ▲' : ' ▼') : '');
-  document.getElementById('sortAF').textContent = 'AF列（商品名）' + (orderSortState.secondary === 31 ? (orderSortState.secondaryAsc ? ' ▲' : ' ▼') : '');
-  document.getElementById('sortOrderDate').textContent = '受注日時（基本・' + (orderSortState.asc ? '古い' : '新しい') + '順）' + (orderSortState.asc ? ' ▲' : ' ▼');
+  if (orderSortState.col === 'orderDate') document.getElementById('sortOrderDate')?.classList.add('on');
+  if (orderSortState.col === 27) document.getElementById('sortAB')?.classList.add('on');
+  if (orderSortState.col === 31) document.getElementById('sortAF')?.classList.add('on');
+  document.getElementById('sortAB').textContent = 'AB列（メモ1）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
+  document.getElementById('sortAF').textContent = 'AF列（商品名）' + (orderSortState.col === 31 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
+  document.getElementById('sortOrderDate').textContent = '受注日時（古い順）' + (orderSortState.col === 'orderDate' ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
 
   renderOrderPreview();
   renderCheckSection();
@@ -520,8 +520,8 @@ function renderOrderSection() {
 window.sortOrderRowsByCol = (colIndex) => {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   if (!orderFiles.length) return;
-  if (orderSortState.secondary === colIndex) orderSortState.secondaryAsc = !orderSortState.secondaryAsc;
-  else { orderSortState.secondary = colIndex; orderSortState.secondaryAsc = true; }
+  if (orderSortState.col === colIndex) orderSortState.asc = !orderSortState.asc;
+  else { orderSortState.col = colIndex; orderSortState.asc = true; }
   applyOrderSort();
   renderOrderSection();
 };
@@ -529,7 +529,8 @@ window.sortOrderRowsByCol = (colIndex) => {
 window.sortOrderRowsByDate = () => {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   if (!orderFiles.length) return;
-  orderSortState.asc = !orderSortState.asc;
+  if (orderSortState.col === 'orderDate') orderSortState.asc = !orderSortState.asc;
+  else { orderSortState.col = 'orderDate'; orderSortState.asc = true; }
   applyOrderSort();
   renderOrderSection();
 };
@@ -546,18 +547,22 @@ function applyOrderSort() {
     });
     const arr = Array.from(groups.values());
     arr.sort((a, b) => {
+      let c = 0;
+      if (orderSortState.col === 27 || orderSortState.col === 31) {
+        const va = a[0][orderSortState.col] !== undefined ? String(a[0][orderSortState.col]) : '';
+        const vb = b[0][orderSortState.col] !== undefined ? String(b[0][orderSortState.col]) : '';
+        c = va.localeCompare(vb, 'ja', { numeric: true });
+        if (c !== 0) return orderSortState.asc ? c : -c;
+      }
       if (dateIdx >= 0) {
         const da = parseOrderDateMs(a[0][dateIdx]);
         const db = parseOrderDateMs(b[0][dateIdx]);
         if (da == null && db != null) return 1;
         if (da != null && db == null) return -1;
-        if (da != null && db != null && da !== db) return orderSortState.asc ? da - db : db - da;
-      }
-      if (orderSortState.secondary !== null) {
-        const va = a[0][orderSortState.secondary] !== undefined ? String(a[0][orderSortState.secondary]) : '';
-        const vb = b[0][orderSortState.secondary] !== undefined ? String(b[0][orderSortState.secondary]) : '';
-        const c = va.localeCompare(vb, 'ja', { numeric: true });
-        if (c !== 0) return orderSortState.secondaryAsc ? c : -c;
+        if (da != null && db != null && da !== db) {
+          const dateAsc = orderSortState.col === 'orderDate' ? orderSortState.asc : true;
+          return dateAsc ? da - db : db - da;
+        }
       }
       return 0;
     });
