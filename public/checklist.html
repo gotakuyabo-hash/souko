@@ -72,12 +72,35 @@ button,input,textarea{font:inherit;color:inherit}
 
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;margin:12px 0;overflow:hidden}
 .panel-pad{padding:14px}
-.checklist-layout{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2fr);gap:12px}
+.checklist-layout{display:grid;grid-template-columns:minmax(280px,1.1fr) minmax(240px,1fr) minmax(0,2fr);gap:12px}
+.checklist-morning{min-width:0}
 .checklist-side{min-width:0}
 .checklist-main{min-width:0}
 .checklist-main #clSections{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .checklist-main #clSections .sec{margin:0;align-self:start}
 .checklist-main #clSections .empty{grid-column:1/-1}
+.morning-panel{margin:0}
+.morning-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.morning-title{margin:0;font-size:15px}
+.morning-meta{margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.5}
+.morning-actions{display:flex;gap:6px;flex:none}
+.morning-actions .btn{min-height:30px;padding:4px 8px;font-size:12px}
+.morning-body{padding:12px 14px}
+.morning-section{margin:0 0 14px}
+.morning-section:last-child{margin-bottom:0}
+.morning-section-title{margin:0 0 8px;font-size:14px}
+.morning-subtitle{margin:10px 0 5px;font-size:13px;color:var(--muted)}
+.morning-items{margin:0;padding:0;list-style:none}
+.morning-item{display:flex;align-items:flex-start;gap:7px;margin:4px 0;font-size:13px;line-height:1.55}
+.morning-item:before{content:'・';flex:none}
+.morning-tasks{margin:0;padding:0;list-style:none}
+.morning-task{display:flex;align-items:flex-start;gap:8px;padding:7px 0;border-top:1px solid var(--line)}
+.morning-task:first-child{border-top:0}
+.morning-task input{margin-top:3px;accent-color:var(--primary)}
+.morning-task-text{min-width:0;flex:1;font-size:13px;line-height:1.5}
+.morning-task.is-checked .morning-task-text{text-decoration:line-through;color:var(--muted)}
+.morning-badges{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.morning-badge{display:inline-block;padding:1px 6px;border:1px solid var(--line);border-radius:999px;background:var(--surface-2);font-size:11px;color:var(--muted)}
 .muted{color:var(--muted)} .small{font-size:13px}
 .empty{color:var(--muted);font-size:14px;padding:14px;margin:0}
 .lbl{display:block;font-size:13px;font-weight:700;color:var(--muted);margin-bottom:4px}
@@ -253,10 +276,13 @@ a.linkbtn:has(.req-badge)::after{content:none}
   .count-in{width:100px}
 }
 @media (min-width:900px){
-  .wrap{max-width:1320px}
+  .wrap{max-width:1560px}
 }
 @media (max-width:899px){
   .checklist-layout{grid-template-columns:1fr}
+  .checklist-main #clSections{grid-template-columns:1fr}
+}
+@media (max-width:1279px){
   .checklist-main #clSections{grid-template-columns:1fr}
 }
 </style>
@@ -308,6 +334,23 @@ a.linkbtn:has(.req-badge)::after{content:none}
 <main class="wrap">
   <section id="tab-checklist">
     <div class="checklist-layout">
+      <aside class="checklist-morning" id="clMorning">
+        <div class="panel morning-panel">
+          <div class="morning-head">
+            <div>
+              <h2 class="morning-title">📢 朝礼・共有事項</h2>
+              <p class="morning-meta" id="clMorningMeta">読み込み中…</p>
+            </div>
+            <div class="morning-actions">
+              <button type="button" class="btn btn-sm" id="clMorningRefresh">🔄 更新</button>
+              <a class="btn btn-sm" id="clMorningDoc" hidden target="_blank" rel="noopener noreferrer">📄 Doc ↗</a>
+            </div>
+          </div>
+          <div class="morning-body" id="clMorningBody">
+            <p class="empty">読み込み中…</p>
+          </div>
+        </div>
+      </aside>
       <aside class="checklist-side">
         <div class="panel overview">
           <div class="ov-progress">
@@ -426,6 +469,7 @@ const REQUIRE_LOGIN = true;
 
 const FIREBASE_CONFIG = { apiKey: "AIzaSyAFeCMbCRN0Rj3dKnLu25Nw6f_M0RG_wg0", authDomain: "souko-2de57.firebaseapp.com", projectId: "souko-2de57" };
 const PORTAL_STORAGE_KEY = 'warehouse_portal_v7_data';
+const MORNING_GAS_URL = 'https://script.google.com/macros/s/AKfycbxOQvHX9uYfXwoF2g_aNwVxLwYn3yQTadHR-ZNkBtmtsnvnlv5QLVWkje_yjknCiHen3w/exec';
 
 if (location.hostname === 'souko-2de57.web.app') {
   location.replace('https://souko-2de57.firebaseapp.com' + location.pathname + location.search + location.hash);
@@ -623,6 +667,7 @@ class Saver {
 
 let markFirstLoaded; const firstLoaded = new Promise(r => { markFirstLoaded = r; });
 const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null };
+const MORNING = { date: null, data: null, docUrl: '', checks: {}, loading: false };
 function mergeRemoteChecks(st, base, remote) {
   if (!base || !remote) return [];
   const rs = normSections(remote.sections);
@@ -645,18 +690,25 @@ CL.saver = new Saver('checklist',
     const ref = doc(db, 'warehouse_reports', st.date);
     let changed = [];
     const orig = clone({ sections: st.sections, frozenChecked: !!st.frozenChecked });
-    const body = () => ({ date: st.date, sections: st.sections, frozenChecked: !!st.frozenChecked, updatedAt: new Date().toISOString(), updatedBy: CLIENT_ID });
+    const body = cur => ({
+      date: st.date,
+      sections: st.sections,
+      frozenChecked: !!st.frozenChecked,
+      morningChecks: cur?.morningChecks && typeof cur.morningChecks === 'object' ? cur.morningChecks : {},
+      updatedAt: new Date().toISOString(),
+      updatedBy: CLIENT_ID
+    });
     try {
       await runTransaction(db, async tx => {
         const cur = await tx.get(ref);
         st.sections = clone(orig.sections); st.frozenChecked = orig.frozenChecked; changed = [];
         if (cur.exists() && base) changed = mergeRemoteChecks(st, base, cur.data());
-        tx.set(ref, body());
+        tx.set(ref, body(cur.exists() ? cur.data() : null), { merge: true });
       });
     } catch (e) {
       if (e && e.code === 'permission-denied') throw e;
       console.warn('transaction failed, fallback to setDoc', e);
-      await setDoc(ref, body());
+      await setDoc(ref, body((await getDoc(ref)).data()), { merge: true });
     }
     CL.written.push(JSON.stringify(st.sections)); if (CL.written.length > 10) CL.written.shift();
     if (changed.length && CL.state && CL.date === st.date) {
@@ -714,9 +766,132 @@ async function loadTemplate(date) {
   return blankOut(normSections(null));
 }
 
+function morningItemLevel(item) {
+  const raw = typeof item === 'object' && item ? item.level : null;
+  const n = typeof raw === 'number' ? raw : parseInt(String(raw || 1), 10);
+  return Number.isFinite(n) ? Math.max(1, n) : 1;
+}
+
+function renderMorning() {
+  const body = $('clMorningBody');
+  const meta = $('clMorningMeta');
+  const docLink = $('clMorningDoc');
+  if (!body || !meta || !docLink) return;
+
+  docLink.hidden = !MORNING.docUrl;
+  if (MORNING.docUrl) docLink.href = MORNING.docUrl;
+
+  if (MORNING.loading) {
+    meta.textContent = '読み込み中…';
+  }
+  if (!MORNING.data) {
+    body.replaceChildren(h('p', { class: 'empty' }, MORNING.loading ? '読み込み中…' : 'この日の朝礼データはありません'));
+    if (!MORNING.loading) meta.textContent = MORNING.date ? `${MORNING.date}：朝礼データなし` : '朝礼データなし';
+    return;
+  }
+
+  const data = MORNING.data;
+  const metaDate = data.meta?.updatedAt || data.meta?.updated_at || data.meta?.date || data.meta?.lastUpdated || MORNING.date || '';
+  meta.textContent = [data.title || '', metaDate ? `更新日：${metaDate}` : ''].filter(Boolean).join(' ／ ');
+
+  const sections = [];
+  for (const section of (Array.isArray(data.sections) ? data.sections : [])) {
+    const sectionNode = h('section', { class: 'morning-section' });
+    if (section?.title) sectionNode.append(h('h3', { class: 'morning-section-title' }, section.title));
+
+    for (const block of (Array.isArray(section?.blocks) ? section.blocks : [])) {
+      if (block?.subtitle) sectionNode.append(h('h4', { class: 'morning-subtitle' }, block.subtitle));
+      const list = h('ul', { class: 'morning-items' });
+      for (const item of (Array.isArray(block?.items) ? block.items : [])) {
+        const text = typeof item === 'string' ? item : (item?.text ?? '');
+        if (!String(text).trim()) continue;
+        const level = typeof item === 'string' ? 1 : morningItemLevel(item);
+        list.append(h('li', { class: 'morning-item', style: `padding-left:${(level - 1) * 16}px` }, String(text)));
+      }
+      if (list.childElementCount) sectionNode.append(list);
+    }
+
+    const tasks = Array.isArray(section?.tasks) ? section.tasks : [];
+    if (tasks.length) {
+      const taskList = h('ul', { class: 'morning-tasks' });
+      for (const [index, task] of tasks.entries()) {
+        const taskId = String(task?.id ?? index);
+        const docId = String(data.id || MORNING.date || '');
+        const key = `${docId}_${taskId}`;
+        const checked = MORNING.checks[key] === true;
+        const label = h('span', { class: 'morning-task-text' }, String(task?.text || '（内容なし）'));
+        const badges = h('span', { class: 'morning-badges' });
+        if (task?.assignee) badges.append(h('span', { class: 'morning-badge' }, `担当：${task.assignee}`));
+        if (task?.limit) badges.append(h('span', { class: 'morning-badge' }, `期限：${task.limit}`));
+        if (badges.childElementCount) label.append(badges);
+        taskList.append(h('li', { class: 'morning-task' + (checked ? ' is-checked' : '') },
+          h('input', {
+            type: 'checkbox',
+            checked,
+            onchange: e => saveMorningTask(key, e.target.checked)
+          }),
+          label));
+      }
+      sectionNode.append(taskList);
+    }
+    if (sectionNode.childElementCount) sections.push(sectionNode);
+  }
+
+  body.replaceChildren(...(sections.length ? sections : [h('p', { class: 'empty' }, 'この日の朝礼データはありません')]));
+}
+
+async function loadMorning(date) {
+  MORNING.date = date;
+  MORNING.loading = true;
+  MORNING.data = null;
+  MORNING.docUrl = '';
+  renderMorning();
+  try {
+    const res = await fetch(`${MORNING_GAS_URL}?action=latest_morning&date=${encodeURIComponent(date)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    if (MORNING.date !== date) return;
+    if (!json?.ok) throw new Error(json?.error || '朝礼データの取得に失敗しました');
+    MORNING.data = json.data || null;
+    MORNING.docUrl = String(json.docUrl || '');
+  } catch (e) {
+    console.warn('morning', e);
+    if (MORNING.date === date) MORNING.data = null;
+  } finally {
+    if (MORNING.date === date) {
+      MORNING.loading = false;
+      renderMorning();
+    }
+  }
+}
+
+async function saveMorningTask(key, checked) {
+  const date = MORNING.date;
+  if (!date) return;
+  MORNING.checks = { ...MORNING.checks, [key]: !!checked };
+  renderMorning();
+  const ref = doc(db, 'warehouse_reports', date);
+  try {
+    await runTransaction(db, async tx => {
+      const cur = await tx.get(ref);
+      const existing = cur.exists() && cur.data()?.morningChecks && typeof cur.data().morningChecks === 'object'
+        ? cur.data().morningChecks
+        : {};
+      tx.set(ref, { date, morningChecks: { ...existing, [key]: !!checked } }, { merge: true });
+    });
+  } catch (e) {
+    console.error(e);
+    toast('朝礼タスクの保存に失敗しました', 'error');
+  }
+}
+
+$('clMorningRefresh').onclick = () => { if (MORNING.date) loadMorning(MORNING.date); };
+
 function clLoad(date) {
   if (CL.unsub) CL.unsub();
+  if (MORNING.date !== date) MORNING.checks = {};
   CL.date = date; CL.state = null; CL.pendingRemote = null; CL.collapsed = {};
+  loadMorning(date);
   if (STAFF.started) watchStaffDone(date);
   CL.saver.reset(null);
   renderChecklist();
@@ -724,6 +899,8 @@ function clLoad(date) {
     if (CL.date !== date || snap.metadata.hasPendingWrites) return;
     if (snap.exists()) {
       const d = snap.data();
+      MORNING.checks = d.morningChecks && typeof d.morningChecks === 'object' ? { ...d.morningChecks } : {};
+      renderMorning();
       if (CL.state && d.updatedBy === CLIENT_ID && CL.written.includes(JSON.stringify(normSections(d.sections)))) { CL.lateRemote = null; return; }
       const st = { date, sections: normSections(d.sections), frozenChecked: !!d.frozenChecked };
       const json = JSON.stringify(st);
@@ -734,6 +911,8 @@ function clLoad(date) {
       if (activeTab === 'checklist' && isTyping('tab-checklist')) { CL.pendingRemote = st; setStatus('checklist', 'pending'); return; }
       clApply(st, true);
     } else if (!CL.state) {
+      MORNING.checks = {};
+      renderMorning();
       const sections = await loadTemplate(date);
       if (CL.date !== date || CL.state) return;
       CL.state = { date, sections, frozenChecked: false };
