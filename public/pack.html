@@ -42,6 +42,12 @@ main{ padding:12px 12px 140px; }
 #flash.ng{ background:rgba(192,57,43,.95); }
 #flash .big{ font-size:44px; white-space:pre-line; line-height:1.25; }
 #flash .small{ font-size:17px; margin-top:10px; word-break:break-all; white-space:pre-line; }
+#olderOrderModal{position:fixed;inset:0;z-index:10000;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.65);padding:18px}
+#olderOrderModal.show{display:flex}
+#olderOrderModal .box{max-width:520px;width:100%;background:#fff;border:4px solid #c0392b;border-radius:14px;padding:18px;color:#1c2733;text-align:center}
+#olderOrderModal .title{font-size:22px;font-weight:900;color:#c0392b}
+#olderOrderModal .message{font-size:16px;font-weight:700;margin-top:10px;white-space:pre-line}
+#olderOrderModal button{margin-top:14px;width:100%;padding:12px;border:0;border-radius:8px;background:#c0392b;color:#fff;font-weight:800;font-size:16px}
 .err{ background:#fdeeee; border:1px solid var(--ng); color:var(--ng); padding:14px; border-radius:10px; font-size:15px; }
 .note{ font-size:12px; color:var(--muted); margin-top:6px; }
 /* 配送管理アプリの検品書（タイルで選ぶ） */
@@ -105,6 +111,13 @@ main{ padding:12px 12px 140px; }
   <input id="manualInput" inputmode="text" autocomplete="off" placeholder="スキャナ・手入力はここ（Enterで照合）" autocapitalize="off" spellcheck="false">
 </div>
 <div id="flash"><div class="big" id="flashBig"></div><div class="small" id="flashSmall"></div></div>
+<div id="olderOrderModal" role="dialog" aria-modal="true" aria-labelledby="olderOrderTitle">
+  <div class="box">
+    <div class="title" id="olderOrderTitle">⚠ 古い注文を先に処理してください</div>
+    <div class="message" id="olderOrderMessage"></div>
+    <button type="button" id="olderOrderClose">確認して閉じる</button>
+  </div>
+</div>
 
 <!-- 出荷件数の自動加算（共通部品）：同じフォルダに shukka-auto.js を置いてください -->
 <script src="shukka-auto.js"></script>
@@ -912,7 +925,7 @@ function render() {
   $('progress').textContent = `${done} / ${total} 点`;
   $('bar').style.width = total ? (done / total * 100) + '%' : '0';
   const allOk = state.items.length && state.items.every(x => x.scanned === x.qty);
-  if (allOk) { markPacked(); applyPackPlan(); }
+  if (allOk) maybeCompletePack();
   renderDayProg();
   $('allok').classList.toggle('show', !!allOk);
   // 指定資材（検品書のQRに入っているときだけ表示）
@@ -1287,6 +1300,8 @@ async function checkPackPlan() {
 async function applyPackPlan() {
   const id = state.plan;
   if (!id || state.us || state.canceled || state.planDone || state.planBusy || state.planErr || holdOf()) return;
+  const older = findOlderBlockingOrder();
+  if (older) { showOlderOrderModal(older); return; }
   if (!authUser) { state.planMsg = '※ ログインしていないため、在庫を出庫できません。ログインしてから「もう一度」を押してください'; state.planErr = true; renderPlanNote(); return; }
   state.planBusy = true; state.planMsg = '在庫を出庫しています…'; renderPlanNote();
   const who = authUser.email || '', now = new Date().toISOString();
@@ -1322,7 +1337,93 @@ async function applyPackPlan() {
   } finally { state.planBusy = false; renderPlanNote(); }
 }
 document.addEventListener('click', e => { if (e.target && e.target.id === 'planRetry') { state.planErr = false; state.planMsg = ''; applyPackPlan(); } });
+function formatPackOrderDate(ms, text) {
+  if (Number.isFinite(ms)) {
+    const d = new Date(ms);
+    return `${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+  }
+  if (text) {
+    const m = String(text).match(/(?:20\d{2}[\/\-年])?(\d{1,2})[\/\-月](\d{1,2})日?\s*(\d{1,2})[:時]?(\d{1,2})?/);
+    if (m) return `${String(m[1]).padStart(2,'0')}/${String(m[2]).padStart(2,'0')} ${String(m[3]||0).padStart(2,'0')}:${String(m[4]||0).padStart(2,'0')}`;
+  }
+  return '日時未取得';
+}
+function currentItemCodes() {
+  return new Set((state.items || []).map(x => loose(x.code)).filter(Boolean));
+}
+function holdItemCodes(h) {
+  const set = new Set();
+  (h.skuCodes || []).forEach(v => { const k = loose(v); if (k) set.add(k); });
+  (h.missing || []).forEach(m => [m.code, m.skuCode, m.barcode].forEach(v => { const k = loose(v); if (k) set.add(k); }));
+  return set;
+}
+function findOlderBlockingOrder() {
+  if (state.us || !state.order) return null;
+  const currentKey = cxKey(state.order);
+  const currentCodes = currentItemCodes();
+  if (!currentCodes.size) return null;
+  const plan = (PROG && PROG.plan) || {};
+  const done = (PROG && PROG.done) || {};
+  const currentPlan = plan[currentKey];
+  const currentMs = currentPlan && currentPlan.orderDateMs != null ? Number(currentPlan.orderDateMs) : (HOLDS[currentKey] ? Number(HOLDS[currentKey].orderDateMs) : null);
+  const candidates = [];
+
+  Object.keys(plan).forEach(k => {
+    if (k === currentKey || done[k] || HOLDS[k] && HOLDS[k].kind === 'manual') return;
+    const p = plan[k];
+    if (!(HOLDS[k] && HOLDS[k].kind === 'stock') && !p.codes) return;
+    const pCodes = new Set((p.codes || []).map(loose).filter(Boolean));
+    const h = HOLDS[k];
+    const hCodes = h ? holdItemCodes(h) : new Set();
+    const sameSku = [...currentCodes].some(c => pCodes.has(c) || hCodes.has(c));
+    if (!sameSku) return;
+    const ms = p.orderDateMs != null ? Number(p.orderDateMs) : (h && h.orderDateMs != null ? Number(h.orderDateMs) : null);
+    candidates.push({ k, orderNo: p.orderNo || h && h.orderNo || k, ms, text: p.orderDateText || h && h.orderDateText || '' });
+  });
+
+  Object.keys(HOLDS).forEach(k => {
+    if (k === currentKey) return;
+    const h = HOLDS[k];
+    if (!h || h.kind !== 'stock') return;
+    if (done[k] || plan[k] && plan[k].done) return;
+    const hCodes = holdItemCodes(h);
+    if (![...currentCodes].some(c => hCodes.has(c))) return;
+    if (!candidates.some(c => c.k === k)) candidates.push({
+      k, orderNo: h.orderNo || k,
+      ms: h.orderDateMs != null ? Number(h.orderDateMs) : null,
+      text: h.orderDateText || ''
+    });
+  });
+
+  if (!candidates.length) return null;
+  if (Number.isFinite(currentMs)) {
+    const older = candidates.filter(c => Number.isFinite(c.ms) &&
+      (c.ms < currentMs ||
+        (c.ms === currentMs && String(c.orderNo).localeCompare(String(state.order), 'ja', { numeric:true }) < 0)));
+    if (older.length) older.sort((a,b) => a.ms - b.ms || String(a.orderNo).localeCompare(String(b.orderNo), 'ja', { numeric:true }));
+    if (older.length) return older[0];
+  }
+  candidates.sort((a,b) => (Number.isFinite(a.ms) ? a.ms : Infinity) - (Number.isFinite(b.ms) ? b.ms : Infinity) || String(a.orderNo).localeCompare(String(b.orderNo), 'ja', { numeric:true }));
+  return candidates[0];
+}
+function showOlderOrderModal(old) {
+  if (!old) return;
+  beep(false);
+  $('olderOrderMessage').textContent = `先に古い注文（注文番号: ${old.orderNo} / 注文日時: ${formatPackOrderDate(old.ms, old.text)}）を処理してください`;
+  $('olderOrderModal').classList.add('show');
+  flash(false, '⚠ 梱包完了をブロックしました', '先に古い注文を処理してください');
+}
+$('olderOrderClose').onclick = () => $('olderOrderModal').classList.remove('show');
+function maybeCompletePack() {
+  if (holdOf()) { holdFlash(); return; }
+  const older = findOlderBlockingOrder();
+  if (older) { showOlderOrderModal(older); return; }
+  markPacked();
+  applyPackPlan();
+}
 function markPacked(){
+  const older = findOlderBlockingOrder();
+  if (older) { showOlderOrderModal(older); return; }
   if (state.us || !state.order || state.canceled || holdOf() || !authUser) return;
   const k = cxKey(state.order);
   if (state.doneWritten === k || (PROG && PROG.done && PROG.done[k])) return;

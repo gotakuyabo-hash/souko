@@ -158,6 +158,10 @@ let pickGroups = [];        // バーコード単位でまとめたピック行
 let masterMapCache = null;  // 商品マスタ（SKU → マスタ）。ピック数算出か検品シート印刷で1回だけ読む
 let pickMeta = null;
 let pickStale = false;
+let stockAllocationReady = false;
+let stockAllocationStale = true;
+let stockHoldSet = new Set();
+let stockHoldAlerts = [];
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
 let orderSortState = { col: null, asc: true };
@@ -279,6 +283,7 @@ window.resetAllData = () => {
   if (!confirm("読み込んだCSVとピックリストをすべてリセットしますか？\n（商品マスタは消えません）")) return;
   uploadedFiles = [];
   pickGroups = []; pickMeta = null; pickStale = false;
+  stockAllocationReady = false; stockAllocationStale = true; stockHoldSet = new Set(); stockHoldAlerts = [];
   orderSortState = { col: null, asc: true };
   updateAccumulatedData(false);
   toast('リセットしました');
@@ -290,6 +295,7 @@ function getAllSagawaRows() { return uploadedFiles.filter(f => f.type === 'sagaw
 
 function updateAccumulatedData(dataChanged) {
   if (dataChanged && pickGroups.length > 0) pickStale = true;
+  if (dataChanged) { stockAllocationStale = true; stockAllocationReady = false; stockHoldSet = new Set(); stockHoldAlerts = []; }
   renderSources();
   renderOrderSection();
   updateButtons();
@@ -577,7 +583,7 @@ function renderOrderPreview() {
     const oki = isOkinawaFromOrderRow(r);
     html += `<tr class="${oki ? 'row-okinawa' : ''}">
       <td><code>${escapeHtml(r[COL.ORDER])}</code></td>
-      ${dateIdxAvailable ? `<td style="white-space:nowrap">${escapeHtml(getOrderDateText(r))}</td>` : ''}
+      ${dateIdxAvailable ? `<td style="white-space:nowrap">${escapeHtml(formatOrderDateShort(getOrderDateText(r), getOrderDateMs(r)))}</td>` : ''}
       <td>${escapeHtml(r[COL.KOBAN])}</td>
       <td>${escapeHtml(r[COL.NAME] || r[COL.NAME_ALT])}</td>
       <td><code>${escapeHtml(r[COL.SKU])}</code></td>
@@ -601,6 +607,206 @@ function parseKoban(v) {
 }
 
 // セット品の親行（同じ受注に子行 N-1, N-2… がある N-0 行）を除外し、SKU単位で数量を合計
+async function ensureStockAllocation() {
+  if (stockAllocationReady && !stockAllocationStale) return;
+  const allRows = getAllOrderRows();
+  if (!allRows.length) {
+    stockHoldSet = new Set();
+    stockHoldAlerts = [];
+    stockAllocationReady = true;
+    stockAllocationStale = false;
+    return;
+  }
+
+  let masterMap = masterMapCache;
+  if (!masterMap) {
+    const snap = await getDocs(collection(db, "product_masters"));
+    masterMap = new Map();
+    snap.forEach(d => masterMap.set(d.id, d.data()));
+    masterMapCache = masterMap;
+  }
+
+  let inv = [];
+  try { inv = await loadZaicoInventories(true); }
+  catch (e) {
+    console.warn('在庫引当に使うzaico在庫を読み込めませんでした', e);
+    try { inv = await loadZaicoInventories(); } catch (_) {}
+  }
+  const invByCode = new Map();
+  (inv || []).forEach(x => {
+    const code = loose(String(x.code || '').trim());
+    if (!code) return;
+    if (!invByCode.has(code)) invByCode.set(code, x);
+  });
+  const stockRemaining = new Map();
+  const findInventory = (skuCode, barcode) => {
+    for (const value of [barcode, skuCode]) {
+      const code = loose(String(value || '').trim());
+      if (code && invByCode.has(code)) return invByCode.get(code);
+    }
+    return null;
+  };
+  const stockOf = key => {
+    if (!stockRemaining.has(key)) {
+      const n = Number(String(key.item.quantity ?? '').replace(/[^0-9.\-]/g, ''));
+      stockRemaining.set(key.entry, Number.isFinite(n) ? n : 0);
+    }
+    return stockRemaining.get(key.entry);
+  };
+
+  const groups = new Map();
+  allRows.forEach(r => {
+    const orderNo = String(r[COL.ORDER] || '').trim();
+    const key = cleanOrderNoNormalized(orderNo);
+    if (!key) return;
+    if (!groups.has(key)) groups.set(key, { orderNo, rows: [], dateMs: Infinity, dateText: '' });
+    const g = groups.get(key);
+    g.rows.push(r);
+    const ms = getOrderDateMs(r);
+    if (ms != null && ms < g.dateMs) g.dateMs = ms;
+    if (!g.dateText) g.dateText = getOrderDateText(r);
+  });
+  const sorted = Array.from(groups.values()).sort((a, b) => {
+    const da = a.dateMs == null ? Infinity : a.dateMs;
+    const db = b.dateMs == null ? Infinity : b.dateMs;
+    if (da !== db) return da - db;
+    return String(a.orderNo).localeCompare(String(b.orderNo), 'ja', { numeric: true });
+  });
+
+  let holdsDoc = null;
+  try { holdsDoc = await getDoc(doc(db, 'settings', 'ship_holds')); } catch (e) { console.warn('ship_holdsを読めませんでした', e); }
+  const oldHolds = (holdsDoc && holdsDoc.exists() && holdsDoc.data().holds) || {};
+  const excluded = new Set(Object.keys(oldHolds).map(cleanOrderNoNormalized));
+  const newStockHolds = {};
+  const autoKeys = new Set();
+  const alerts = [];
+
+  for (const g of sorted) {
+    const parentKeys = new Set();
+    g.rows.forEach(r => {
+      const k = parseKoban(r[COL.KOBAN]);
+      if (k && k.sub !== '0') parentKeys.add(cleanOrderNoNormalized(r[COL.ORDER]) + '|' + k.main);
+    });
+    const demand = new Map();
+    g.rows.forEach(r => {
+      const k = parseKoban(r[COL.KOBAN]);
+      if (k && k.sub === '0' && parentKeys.has(cleanOrderNoNormalized(r[COL.ORDER]) + '|' + k.main)) return;
+      const qty = r[COL.QTY] !== undefined && String(r[COL.QTY]).trim() !== '' ? Number(r[COL.QTY]) || 0 : 1;
+      const skuCode = String(r[COL.SKU] || '').trim();
+      const m = skuCode ? masterMap.get(skuCode) : null;
+      if (m && m.isSet && Array.isArray(m.components) && m.components.length) {
+        m.components.forEach(c => {
+          const barcode = String(c.barcode || '').trim();
+          const compSku = String(c.skuCode || '').trim();
+          const code = barcode || compSku || skuCode;
+          const inv = findInventory(compSku, barcode);
+          const ent = demand.get(code) || { code, skuCode: compSku || skuCode, barcode, name: c.productName || barcode || compSku || skuCode, qty: 0, inv };
+          ent.qty += qty * (Number(c.qty) || 1);
+          demand.set(code, ent);
+        });
+      } else {
+        const barcode = m && m.barcode ? String(m.barcode).trim() : '';
+        const code = barcode || skuCode;
+        if (!code) return;
+        const inv = findInventory(skuCode, barcode);
+        const ent = demand.get(code) || { code, skuCode, barcode, name: m ? (m.productName || m.product_name || r[COL.ITEM]) : (r[COL.ITEM] || skuCode), qty: 0, inv };
+        ent.qty += qty;
+        demand.set(code, ent);
+      }
+    });
+
+    const missing = [];
+    for (const ent of demand.values()) {
+      const inv = ent.inv;
+      let remain = 0;
+      if (inv) {
+        const invKey = inv.id ? 'id:' + inv.id : 'code:' + loose(inv.code);
+        if (!stockRemaining.has(invKey)) {
+          const n = Number(String(inv.quantity ?? '').replace(/[^0-9.\-]/g, ''));
+          stockRemaining.set(invKey, Number.isFinite(n) ? n : 0);
+        }
+        remain = stockRemaining.get(invKey);
+      }
+      const shortage = ent.qty - remain;
+      if (shortage > 0) missing.push({ code: ent.code, skuCode: ent.skuCode, barcode: ent.barcode, name: ent.name, need: ent.qty, stock: remain, shortage });
+    }
+    if (missing.length) {
+      excluded.add(cleanOrderNoNormalized(g.orderNo));
+      const now = new Date();
+      const hold = {
+        kind: 'stock',
+        orderNo: g.orderNo,
+        orderDateMs: Number.isFinite(g.dateMs) ? g.dateMs : null,
+        orderDateText: g.dateText || '',
+        at: now.toISOString(),
+        atSec: Math.floor(now.getTime() / 1000),
+        by: 'まとまるくん',
+        date: todayStringLocal(),
+        missing,
+        skuCodes: [...new Set(missing.map(m => m.skuCode || m.barcode).filter(Boolean))]
+      };
+      newStockHolds[cleanOrderNoNormalized(g.orderNo)] = hold;
+      autoKeys.add(cleanOrderNoNormalized(g.orderNo));
+      alerts.push({ orderNo: g.orderNo, orderDateText: g.dateText || '未取得', missing });
+    } else {
+      for (const ent of demand.values()) {
+        if (!ent.inv) continue;
+        const invKey = ent.inv.id ? 'id:' + ent.inv.id : 'code:' + loose(ent.inv.code);
+        const remain = stockRemaining.get(invKey) || 0;
+        stockRemaining.set(invKey, remain - ent.qty);
+      }
+    }
+  }
+
+  try {
+    const upd = { updatedAt: new Date().toISOString() };
+    upd.holds = {};
+    Object.keys(oldHolds).forEach(k => {
+      const h = oldHolds[k];
+      if (h && h.kind === 'stock') upd.holds[k] = deleteField();
+    });
+    Object.assign(upd.holds, newStockHolds);
+    await setDoc(doc(db, 'settings', 'ship_holds'), upd, { merge: true });
+  } catch (e) {
+    console.warn('在庫引当の保留を保存できませんでした', e);
+  }
+
+  stockHoldSet = excluded;
+  stockHoldAlerts = alerts;
+  stockAllocationReady = true;
+  stockAllocationStale = false;
+  renderStockHoldAlert();
+}
+
+function todayStringLocal() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function formatOrderDateShort(text, ms) {
+  if (text) {
+    const m = String(text).match(/(?:20\d{2}[\/\-年])?(\d{1,2})[\/\-月](\d{1,2})日?\s*(\d{1,2})[:時]?(\d{1,2})?/);
+    if (m) return `${String(m[1]).padStart(2, '0')}/${String(m[2]).padStart(2, '0')} ${String(m[3] || 0).padStart(2, '0')}:${String(m[4] || 0).padStart(2, '0')}`;
+  }
+  if (Number.isFinite(ms)) {
+    const d = new Date(ms);
+    return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  return '未取得';
+}
+
+function renderStockHoldAlert() {
+  const el = document.getElementById('stockHoldAlert');
+  if (!el) return;
+  if (!stockHoldAlerts.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  const details = stockHoldAlerts.slice(0, 20).map(a => {
+    const miss = a.missing.map(m => `${escapeHtml(m.name || m.code)}（不足 ${m.shortage}、在庫 ${m.stock}、必要 ${m.need}）`).join('、');
+    return `対象SKU：${miss} ／ 最古の未引当注文：${escapeHtml(a.orderNo)} ／ 注文日時：${escapeHtml(formatOrderDateShort(a.orderDateText))}`;
+  }).join('<br>');
+  el.style.display = '';
+  el.innerHTML = `⚠ 欠品保留が発生しました（${stockHoldAlerts.length}件）<br>${details}${stockHoldAlerts.length > 20 ? `<br>ほか${stockHoldAlerts.length - 20}件` : ''}`;
+}
+
 function buildSkuItems(allOrders) {
   const parentKeys = new Set();
   allOrders.forEach(r => {
@@ -659,8 +865,20 @@ function groupHasIssue(g) {
 }
 
 window.processOrderPickCalculation = async () => {
-  const allOrders = getAllOrderRows();
+  let allOrders = getAllOrderRows();
   if (!allOrders.length) { alert('受注データが読み込まれていません。'); return; }
+  stockAllocationStale = true;
+  await ensureStockAllocation();
+  allOrders = allOrders.filter(r => !stockHoldSet.has(cleanOrderNoNormalized(r[COL.ORDER])));
+  if (!allOrders.length) {
+    document.getElementById('pickSection').classList.remove('hidden');
+    document.getElementById('pickResultArea').innerHTML = '<p class="empty alert">すべての注文が欠品保留または出荷保留のため、ピック対象がありません。</p>';
+    pickGroups = [];
+    pickMeta = { excluded: getAllOrderRows().length, skuCount: 0 };
+    pickStale = false;
+    updateButtons();
+    return;
+  }
   const { skuItems, excluded } = buildSkuItems(allOrders);
 
   document.getElementById('pickSection').classList.remove('hidden');
@@ -907,10 +1125,10 @@ async function saveSkuMaster(s) {
     const comps = s.setComponents.map((c, k) => k === s.compIndex
       ? { ...c, barcode: s.barcode || c.barcode || '', shelfNumber: s.shelfNumber || '', qty: s.multiplier || 1, zaicoItemId: validZaicoId(s) || null } : c);
     s.setComponents.splice(0, s.setComponents.length, ...comps);
-    masterMapCache = null; await setDoc(doc(db, "product_masters", s.setCode), { components: comps, updatedAt: new Date() }, { merge: true });
+    masterMapCache = null; stockAllocationStale = true; stockAllocationReady = false; await setDoc(doc(db, "product_masters", s.setCode), { components: comps, updatedAt: new Date() }, { merge: true });
     return;
   }
-  masterMapCache = null; await setDoc(doc(db, "product_masters", s.skuCode), {
+  masterMapCache = null; stockAllocationStale = true; stockAllocationReady = false; await setDoc(doc(db, "product_masters", s.skuCode), {
     skuCode: s.skuCode, barcode: s.barcode || '', productName: s.productName,
     multiplier: s.multiplier || 1, shelfNumber: s.shelfNumber, zaicoItemId: validZaicoId(s) || null, updatedAt: new Date()
   }, { merge: true });
@@ -1040,6 +1258,7 @@ window.saveAllOrderPickItems = async () => {
 };
 
 window.sendToZaico = async () => {
+  await ensureStockAllocation();
   if (!pickGroups.length || pickStale) { alert('先に「ピック数を算出」を押してください。'); return; }
   const inputEl = document.getElementById('customerNameInput');
   const customerName = (inputEl ? inputEl.value.trim() : '') || '受注一括出荷';
@@ -1049,6 +1268,8 @@ window.sendToZaico = async () => {
   const notSent = [];
   const notSentItems = [];
   pickGroups.forEach(g => {
+    const heldOnly = g.skus && g.skus.length && g.skus.every(s => s.orderNos && [...s.orderNos].every(no => stockHoldSet.has(cleanOrderNoNormalized(no))));
+    if (heldOnly) return;
     if (!g.barcode || !g.shelfNumber) {
       const lack = [!g.barcode ? 'バーコード' : '', !g.shelfNumber ? '棚番' : ''].filter(Boolean).join('・');
       notSent.push(`・${g.productName || g.skus[0].skuCode || '（名前なし）'}（ピック数 ${g.pickCount}）：${lack}がありません`);
@@ -2014,7 +2235,7 @@ window.saveSetMaster = async () => {
     barcode: '', shelfNumber: '', multiplier: 1, material: setMaterial, updatedAt: new Date()
   };
   try {
-    masterMapCache = null; await setDoc(doc(db, 'product_masters', sku), data);
+    masterMapCache = null; stockAllocationStale = true; stockAllocationReady = false; await setDoc(doc(db, 'product_masters', sku), data);
     masterItemsCache = [...masterItemsCache.filter(it => (it.skuCode || it.id) !== sku), { id: sku, ...data }];
     if (pickGroups.length) pickStale = true; // 計算済みのピックは算出し直しが必要
     updateButtons();
@@ -2593,9 +2814,10 @@ function convertSagawaRowToB2(s, template, settings, addrOverride) {
   return { row, warns };
 }
 
-window.exportYamatoCsv = () => {
+window.exportYamatoCsv = async () => {
+  await ensureStockAllocation();
   if (zipsStillLoading()) return;
-  const uniqueOrderNos = getOrderNosInSheetOrder(); // 検品シートと同じ順番
+  const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 検品シートと同じ並び・欠品保留は除外
   const shippedNos = []; // チェックリストの出荷件数に足す注文
   const frozenNos = []; // チェックリストに出す冷凍の注文
   const yamatoRows = getAllYamatoRows();
@@ -2700,9 +2922,10 @@ window.exportYamatoCsv = () => {
   if (shippedNos.length) registerFrozen(frozenNos);
 };
 
-window.exportEhidenCsv = () => {
+window.exportEhidenCsv = async () => {
+  await ensureStockAllocation();
   if (zipsStillLoading()) return;
-  const uniqueOrderNos = getOrderNosInSheetOrder(); // 検品シートと同じ順番
+  const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 欠品保留は送り状へ出さない
   const shippedNos = []; // チェックリストの出荷件数に足す注文
   const frozenNos = []; // チェックリストに出す冷凍の注文
   const sagawaRows = getAllSagawaRows();
@@ -3283,7 +3506,8 @@ function askInPrintWin(win, msg){
   });
 }
 window.openPrintPreview = async () => {
-  const allOrders = getAllOrderRows();
+  await ensureStockAllocation();
+  const allOrders = getAllOrderRows().filter(r => !stockHoldSet.has(cleanOrderNoNormalized(r[COL.ORDER])));
   if (!allOrders.length) { alert('受注データがありません。'); return; }
 
   // 先にウィンドウを開いておく（マスタを読んだあとに開くと、ポップアップがブロックされることがある）
@@ -3341,7 +3565,16 @@ window.openPrintPreview = async () => {
   try {
     const pk = v => String(v || '').normalize('NFKC').replace(/[\s　\-‐－−ー―]/g, '').toUpperCase();
     const d0 = new Date(), day = `${d0.getFullYear()}-${String(d0.getMonth() + 1).padStart(2, '0')}-${String(d0.getDate()).padStart(2, '0')}`;
-    const plan = {}; groups.forEach(g => { const k = pk(g.orderNo); if (k) plan[k] = { orderNo: String(g.orderNo).trim(), shop: String(g.shop || '').trim().slice(0, 40) }; });
+    const plan = {}; groups.forEach(g => {
+      const k = pk(g.orderNo);
+      if (k) plan[k] = {
+        orderNo: String(g.orderNo).trim(),
+        shop: String(g.shop || '').trim().slice(0, 40),
+        orderDateMs: g.orderDateMs != null ? g.orderDateMs : null,
+        orderDateText: g.orderDateText || '',
+        codes: [...new Set(g.packItems.map(x => String(x.code || '')).filter(Boolean).map(loose))]
+      };
+    });
     if (Object.keys(plan).length) setDoc(doc(db, 'packProgress', day), { date: day, plan, updatedAt: d0.toISOString() }, { merge: true }).catch(e => console.warn('packProgress', e));
   } catch (e) { console.warn('packProgress', e); }
   const unregNames = [...new Set(groups.flatMap(g => g.packItems.filter(x => x.kind === 'unreg').map(x => x.name || x.code)))];
@@ -3408,7 +3641,7 @@ window.openPrintPreview = async () => {
         <span>出荷検品シート${group.kind === 'nekopos' ? '<span class="sheet-kind" style="font-size:8.5pt;font-weight:bold;color:#fff;background:#d35400;padding:1px 6px;border-radius:3px;margin-left:6px;">ネコポス</span>' : ''}</span><span style="font-size:9pt;font-weight:normal;">合計数量: ${totalQty}</span>
       </div>
       <table style="width:100%;margin-bottom:6px;"><tr><td style="font-size:11.5pt;font-weight:bold;border-bottom:2px solid #333;padding-bottom:2px;">${escapeHtml(group.name) || '（宛名なし）'} 様</td><td style="text-align:right;font-weight:bold;font-size:10.5pt;color:#c0392b;">${escapeHtml(group.shop) || '（ショップなし）'}<br><span style="font-size:8.5pt;color:#333;font-weight:normal;">このショップの ${shopCountLabel}</span></td>${qrCell}</tr></table>
-      <table style="width:100%;border-collapse:collapse;margin-bottom:6px;background:#f8f9fa;border:1px solid #ccc;"><tr><td style="padding:3px 5px;font-size:8.5pt;"><b>受注番号:</b> ${escapeHtml(group.orderNo)}</td><td style="padding:3px 5px;font-size:8.5pt;text-align:right;"><b>受注日時:</b> ${escapeHtml(group.orderDateText || '未取得')}</td></tr><tr><td colspan="2" style="padding:3px 5px;font-size:8.5pt;text-align:right;"><b>発行日:</b> ${todayStr}</td></tr></table>
+      <table style="width:100%;border-collapse:collapse;margin-bottom:6px;background:#f8f9fa;border:1px solid #ccc;"><tr><td style="padding:3px 5px;font-size:8.5pt;"><b>受注番号:</b> ${escapeHtml(group.orderNo)}</td><td style="padding:3px 5px;font-size:8.5pt;text-align:right;"><b>受注日時:</b> ${escapeHtml(formatOrderDateShort(group.orderDateText, group.orderDateMs))}</td></tr><tr><td colspan="2" style="padding:3px 5px;font-size:8.5pt;text-align:right;"><b>発行日:</b> ${todayStr}</td></tr></table>
       ${group.mats.length ? `<div style="margin-bottom:6px;padding:3px 6px;border:2px solid #000;border-radius:4px;font-size:11pt;font-weight:900;">📦 資材：${group.mats.map(escapeHtml).join(' ＋ ')}</div>` : ''}
       <table style="width:100%;border-collapse:collapse;">
         <thead><tr style="background:#2c3e50;color:#fff;font-size:9pt;"><th style="width:12%;padding:4px;text-align:center;">確認</th><th style="width:73%;padding:4px;text-align:left;">商品名 / コード</th><th style="width:15%;padding:4px;text-align:center;">数量</th></tr></thead>
