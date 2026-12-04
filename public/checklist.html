@@ -495,6 +495,18 @@ const SECTIONS = [
   { key: 'reflection', time: '終業時',       name: '振り返り（1分）',  from: null, to: null }
 ];
 
+const TOILET_ASSIGNEES = ['藤原', '松下', '松下', '松丸', '松丸', '松丸', '藤原'];
+function toiletAssignee(date) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(date || ''));
+  if (!m) return '';
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12));
+  return TOILET_ASSIGNEES[d.getUTCDay()] || '';
+}
+function toiletCheckTitle(date) {
+  const assignee = toiletAssignee(date);
+  return assignee ? `トイレ掃除（担当：${assignee}）` : '';
+}
+
 const SHIPSHEET_URL = "https://souko-2de57.firebaseapp.com/shopeesheet.html";
 const SELLER_COLLECTION = 'deliverySellers';
 
@@ -676,7 +688,7 @@ const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: n
 const MORNING = { date: null, data: null, docUrl: '', checks: {}, loading: false, collapsed: false };
 function mergeRemoteChecks(st, base, remote) {
   if (!base || !remote) return [];
-  const rs = normSections(remote.sections);
+  const rs = normSections(remote.sections, st.date);
   const find = (arr, title) => (arr || []).find(x => x && x.type === 'checkbox' && x.title === title);
   const changed = [];
   for (const k in st.sections) {
@@ -749,13 +761,19 @@ function normItem(it, key) {
 }
 const isOldFrozenItem = it => it?.type === 'checkbox' && /冷凍/.test(String(it?.title || '')) && /集荷/.test(String(it?.title || ''));
 const RB_CHECK = 'Robot-in 出荷通知';
-function normSections(src) {
+function normSections(src, date) {
   const out = {};
   for (const s of SECTIONS) {
     const arr = Array.isArray(src?.[s.key]) ? src[s.key] : DEFAULTS[s.key];
     out[s.key] = arr.filter(it => !isOldFrozenItem(it)).map(it => normItem(it, s.key));
   }
   if (!out.evening.some(it => it.type === 'checkbox' && it.title === RB_CHECK)) out.evening.unshift({ type: 'checkbox', title: RB_CHECK, checked: false });
+  const toiletTitle = toiletCheckTitle(date);
+  if (toiletTitle) {
+    const oldToilet = out.evening.find(it => it.type === 'checkbox' && /^トイレ掃除/.test(it.title));
+    out.evening = out.evening.filter(it => !(it.type === 'checkbox' && /^トイレ掃除/.test(it.title)));
+    out.evening.unshift({ type: 'checkbox', title: toiletTitle, checked: !!oldToilet?.checked });
+  }
   return out;
 }
 function blankOut(secs) {
@@ -767,9 +785,9 @@ function blankOut(secs) {
 async function loadTemplate(date) {
   try {
     const qs = await getDocs(query(collection(db, 'warehouse_reports'), where(documentId(), '<', date), orderBy(documentId(), 'desc'), limit(1)));
-    if (!qs.empty) return blankOut(normSections(qs.docs[0].data().sections));
+    if (!qs.empty) return blankOut(normSections(qs.docs[0].data().sections, date));
   } catch (e) { console.warn('template', e); }
-  return blankOut(normSections(null));
+  return blankOut(normSections(null, date));
 }
 
 function morningItemLevel(item) {
@@ -918,8 +936,8 @@ function clLoad(date) {
       const d = snap.data();
       MORNING.checks = d.morningChecks && typeof d.morningChecks === 'object' ? { ...d.morningChecks } : {};
       renderMorning();
-      if (CL.state && d.updatedBy === CLIENT_ID && CL.written.includes(JSON.stringify(normSections(d.sections)))) { CL.lateRemote = null; return; }
-      const st = { date, sections: normSections(d.sections), frozenChecked: !!d.frozenChecked };
+      if (CL.state && d.updatedBy === CLIENT_ID && CL.written.includes(JSON.stringify(normSections(d.sections, date)))) { CL.lateRemote = null; return; }
+      const st = { date, sections: normSections(d.sections, date), frozenChecked: !!d.frozenChecked };
       const json = JSON.stringify(st);
       if (!CL.state) { clApply(st, false); return; }
       if (json === CL.saver.savedJSON || json === JSON.stringify(CL.state)) return;
@@ -1138,7 +1156,7 @@ function updateProgress() {
 
 $('clEditBtn').onclick = () => { CL.edit = !CL.edit; if (!CL.edit) CL.saver.flush(); renderChecklist(); };
 $('clResetBtn').onclick = () => confirmDialog('この日の項目を初期設定に戻しますか？入力した内容とチェックも消えます（「元に戻す」で取り消せます）。', '初期設定に戻す', () => {
-  CL.state.sections = blankOut(normSections(null)); CL.state.frozenChecked = false; renderChecklist(); CL.saver.flush();
+  CL.state.sections = blankOut(normSections(null, CL.date)); CL.state.frozenChecked = false; renderChecklist(); CL.saver.flush();
 });
 
 const SK = { date: null, state: null, services: [], sources: {}, autoMap: {}, records: new Map(), recordsLoaded: false, edit: false, unsub: null, pendingRemote: null, pendingServices: null };
