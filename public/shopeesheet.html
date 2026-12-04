@@ -772,6 +772,10 @@ function renderBar(){
 const normCode = s => String(s == null ? '' : s).replace(/[０-９Ａ-Ｚａ-ｚ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\s/g, '');
 let CODE_MAP = new Map(); // コード → 商品名（在庫シート＞入庫シートの新しい行の順で優先）
 let NAME_MAP = new Map(); // 商品名 → コード
+const shelfOf = x => {
+  if (!x) return '';
+  return String(x.shelfNumber || x.shelf_number || x.shelf || x.location || x.place || '').trim();
+};
 function buildCodeMap(){
   CODE_MAP = new Map(); NAME_MAP = new Map();
   (D ? D.inbound : []).forEach(b => {
@@ -1243,12 +1247,13 @@ function stockRows(){
   const codeOf = (code, name) => normCode(code) || NAME_MAP.get(String(name || '').trim()) || '';
   const keyOf2 = (code, name) => { const c = codeOf(code, name); return c ? 'c:' + c : 'n:' + String(name || '').trim(); };
   const map = new Map();
-  const get = (code, name) => {
+  const get = (code, name, shelf) => {
     const k = keyOf2(code, name);
-    if (!map.has(k)) map.set(k, { key:k, name:String(name || '').trim(), code:codeOf(code, name), inQty:0, pend:0, out:0, man:0, resv:0, inSheet:false });
+    if (!map.has(k)) map.set(k, { key:k, name:String(name || '').trim(), code:codeOf(code, name), shelf:String(shelf || '').trim(), inQty:0, pend:0, out:0, man:0, resv:0, inSheet:false });
+    else if (shelf && !map.get(k).shelf) map.get(k).shelf = String(shelf).trim();
     return map.get(k);
   };
-  D.stock.forEach(st => { const x = get(st.code, st.name); x.inSheet = true; x.name = String(st.name || '').trim(); }); // 在庫シートの商品名で表示
+  D.stock.forEach(st => { const x = get(st.code, st.name, shelfOf(st)); x.inSheet = true; x.name = String(st.name || '').trim(); }); // 在庫シートの商品名で表示
   D.inbound.forEach(b => {
     const x = get(b.code, b.name);
     if (b.inQty !== '') x.inQty += Number(b.inQty) || 0;
@@ -1338,7 +1343,7 @@ function renderSmOut(){
             const im = (Array.isArray(p.images) ? p.images : []).find(y => y.code === l.code);
             const img = im ? '<img src="' + esc(im.url) + '" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:48px;height:48px;object-fit:contain;border:1px solid var(--line);border-radius:6px;background:#fff;vertical-align:middle;margin-right:6px">' : '';
             return img + (l.row
-            ? '<div style="display:inline-block;vertical-align:middle">' + esc(l.row.name) + ' <b>×' + l.qty + '</b> <span class="muted" style="font-size:12px">（' + esc(l.code) + '・' + (l.row.stock <= 0 ? '無在庫' : '在庫 ' + l.row.stock) + '）</span></div>'
+            ? '<div style="display:inline-block;vertical-align:middle">' + esc(l.row.name) + ' <b>×' + l.qty + '</b> <span class="muted" style="font-size:12px">（' + esc(l.code) + '・棚 ' + esc(l.row.shelf || '未設定') + '・' + (l.row.stock <= 0 ? '無在庫' : '在庫 ' + l.row.stock) + '）</span></div>'
             : '<div style="display:inline-block;vertical-align:middle;color:var(--danger)">' + esc(l.code) + '：在庫に見つかりません</div>');
           }).map(x => '<div style="margin:2px 0">' + x + '</div>').join('')
         : '<span class="muted">商品コードが書かれていません（手動出庫から記録してください）</span>';
@@ -1356,7 +1361,7 @@ function smOutDo(orderNo){
   if (p.done){ toast('この注文はもう出庫済みです', true); return; }
   const ok = p.lines.filter(l => l.row);
   const ng = p.lines.filter(l => !l.row);
-  const msg = '注文 ' + orderNo + ' の分を、在庫から出庫します。\n\n' + ok.map(l => '・' + l.row.name + ' ×' + l.qty + (l.row.stock <= 0 ? '（無在庫）' : '（在庫 ' + l.row.stock + '）')).join('\n') +
+  const msg = '注文 ' + orderNo + ' の分を、在庫から出庫します。\n\n' + ok.map(l => '・' + l.row.name + ' ×' + l.qty + '（棚 ' + (l.row.shelf || '未設定') + '・' + (l.row.stock <= 0 ? '無在庫' : '在庫 ' + l.row.stock) + '）').join('\n') +
     (ng.length ? '\n\n※在庫に見つからないコードは出庫しません：' + ng.map(l => l.code).join('、') : '') +
     (ok.some(l => l.qty > l.row.stock) ? '\n\n⚠ 在庫より多く出庫する商品があります' : '');
   if (!confirm(msg + '\n\n数量が違うときは「キャンセル」して、「手動出庫」から記録してください。')) return;
@@ -1377,10 +1382,10 @@ function renderStock(){
   const { rows, unmatched } = stockRows();
   const q = S.sq.trim().toLowerCase();
   const qc = normCode(q);
-  const list = rows.filter(r => !q || r.name.toLowerCase().includes(q) || (qc && r.code.toLowerCase().includes(qc))).sort((a,b) => a.avail - b.avail || a.name.localeCompare(b.name, 'ja'));
+  const list = rows.filter(r => !q || r.name.toLowerCase().includes(q) || r.shelf.toLowerCase().includes(q) || (qc && r.code.toLowerCase().includes(qc))).sort((a,b) => a.avail - b.avail || a.name.localeCompare(b.name, 'ja'));
   $('stockTbl').innerHTML = list.length ?
-    '<thead><tr><th>商品コード</th><th>商品名</th><th class="n">入庫</th><th class="n">出荷（注文）</th><th class="n">手動出庫</th><th class="n">在庫</th><th class="n">未出荷の注文</th><th class="n">引当後</th><th class="n">入荷待ち</th><th></th></tr></thead><tbody>' +
-    list.map(r => '<tr'+(r.avail < 0 ? ' class="neg"' : '')+'><td class="num" style="white-space:nowrap">'+(r.code ? esc(r.code) : '<span class="muted">－</span>')+'</td><td>'+esc(r.name)+(r.inSheet?'':'<span class="tag">在庫シート未登録</span>')+'</td>' +
+    '<thead><tr><th>商品コード</th><th>商品名</th><th>棚番</th><th class="n">入庫</th><th class="n">出荷（注文）</th><th class="n">手動出庫</th><th class="n">在庫</th><th class="n">未出荷の注文</th><th class="n">引当後</th><th class="n">入荷待ち</th><th></th></tr></thead><tbody>' +
+    list.map(r => '<tr'+(r.avail < 0 ? ' class="neg"' : '')+'><td class="num" style="white-space:nowrap">'+(r.code ? esc(r.code) : '<span class="muted">－</span>')+'</td><td>'+esc(r.name)+(r.inSheet?'':'<span class="tag">在庫シート未登録</span>')+'</td><td>'+esc(r.shelf || '未設定')+'</td>' +
       '<td class="n">'+r.inQty+'</td><td class="n">'+r.out+'</td><td class="n">'+(r.man||'')+'</td><td class="n">'+stockCell(r.stock)+'</td>' +
       '<td class="n">'+(r.resv||'')+'</td><td class="n'+(r.avail<0?' neg-v':'')+'">'+r.avail+'</td><td class="n">'+(r.pend||'')+'</td>' +
       '<td><button type="button" class="edit" data-man-out="'+esc(r.key)+'">出庫</button></td></tr>').join('') + '</tbody>'
@@ -1409,16 +1414,22 @@ function stockCell(n){
 /* ===== 手動出庫 ===== */
 function renderManHist(rows){
   const nameOf = new Map(rows.map(r => [r.key, r.name]));
+  const shelfOfMan = new Map(rows.map(r => [r.key, r.shelf]));
   const keyOfMan = m => { const c = normCode(m.code) || NAME_MAP.get(String(m.name || '').trim()) || ''; return c ? 'c:' + c : 'n:' + String(m.name || '').trim(); };
   const q = S.sq.trim().toLowerCase(), qc = normCode(q);
-  const list = MAN.filter(m => !q || String(m.name || '').toLowerCase().includes(q) || (qc && String(m.code || '').toLowerCase().includes(qc)) || String(m.dest || '').toLowerCase().includes(q) || String(m.note || '').toLowerCase().includes(q))
+  const list = MAN.filter(m => {
+    if (!q) return true;
+    const k = keyOfMan(m);
+    return String(m.name || '').toLowerCase().includes(q) || String(shelfOfMan.get(k) || '').toLowerCase().includes(q) || (qc && String(m.code || '').toLowerCase().includes(qc)) || String(m.dest || '').toLowerCase().includes(q) || String(m.note || '').toLowerCase().includes(q);
+  })
     .sort((a,b) => String(b.date).localeCompare(String(a.date)) || (b.row - a.row));
   const total = list.reduce((a,m) => a + m.qty, 0);
   $('manCount').textContent = list.length ? list.length + '件・合計 ' + total + '点' : '';
   $('manHist').innerHTML = list.length ?
-    '<table><thead><tr><th>出庫日</th><th>商品</th><th class="n">数量</th><th>出庫先・用途</th><th>担当</th><th>備考</th><th></th></tr></thead><tbody>' +
+    '<table><thead><tr><th>出庫日</th><th>商品</th><th>棚番</th><th class="n">数量</th><th>出庫先・用途</th><th>担当</th><th>備考</th><th></th></tr></thead><tbody>' +
     list.map(m => '<tr><td class="num" style="white-space:nowrap">'+fmtMD(m.date)+'</td>' +
       '<td>'+esc(nameOf.get(keyOfMan(m)) || m.name)+(m.code?'<div class="muted" style="font-size:12px">'+esc(m.code)+'</div>':'')+'</td>' +
+      '<td>'+esc(shelfOfMan.get(keyOfMan(m)) || '未設定')+'</td>' +
       '<td class="n"><b>'+m.qty+'</b></td><td>'+esc(m.dest)+'</td><td>'+esc(m.staff)+'</td><td>'+esc(m.note)+'</td>' +
       '<td><button type="button" class="edit danger" style="color:var(--danger)" data-man-del="'+m.row+'">取り消し</button></td></tr>').join('') + '</tbody></table>'
     : '<p class="muted" style="padding:0 16px 16px">' + (q ? '当てはまる手動出庫はありません。' : 'まだ手動出庫はありません。Shopeeなど別のモールで在庫を使ったときは「手動出庫」から記録してください。') + '</p>';
@@ -1436,7 +1447,7 @@ function openManOut(presetKey){
     '<label>商品コード（バーコード可）<input name="code" autocomplete="off" placeholder="読むと下の商品が選ばれます"></label>' +
     '<div class="in-tools"><button class="btn" type="button" id="moCam">📷 カメラで読む</button></div>' +
     '<label>商品<select name="item" required><option value="">選んでください</option>' +
-      list.map(r => '<option value="'+esc(r.key)+'"'+(r.key === presetKey ? ' selected' : '')+'>'+esc((r.code ? r.code + '　' : '') + r.name)+(r.stock <= 0 ? '（無在庫）' : '（在庫 '+r.stock+'）')+'</option>').join('') +
+      list.map(r => '<option value="'+esc(r.key)+'"'+(r.key === presetKey ? ' selected' : '')+'>'+esc((r.code ? r.code + '　' : '') + r.name + '　棚 ' + (r.shelf || '未設定'))+(r.stock <= 0 ? '（無在庫）' : '（在庫 '+r.stock+'）')+'</option>').join('') +
     '</select></label>' +
     '<p class="hint" id="moHint" style="margin:-4px 0 10px"></p>' +
     '<div class="two"><label>出庫数<input name="qty" type="number" min="1" step="1" inputmode="numeric" required></label>' +
@@ -1460,7 +1471,7 @@ function openManOut(presetKey){
         const sk = (res && res.fix && res.fix.skipped) || [];
         if (sk.length) toast('在庫シートの出庫数が手入力の商品：' + sk.slice(0, 3).join('、') + (sk.length > 3 ? ' ほか' : '') + '（シートの在庫数には入っていません）', true);
       });
-      toast(r.name + ' を ' + qty + '点 出庫しました（手動出庫シートに記録します）');
+      toast(r.name + ' を ' + qty + '点 出庫しました（棚 ' + (r.shelf || '未設定') + '・手動出庫シートに記録します）');
     }
   );
   const f = $('dlgBody').querySelector('form');
@@ -1469,7 +1480,7 @@ function openManOut(presetKey){
     const h = $('moHint');
     if (!r){ h.textContent = ''; return; }
     h.style.color = '';
-    h.textContent = (r.stock <= 0 ? '無在庫' + (r.stock < 0 ? '（' + r.stock + '点）' : '') : '在庫 ' + r.stock + '点') + '・未出荷の注文 ' + (r.resv || 0) + '点・引当後 ' + r.avail + '点';
+    h.textContent = '棚 ' + (r.shelf || '未設定') + '・' + (r.stock <= 0 ? '無在庫' + (r.stock < 0 ? '（' + r.stock + '点）' : '') : '在庫 ' + r.stock + '点') + '・未出荷の注文 ' + (r.resv || 0) + '点・引当後 ' + r.avail + '点';
   };
   const byCode = () => {
     const c = normCode(f.elements.code.value);
@@ -1543,7 +1554,7 @@ function pickRows(orders){
   const m = new Map();
   orders.forEach(o => {
     const c = codeOf(o), k = c ? 'c:' + c : 'n:' + String(o.item || '').trim();
-    if (!m.has(k)){ const st = stockBy.get(k); m.set(k, { code:c, name:(st && st.name) || String(o.item || '').trim(), qty:0, ids:new Map(), stock: st ? st.stock : null }); }
+    if (!m.has(k)){ const st = stockBy.get(k); m.set(k, { code:c, name:(st && st.name) || String(o.item || '').trim(), shelf:(st && st.shelf) || '', qty:0, ids:new Map(), stock: st ? st.stock : null }); }
     const x = m.get(k); x.qty += o.qty;
     const id = o.orderId || ('No.' + (o.no || o.row));
     x.ids.set(id, (x.ids.get(id) || 0) + o.qty);
@@ -1554,8 +1565,8 @@ function pickRows(orders){
 const PICK_LABEL = { all:'未出荷すべて', ready:'受領済み（出荷待ち）のみ', sel:'選択中の注文' };
 function pickTable(rows, forPrint){
   const ids = r => [...r.ids].map(([id, q]) => esc(id) + (q > 1 ? '×' + q : '')).join('、');
-  return '<table><thead><tr>'+(forPrint?'<th class="ck">✓</th>':'')+'<th>商品コード</th><th>商品名</th><th class="n">数量</th><th class="n">在庫</th><th>注文</th></tr></thead><tbody>' +
-    rows.map(r => '<tr'+(r.short?' class="neg"':'')+'>'+(forPrint?'<td class="ck">□</td>':'')+'<td class="num" style="white-space:nowrap">'+(r.code?esc(r.code):'－')+'</td><td>'+esc(r.name)+(r.short?'<span class="tag">在庫不足</span>':'')+'</td>' +
+  return '<table><thead><tr>'+(forPrint?'<th class="ck">✓</th>':'')+'<th>商品コード</th><th>商品名</th><th>棚番</th><th class="n">数量</th><th class="n">在庫</th><th>注文</th></tr></thead><tbody>' +
+    rows.map(r => '<tr'+(r.short?' class="neg"':'')+'>'+(forPrint?'<td class="ck">□</td>':'')+'<td class="num" style="white-space:nowrap">'+(r.code?esc(r.code):'－')+'</td><td>'+esc(r.name)+(r.short?'<span class="tag">在庫不足</span>':'')+'</td><td>'+esc(r.shelf || '未設定')+'</td>' +
       '<td class="n"><b style="font-size:1.15em">'+r.qty+'</b></td><td class="n">'+(r.stock == null ? '－' : stockCell(r.stock))+'</td><td style="font-size:12px">'+ids(r)+'</td></tr>').join('') + '</tbody></table>';
 }
 function openPick(mode){
@@ -1583,8 +1594,8 @@ function openPick(mode){
   f.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('change', draw));
   f.querySelector('#pickCopy').onclick = async () => {
     const p = S.pick; if (!p || !p.rows.length) return;
-    const tsv = [['商品コード','商品名','数量','在庫','注文'].join('\t')]
-      .concat(p.rows.map(r => [r.code, r.name, r.qty, r.stock == null ? '' : (r.stock <= 0 ? '無在庫' : r.stock), [...r.ids].map(([id,q]) => id + (q>1?'×'+q:'')).join(' ')].join('\t'))).join('\n');
+    const tsv = [['商品コード','商品名','棚番','数量','在庫','注文'].join('\t')]
+      .concat(p.rows.map(r => [r.code, r.name, r.shelf || '', r.qty, r.stock == null ? '' : (r.stock <= 0 ? '無在庫' : r.stock), [...r.ids].map(([id,q]) => id + (q>1?'×'+q:'')).join(' ')].join('\t'))).join('\n');
     try { await navigator.clipboard.writeText(tsv); toast('ピックリストをコピーしました'); } catch(e){ toast('コピーできませんでした', true); }
   };
   draw();
