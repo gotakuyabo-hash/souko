@@ -2011,7 +2011,14 @@ async function ordersByOrderIds(ids){
   // 有在庫用・空欄は同じ値の行がたくさんあるので、注文番号では探さない
   for (const part of chunk([...new Set(ids.map(oidOf).filter(o => !NO_OID(o)))], 30)) {
     const snap = await ordersCol().where('orderId','in',part).get();
-    snap.forEach(d => { const v=d.data(); (map[v.orderId] = map[v.orderId] || []).push({ no:Number(d.id), rowNumber:v.rowNumber }); });
+    snap.forEach(d => {
+      const v=d.data();
+      [v.orderId, oidOf(v.orderId)].filter(Boolean).forEach(k => {
+        const alias = String(k).normalize('NFKC').replace(/[\s_-]+/g,'').toUpperCase();
+        (map[k] = map[k] || []).push({ no:Number(d.id), rowNumber:v.rowNumber });
+        if (alias) (map[alias] = map[alias] || []).push({ no:Number(d.id), rowNumber:v.rowNumber });
+      });
+    });
   }
   return map;
 }
@@ -2660,7 +2667,10 @@ function logList(title, items, limit){
   if (items.length > (limit||30)) linkLog('  …ほか'+(items.length-(limit||30))+'件');
 }
 // 「(No.…)」を「)」まで読めたときだけ使う。切れているものは受注番号で照合する
-function parseNos(s){ const m=String(s||'').match(/No\.?\s*([\d,，、\s]+)\)/i); return m ? m[1].split(/[,，、\s]+/).map(Number).filter(Boolean) : []; }
+function parseNos(s){
+  const m=String(s||'').normalize('NFKC').match(/No\.?\s*([\d,，、\s]+)(?=[）)]|$)/iu);
+  return m ? m[1].split(/[,，、\s]+/).map(Number).filter(Boolean) : [];
+}
 function pad2(n){ return String(n).padStart(2,'0'); }
 function normDate(s){
   const t = String(s||'').trim();
@@ -2678,10 +2688,49 @@ function normDate(s){
 function issuedRows(kind, rows, fileName){
   const out = [], t = v => String(v == null ? '' : v).trim();
   if (kind === 'yamato') (rows || []).forEach(r => {
-    if (!r || !/^\d{8,}$/.test(t(r[3]))) return;
-    out.push({ carrier:'ヤマト運輸', type:t(r[1]), tracking:t(r[3]), orderNo:t(r[0]), nos:parseNos(r[29]), date:normDate(r[4]),
-      name:t(r[15]), tel:t(r[8]), zip:t(r[10]),
-      texts:[26,27,28,29,30,31,32].map(i => t(r[i])).filter(Boolean), file:fileName || '' });
+    if (!r) return;
+    const head = (rows[0] || []).map(t);
+    const headed = head.some(h => /伝票番号|お問い合わせ送り状|問合せ送り状|お問合せ送り状|お客様管理番号|送り状種類/.test(h));
+    if (headed) {
+      const find = re => head.findIndex(h => re.test(h));
+      const ci = {
+        tracking:find(/伝票番号|お問い?合せ(?:送り状|番号)|問合せ(?:送り状|番号)|お問合せ(?:送り状|番号)|送り状(?:No|番号|NO)/),
+        type:find(/送り状種類/),
+        order:find(/お客様管理番号/),
+        date:find(/出荷(?:予定)?日/)
+      };
+      ci.name = head.findIndex(h => /^お届け先(?:名|名称)(?:[1１])?$/.test(h));
+      ci.tel = head.findIndex(h => /^お届け先電話番号/.test(h));
+      ci.zip = head.findIndex(h => /^お届け先郵便番号/.test(h));
+      const textIndexes = head.map((h,i) => /品名|記事/.test(h) ? i : -1).filter(i => i >= 0);
+      (rows || []).slice(1).forEach(x => {
+        if (!x) return;
+        const tracking = t(ci.tracking >= 0 ? x[ci.tracking] : '').replace(/\D/g, '');
+        if (!/^\d{10,14}$/.test(tracking)) return;
+        out.push({
+          carrier:'ヤマト運輸',
+          type:ci.type >= 0 ? t(x[ci.type]) : '',
+          tracking,
+          orderNo:ci.order >= 0 ? t(x[ci.order]) : '',
+          nos:parseNos(textIndexes.map(i => t(x[i])).join(' ')),
+          date:ci.date >= 0 ? normDate(x[ci.date]) : '',
+          name:ci.name >= 0 ? t(x[ci.name]) : '',
+          tel:ci.tel >= 0 ? t(x[ci.tel]) : '',
+          zip:ci.zip >= 0 ? t(x[ci.zip]) : '',
+          texts:textIndexes.map(i => t(x[i])).filter(Boolean),
+          file:fileName || ''
+        });
+      });
+    } else {
+      (rows || []).forEach(x => {
+        if (!x) return;
+        const tracking = t(x[3]).replace(/\D/g, '');
+        if (!/^\d{10,14}$/.test(tracking)) return;
+        out.push({ carrier:'ヤマト運輸', type:t(x[1]), tracking, orderNo:t(x[0]), nos:parseNos(x[29]), date:normDate(x[4]),
+          name:t(x[15]), tel:t(x[8]), zip:t(x[10]),
+          texts:[26,27,28,29,30,31,32].map(i => t(x[i])).filter(Boolean), file:fileName || '' });
+      });
+    }
   });
   else {
     const head = ((rows || [])[0] || []).map(t);
@@ -2843,7 +2892,15 @@ $('#btnLink').onclick = async () => {
     const crows = carrierRows();
     // (No.○○) がない行は、アプリに記録済みの受注番号で探す
     const oidMap = await ordersByOrderIds(crows.filter(c=>!c.nos.length).map(c=>c.orderNo));
-    crows.forEach(c => { if (!c.nos.length) c.nos = (oidMap[c.orderNo]||[]).map(x=>x.no); });
+    crows.forEach(c => {
+      if (c.nos.length) return;
+      const candidates = [
+        oidMap[c.orderNo],
+        oidMap[oidOf(c.orderNo)],
+        oidMap[String(c.orderNo || '').normalize('NFKC').replace(/[\s_-]+/g,'').toUpperCase()]
+      ].find(v => v && v.length);
+      c.nos = (candidates || []).map(x=>x.no);
+    });
 
     const byNo = {}, unlinked = [];
     crows.forEach(c => {

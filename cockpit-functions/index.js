@@ -1850,7 +1850,7 @@ function shipNormName(s) {
 function shipNos(texts) {
   const out = [];
   (texts || []).forEach(t => {
-    const m = String(t || "").match(/No\.?\s*([\d,，、\s]+)\)/i);
+    const m = String(t || "").normalize("NFKC").match(/No\.?\s*([\d,，、\s]+)(?=[）)]|$)/iu);
     if (m) m[1].split(/[,，、\s]+/).map(Number).filter(Boolean).forEach(n => { if (out.indexOf(n) === -1) out.push(n); });
   });
   return out.slice(0, 30);

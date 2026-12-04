@@ -41,7 +41,10 @@
 
   function nosFromTexts(texts) {
     const out = [];
-    (texts || []).forEach(t => { const m = String(t || '').match(/No\.?\s*([\d,，、\s]+)\)/i); if (m) m[1].split(/[,，、\s]+/).map(Number).filter(Boolean).forEach(n => { if (!out.includes(n)) out.push(n); }); });
+    (texts || []).forEach(t => {
+      const m = String(t || '').normalize('NFKC').match(/No\.?\s*([\d,，、\s]+)(?=[）)]|$)/iu);
+      if (m) m[1].split(/[,，、\s]+/).map(Number).filter(Boolean).forEach(n => { if (!out.includes(n)) out.push(n); });
+    });
     return out.slice(0, 30);
   }
 
