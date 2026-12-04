@@ -646,12 +646,11 @@ async function ensureStockAllocation() {
     }
     return null;
   };
-  const stockOf = key => {
-    if (!stockRemaining.has(key)) {
-      const n = Number(String(key.item.quantity ?? '').replace(/[^0-9.\-]/g, ''));
-      stockRemaining.set(key.entry, Number.isFinite(n) ? n : 0);
-    }
-    return stockRemaining.get(key.entry);
+  const stockQuantityOf = item => {
+    const raw = item && (item.quantity ?? item.qty ?? item.stock ?? item.logical_quantity ?? item.available_quantity ?? item.count);
+    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    const n = Number(String(raw).replace(/[^0-9.\-]/g, ''));
+    return Number.isFinite(n) ? n : null;
   };
 
   const groups = new Map();
@@ -676,9 +675,10 @@ async function ensureStockAllocation() {
   let holdsDoc = null;
   try { holdsDoc = await getDoc(doc(db, 'settings', 'ship_holds')); } catch (e) { console.warn('ship_holdsを読めませんでした', e); }
   const oldHolds = (holdsDoc && holdsDoc.exists() && holdsDoc.data().holds) || {};
-  const excluded = new Set(Object.keys(oldHolds).map(cleanOrderNoNormalized));
+  const excluded = new Set(Object.entries(oldHolds)
+    .filter(([, h]) => h && h.kind !== 'stock')
+    .map(([k]) => cleanOrderNoNormalized(k)));
   const newStockHolds = {};
-  const autoKeys = new Set();
   const alerts = [];
 
   for (const g of sorted) {
@@ -718,15 +718,16 @@ async function ensureStockAllocation() {
     const missing = [];
     for (const ent of demand.values()) {
       const inv = ent.inv;
-      let remain = 0;
+      if (!inv) continue;
+      let remain = null;
       if (inv) {
         const invKey = inv.id ? 'id:' + inv.id : 'code:' + loose(inv.code);
         if (!stockRemaining.has(invKey)) {
-          const n = Number(String(inv.quantity ?? '').replace(/[^0-9.\-]/g, ''));
-          stockRemaining.set(invKey, Number.isFinite(n) ? n : 0);
+          stockRemaining.set(invKey, stockQuantityOf(inv));
         }
         remain = stockRemaining.get(invKey);
       }
+      if (remain === null) continue;
       const shortage = ent.qty - remain;
       if (shortage > 0) missing.push({ code: ent.code, skuCode: ent.skuCode, barcode: ent.barcode, name: ent.name, need: ent.qty, stock: remain, shortage });
     }
@@ -746,13 +747,13 @@ async function ensureStockAllocation() {
         skuCodes: [...new Set(missing.map(m => m.skuCode || m.barcode).filter(Boolean))]
       };
       newStockHolds[cleanOrderNoNormalized(g.orderNo)] = hold;
-      autoKeys.add(cleanOrderNoNormalized(g.orderNo));
       alerts.push({ orderNo: g.orderNo, orderDateText: g.dateText || '未取得', missing });
     } else {
       for (const ent of demand.values()) {
         if (!ent.inv) continue;
         const invKey = ent.inv.id ? 'id:' + ent.inv.id : 'code:' + loose(ent.inv.code);
-        const remain = stockRemaining.get(invKey) || 0;
+        const remain = stockRemaining.get(invKey);
+        if (remain === null || remain === undefined) continue;
         stockRemaining.set(invKey, remain - ent.qty);
       }
     }
