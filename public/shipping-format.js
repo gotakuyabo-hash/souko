@@ -189,6 +189,7 @@ function escapeHtml(str) {
 let toastTimer = null;
 function toast(msg) {
   const el = document.getElementById('toast');
+  if (!el) return;
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
@@ -363,8 +364,10 @@ function updateButtons() {
   setBtn('zaicoBtn', canSend, 'zaicoHint', canSend ? `${pickGroups.filter(g => g.barcode && g.shelfNumber).length}明細` : '先にピック数を算出してください');
 }
 function setBtn(id, enabled, hintId, hint) {
-  document.getElementById(id).disabled = !enabled;
-  document.getElementById(hintId).textContent = hint || '';
+  const button = document.getElementById(id);
+  const hintElement = document.getElementById(hintId);
+  if (button) button.disabled = !enabled;
+  if (hintElement) hintElement.textContent = hint || '';
 }
 
 /* ---------- 受注確認 ---------- */
@@ -521,8 +524,10 @@ function renderOrderSection() {
   ['sortAB', 'sortAF'].forEach(id => document.getElementById(id)?.classList.remove('on'));
   if (orderSortState.col === 27) document.getElementById('sortAB')?.classList.add('on');
   if (orderSortState.col === 31) document.getElementById('sortAF')?.classList.add('on');
-  document.getElementById('sortAB').textContent = 'AB列（メモ1）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
-  document.getElementById('sortAF').textContent = 'AF列（商品名）' + (orderSortState.col === 31 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
+  const sortAB = document.getElementById('sortAB');
+  const sortAF = document.getElementById('sortAF');
+  if (sortAB) sortAB.textContent = 'AB列（メモ1）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
+  if (sortAF) sortAF.textContent = 'AF列（商品名）' + (orderSortState.col === 31 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
 
   renderOrderPreview();
   renderCheckSection();
@@ -931,8 +936,9 @@ window.processOrderPickCalculation = () => withActionLock('calcPickBtn', '引き
   }
   const { skuItems, excluded } = buildSkuItems(allOrders);
 
-  document.getElementById('pickSection').classList.remove('hidden');
-  document.getElementById('pickResultArea').innerHTML = '<p class="empty">商品マスタと照合しています…</p>';
+  document.getElementById('pickSection')?.classList.remove('hidden');
+  const pickResultArea = document.getElementById('pickResultArea');
+  if (pickResultArea) pickResultArea.innerHTML = '<p class="empty">商品マスタと照合しています…</p>';
   try {
     const snap = await getDocs(collection(db, "product_masters"));
     const masterMap = new Map();
@@ -999,7 +1005,8 @@ window.processOrderPickCalculation = () => withActionLock('calcPickBtn', '引き
     document.getElementById('pickSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (err) {
     console.error(err);
-    document.getElementById('pickResultArea').innerHTML = `<div class="notice warn">商品マスタを取得できませんでした：${escapeHtml(err.message)}</div>`;
+    const pickResultArea = document.getElementById('pickResultArea');
+    if (pickResultArea) pickResultArea.innerHTML = `<div class="notice warn">商品マスタを取得できませんでした：${escapeHtml(err.message)}</div>`;
   }
 });
 
@@ -1343,8 +1350,9 @@ window.sendToZaico = () => withActionLock('zaicoBtn', '送信中…', async () =
   if (!confirm(`取引先「${customerName}」として、画面の並び順で ${validItems.length} 明細をzaicoに送信しますか？${notSent.length ? `\n\n※次の ${notSent.length} 行はzaicoに送られませんが、このまま送信してOKです。\n（出荷作業はふだん通り続けてください。あとで「zaico出庫履歴」タブから送れます）\n${notSent.join('\n')}` : ''}`)) return;
 
   const btn = document.getElementById('zaicoBtn');
-  btn.disabled = true;
-  document.getElementById('zaicoHint').textContent = '送信中…';
+  if (btn) btn.disabled = true;
+  const zaicoHint = document.getElementById('zaicoHint');
+  if (zaicoHint) zaicoHint.textContent = '送信中…';
   try {
     const idToken = await zaicoIdToken();
     const res = await fetch(URL_CREATE_SHIPMENT, {
