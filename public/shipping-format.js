@@ -160,6 +160,8 @@ let pickMeta = null;
 let pickStale = false;
 let stockAllocationReady = false;
 let stockAllocationStale = true;
+let stockAllocationPromise = null;
+let stockAllocationVersion = 0;
 let stockHoldSet = new Set();
 let stockHoldAlerts = [];
 const activeActionLocks = new Set();
@@ -285,7 +287,7 @@ window.resetAllData = () => {
   if (!confirm("読み込んだCSVとピックリストをすべてリセットしますか？\n（商品マスタは消えません）")) return;
   uploadedFiles = [];
   pickGroups = []; pickMeta = null; pickStale = false;
-  stockAllocationReady = false; stockAllocationStale = true; stockHoldSet = new Set(); stockHoldAlerts = [];
+  invalidateStockAllocation();
   orderSortState = { col: 'orderDate', asc: true };
   addrEdits.clear();
   addrChecked.clear();
@@ -309,7 +311,7 @@ function getAllSagawaRows() { return uploadedFiles.filter(f => f.type === 'sagaw
 
 function updateAccumulatedData(dataChanged) {
   if (dataChanged && pickGroups.length > 0) pickStale = true;
-  if (dataChanged) { stockAllocationStale = true; stockAllocationReady = false; stockHoldSet = new Set(); stockHoldAlerts = []; }
+  if (dataChanged) invalidateStockAllocation();
   applyOrderSort();
   renderSources();
   renderOrderSection();
@@ -646,10 +648,36 @@ async function safeEnsureStockAllocation() {
   }
 }
 
+function invalidateStockAllocation() {
+  stockAllocationVersion++;
+  stockAllocationReady = false;
+  stockAllocationStale = true;
+  stockAllocationPromise = null;
+  stockHoldSet = new Set();
+  stockHoldAlerts = [];
+  renderStockHoldAlert();
+}
+
 async function ensureStockAllocation() {
   if (stockAllocationReady && !stockAllocationStale) return;
+  if (stockAllocationPromise) return stockAllocationPromise;
+
+  const version = stockAllocationVersion;
+  const run = (async () => {
+    await calculateStockAllocation(version);
+  })();
+  stockAllocationPromise = run;
+  try {
+    await run;
+  } finally {
+    if (stockAllocationPromise === run) stockAllocationPromise = null;
+  }
+}
+
+async function calculateStockAllocation(version) {
   const allRows = getAllOrderRows();
   if (!allRows.length) {
+    if (version !== stockAllocationVersion) return;
     stockHoldSet = new Set();
     stockHoldAlerts = [];
     stockAllocationReady = true;
@@ -666,6 +694,7 @@ async function ensureStockAllocation() {
       masterMapCache = masterMap;
     } catch (e) {
       console.warn('商品マスタを読めなかったため、在庫引当をスキップします', e);
+      if (version !== stockAllocationVersion) return;
       stockHoldSet = new Set();
       stockHoldAlerts = [];
       stockAllocationReady = true;
@@ -826,11 +855,13 @@ async function ensureStockAllocation() {
     console.warn('在庫引当の保留を保存できませんでした', e);
   }
 
-  stockHoldSet = excluded;
-  stockHoldAlerts = alerts;
-  stockAllocationReady = true;
-  stockAllocationStale = false;
-  renderStockHoldAlert();
+  if (version === stockAllocationVersion) {
+    stockHoldSet = excluded;
+    stockHoldAlerts = alerts;
+    stockAllocationReady = true;
+    stockAllocationStale = false;
+    renderStockHoldAlert();
+  }
 }
 
 function todayStringLocal() {
@@ -922,7 +953,6 @@ function groupHasIssue(g) {
 window.processOrderPickCalculation = () => withActionLock('calcPickBtn', '引き当て中…', async () => {
   let allOrders = getAllOrderRows();
   if (!allOrders.length) { alert('受注データが読み込まれていません。'); return; }
-  stockAllocationStale = true;
   await safeEnsureStockAllocation();
   allOrders = allOrders.filter(r => !stockHoldSet.has(cleanOrderNoNormalized(r[COL.ORDER])));
   if (!allOrders.length) {
@@ -1182,10 +1212,10 @@ async function saveSkuMaster(s) {
     const comps = s.setComponents.map((c, k) => k === s.compIndex
       ? { ...c, barcode: s.barcode || c.barcode || '', shelfNumber: s.shelfNumber || '', qty: s.multiplier || 1, zaicoItemId: validZaicoId(s) || null } : c);
     s.setComponents.splice(0, s.setComponents.length, ...comps);
-    masterMapCache = null; stockAllocationStale = true; stockAllocationReady = false; await setDoc(doc(db, "product_masters", s.setCode), { components: comps, updatedAt: new Date() }, { merge: true });
+    masterMapCache = null; invalidateStockAllocation(); await setDoc(doc(db, "product_masters", s.setCode), { components: comps, updatedAt: new Date() }, { merge: true });
     return;
   }
-  masterMapCache = null; stockAllocationStale = true; stockAllocationReady = false; await setDoc(doc(db, "product_masters", s.skuCode), {
+  masterMapCache = null; invalidateStockAllocation(); await setDoc(doc(db, "product_masters", s.skuCode), {
     skuCode: s.skuCode, barcode: s.barcode || '', productName: s.productName,
     multiplier: s.multiplier || 1, shelfNumber: s.shelfNumber, zaicoItemId: validZaicoId(s) || null, updatedAt: new Date()
   }, { merge: true });
@@ -2293,7 +2323,7 @@ window.saveSetMaster = async () => {
     barcode: '', shelfNumber: '', multiplier: 1, material: setMaterial, updatedAt: new Date()
   };
   try {
-    masterMapCache = null; stockAllocationStale = true; stockAllocationReady = false; await setDoc(doc(db, 'product_masters', sku), data);
+    masterMapCache = null; invalidateStockAllocation(); await setDoc(doc(db, 'product_masters', sku), data);
     masterItemsCache = [...masterItemsCache.filter(it => (it.skuCode || it.id) !== sku), { id: sku, ...data }];
     if (pickGroups.length) pickStale = true; // 計算済みのピックは算出し直しが必要
     updateButtons();
