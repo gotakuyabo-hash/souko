@@ -441,6 +441,22 @@ function compareShopOrder(a, b) {
   return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
 }
 
+function compareSelectedOrder(a, b) {
+  if (orderSortState.col === 27 || orderSortState.col === 31) {
+    const key = orderSortState.col === 27 ? 'memo' : 'item';
+    const va = String(a[key] || '');
+    const vb = String(b[key] || '');
+    const c = va.localeCompare(vb, 'ja', { numeric: true });
+    if (c !== 0) return orderSortState.asc ? c : -c;
+  }
+
+  const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
+  if (da !== db) {
+    return orderSortState.col === 'orderDate' && !orderSortState.asc ? db - da : da - db;
+  }
+  return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
+}
+
 // 受注番号ごとのショップ名（検品シートと同じ決め方：N-0行か最初の行のショップ名）
 function getOrderShopMap() {
   const map = new Map();
@@ -461,20 +477,26 @@ function getOrderNosInSheetOrder() {
   return Array.from(shopMap.entries())
     .map(([no, shop], originalIndex) => {
       let orderDateMs = null;
+      let memo = '';
+      let item = '';
       getAllOrderRows().forEach(r => {
         if (cleanOrderNoNormalized(r[COL.ORDER]) !== no) return;
         const ms = getOrderDateMs(r);
         if (ms != null && (orderDateMs == null || ms < orderDateMs)) orderDateMs = ms;
+        if (!memo) memo = String(r[COL.MEMO] || '');
+        if (!item) item = String(r[COL.ITEM] || '');
       });
       return {
         no,
         shop,
         kind: kindMap.get(no) || 'other',
         orderDateMs,
+        memo,
+        item,
         originalIndex
       };
     })
-    .sort(compareShopOrder)
+    .sort(compareSelectedOrder)
     .map(o => o.no);
 }
 
@@ -3533,7 +3555,14 @@ window.openPrintPreview = async () => {
     if (!normalizedNo) return;
     const koBanVal = r[koBanIdx] !== undefined ? String(r[koBanIdx]).trim() : '';
     if (!orderGroupMap.has(normalizedNo)) {
-      orderGroupMap.set(normalizedNo, { orderNo, shop: r[COL.SHOP] || '', name: r[COL.NAME] || '', rows: [] });
+      orderGroupMap.set(normalizedNo, {
+        orderNo,
+        shop: r[COL.SHOP] || '',
+        name: r[COL.NAME] || '',
+        memo: String(r[COL.MEMO] || ''),
+        item: String(r[COL.ITEM] || ''),
+        rows: []
+      });
     }
     const group = orderGroupMap.get(normalizedNo);
     const orderDateMs = getOrderDateMs(r);
@@ -3549,11 +3578,11 @@ window.openPrintPreview = async () => {
     group.rows.push(r);
   });
 
-  // ショップ順に並べる（同じショップ内は今の並び順のまま。ショップ名が空のものは最後）
+  // 選択中の並び順に並べる（メモ1・商品名選択時はその値を優先）
   const kindMap = getOrderKindMap();
   const groups = Array.from(orderGroupMap.values());
   groups.forEach((g, i) => { g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other'; g.originalIndex = i; });
-  groups.sort(compareShopOrder);
+  groups.sort(compareSelectedOrder);
   // 「1/5」の数え方：ショップごとにネコポスと通常配送をまたいで連番にする
   const shopTotals = new Map();
   groups.forEach(g => { const k = String(g.shop || '').trim(); shopTotals.set(k, (shopTotals.get(k) || 0) + 1); });
