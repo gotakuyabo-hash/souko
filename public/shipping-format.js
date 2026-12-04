@@ -296,7 +296,6 @@ function getAllSagawaRows() { return uploadedFiles.filter(f => f.type === 'sagaw
 function updateAccumulatedData(dataChanged) {
   if (dataChanged && pickGroups.length > 0) pickStale = true;
   if (dataChanged) { stockAllocationStale = true; stockAllocationReady = false; stockHoldSet = new Set(); stockHoldAlerts = []; }
-  applyOrderSort();
   renderSources();
   renderOrderSection();
   updateButtons();
@@ -520,14 +519,8 @@ window.sortOrderRowsByCol = (colIndex) => {
   if (!orderFiles.length) return;
   if (orderSortState.col === colIndex) orderSortState.asc = !orderSortState.asc;
   else { orderSortState.col = colIndex; orderSortState.asc = true; }
-  applyOrderSort();
-  renderOrderSection();
-};
 
-function applyOrderSort() {
-  const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   orderFiles.forEach(file => {
-    if (orderSortState.col !== 27 && orderSortState.col !== 31) return;
     const groups = new Map();
     file.rows.forEach(row => {
       const no = row[COL.ORDER] !== undefined ? String(row[COL.ORDER]) : '';
@@ -536,18 +529,15 @@ function applyOrderSort() {
     });
     const arr = Array.from(groups.values());
     arr.sort((a, b) => {
-      let c = 0;
-      if (orderSortState.col === 27 || orderSortState.col === 31) {
-        const va = a[0][orderSortState.col] !== undefined ? String(a[0][orderSortState.col]) : '';
-        const vb = b[0][orderSortState.col] !== undefined ? String(b[0][orderSortState.col]) : '';
-        c = va.localeCompare(vb, 'ja', { numeric: true });
-        if (c !== 0) return orderSortState.asc ? c : -c;
-      }
-      return 0;
+      const va = a[0][colIndex] !== undefined ? String(a[0][colIndex]) : '';
+      const vb = b[0][colIndex] !== undefined ? String(b[0][colIndex]) : '';
+      const c = va.localeCompare(vb, 'ja', { numeric: true });
+      return orderSortState.asc ? c : -c;
     });
     file.rows = arr.flat();
   });
-}
+  renderOrderSection();
+};
 
 function renderOrderPreview() {
   const all = getAllOrderRows();
@@ -3512,14 +3502,7 @@ window.openPrintPreview = async () => {
     if (!normalizedNo) return;
     const koBanVal = r[koBanIdx] !== undefined ? String(r[koBanIdx]).trim() : '';
     if (!orderGroupMap.has(normalizedNo)) {
-      orderGroupMap.set(normalizedNo, {
-        orderNo,
-        shop: r[COL.SHOP] || '',
-        name: r[COL.NAME] || '',
-        memo: String(r[COL.MEMO] || ''),
-        item: String(r[COL.ITEM] || ''),
-        rows: []
-      });
+      orderGroupMap.set(normalizedNo, { orderNo, shop: r[COL.SHOP] || '', name: r[COL.NAME] || '', rows: [] });
     }
     const group = orderGroupMap.get(normalizedNo);
     const orderDateMs = getOrderDateMs(r);
