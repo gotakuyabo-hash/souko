@@ -162,6 +162,7 @@ let stockAllocationReady = false;
 let stockAllocationStale = true;
 let stockHoldSet = new Set();
 let stockHoldAlerts = [];
+const activeActionLocks = new Set();
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
 let orderSortState = { col: 'orderDate', asc: true };
@@ -285,6 +286,18 @@ window.resetAllData = () => {
   pickGroups = []; pickMeta = null; pickStale = false;
   stockAllocationReady = false; stockAllocationStale = true; stockHoldSet = new Set(); stockHoldAlerts = [];
   orderSortState = { col: 'orderDate', asc: true };
+  addrEdits.clear();
+  addrChecked.clear();
+  typeOverrides.clear();
+  enOpen = false;
+  zipPending.clear();
+  zipFailed.clear();
+  const enBlock = document.getElementById('enBlock');
+  const jpBlock = document.getElementById('jpBlock');
+  const checkEmpty = document.getElementById('checkEmpty');
+  if (enBlock) { enBlock.innerHTML = ''; enBlock.classList.add('hidden'); }
+  if (jpBlock) { jpBlock.innerHTML = ''; jpBlock.classList.add('hidden'); }
+  if (checkEmpty) checkEmpty.classList.remove('hidden');
   updateAccumulatedData(false);
   toast('リセットしました');
 };
@@ -590,6 +603,30 @@ function parseKoban(v) {
   return m ? { main: m[1], sub: String(Number(m[2])) } : null;
 }
 
+async function withActionLock(buttonId, runningText, action) {
+  if (activeActionLocks.has(buttonId)) return;
+  const button = document.getElementById(buttonId);
+  if (button && button.disabled) return;
+  activeActionLocks.add(buttonId);
+  if (button) {
+    button.dataset.originalText = button.textContent;
+    button.dataset.originalDisabled = String(button.disabled);
+    button.disabled = true;
+    button.textContent = runningText;
+  }
+  try {
+    await action();
+  } finally {
+    activeActionLocks.delete(buttonId);
+    if (button) {
+      button.textContent = button.dataset.originalText || button.textContent;
+      button.disabled = button.dataset.originalDisabled === 'true';
+      delete button.dataset.originalText;
+      delete button.dataset.originalDisabled;
+    }
+  }
+}
+
 // セット品の親行（同じ受注に子行 N-1, N-2… がある N-0 行）を除外し、SKU単位で数量を合計
 async function safeEnsureStockAllocation() {
   try {
@@ -637,12 +674,12 @@ async function ensureStockAllocation() {
   try {
     inv = await Promise.race([
       loadZaicoInventories(true),
-      new Promise(r => setTimeout(() => r(null), 15000))
+      new Promise(r => setTimeout(() => r(null), 5000))
     ]);
   }
   catch (e) {
     console.warn('在庫引当に使うzaico在庫を読み込めませんでした', e);
-    try { inv = await loadZaicoInventories(); } catch (_) {}
+    inv = [];
   }
   const invByCode = new Map();
   (inv || []).forEach(x => {
@@ -877,7 +914,7 @@ function groupHasIssue(g) {
   return g.unregistered || !g.shelfNumber || !g.barcode || g.shelfConflict;
 }
 
-window.processOrderPickCalculation = async () => {
+window.processOrderPickCalculation = () => withActionLock('calcPickBtn', '引き当て中…', async () => {
   let allOrders = getAllOrderRows();
   if (!allOrders.length) { alert('受注データが読み込まれていません。'); return; }
   stockAllocationStale = true;
@@ -964,7 +1001,7 @@ window.processOrderPickCalculation = async () => {
     console.error(err);
     document.getElementById('pickResultArea').innerHTML = `<div class="notice warn">商品マスタを取得できませんでした：${escapeHtml(err.message)}</div>`;
   }
-};
+});
 
 
 // 画面の入力内容をメモリに反映（変更があったところだけ）
@@ -1270,7 +1307,7 @@ window.saveAllOrderPickItems = async () => {
   alert(`保存しました。\n保存: ${ok} SKU\n未保存（棚番またはSKUなし）: ${skipped} SKU`);
 };
 
-window.sendToZaico = async () => {
+window.sendToZaico = () => withActionLock('zaicoBtn', '送信中…', async () => {
   await safeEnsureStockAllocation();
   if (!pickGroups.length || pickStale) { alert('先に「ピック数を算出」を押してください。'); return; }
   const inputEl = document.getElementById('customerNameInput');
@@ -1355,7 +1392,7 @@ window.sendToZaico = async () => {
   } finally {
     updateButtons();
   }
-};
+});
 
 /* ---------- zaico送信 ---------- */
 // サーバーから返ってきた「登録できなかった商品」を取り出す（apiCreateZaicoShipment は missingBarcodes にバーコードの配列を返す）
@@ -2827,7 +2864,7 @@ function convertSagawaRowToB2(s, template, settings, addrOverride) {
   return { row, warns };
 }
 
-window.exportYamatoCsv = async () => {
+window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引き当て中…', async () => {
   await safeEnsureStockAllocation();
   if (zipsStillLoading()) return;
   const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 検品シートと同じ並び・欠品保留は除外
@@ -2933,9 +2970,9 @@ window.exportYamatoCsv = async () => {
   }
   registerShukka(shippedNos);
   if (shippedNos.length) registerFrozen(frozenNos);
-};
+});
 
-window.exportEhidenCsv = async () => {
+window.exportEhidenCsv = () => withActionLock('ehidenBtn', '佐川CSVを引き当て中…', async () => {
   await safeEnsureStockAllocation();
   if (zipsStillLoading()) return;
   const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 欠品保留は送り状へ出さない
@@ -3021,7 +3058,7 @@ window.exportEhidenCsv = async () => {
   const cov = coverageWarnLines();
   if (cov.length) msg += `\n\n${cov.join('\n\n')}`;
   alert(msg);
-};
+});
 
 /* ===== 英語住所 → 日本語：中身は address-check.js（まとまるくん・USくんで共通） ===== */
 function convertEnglishAddressEx(en, z, zip7){
@@ -3518,7 +3555,7 @@ function askInPrintWin(win, msg){
     } catch (e) { resolve(confirm(msg + '\n\nこのまま印刷しますか？')); }
   });
 }
-window.openPrintPreview = async () => {
+window.openPrintPreview = () => withActionLock('printBtn', '検品シート作成中…', async () => {
   await safeEnsureStockAllocation();
   const allOrders = getAllOrderRows().filter(r => !stockHoldSet.has(cleanOrderNoNormalized(r[COL.ORDER])));
   if (!allOrders.length) { alert('受注データがありません。'); return; }
@@ -3666,7 +3703,7 @@ window.openPrintPreview = async () => {
   printWin.document.open();
   printWin.document.write(`<html><head><title>出荷検品シート</title><style>@page { size: 100mm 150mm; margin: 0; } body { margin: 0; background: #eee; -webkit-print-color-adjust: exact; print-color-adjust: exact; }</style></head><body>${htmlPages.join('')}<script>window.onload = function() { setTimeout(() => window.print(), 400); };<\/script></body></html>`);
   printWin.document.close();
-};
+});
 
 /* ---------- 資材マスタ（settings/pack_materials：資材マスタの画面 materials.html で登録） ----------
    商品マスタの「資材」欄の選択肢に使う。商品マスタを開いたときに1回だけ読む */
