@@ -1766,6 +1766,15 @@ exports.apiCreateZaicoPackingSlip = onRequest(
 
         const db = admin.firestore();
         const dedupKey = String(req.body && req.body.dedupKey || "").trim();
+        if (req.body && req.body.allowZaico === false) {
+            res.status(400).json({ success: false, error: "商品マスタ未登録の商品がある検品書はzaico出庫できません", unregistered: true });
+            return;
+        }
+        const itemsBeforeValidation = Array.isArray(req.body && req.body.items) ? req.body.items : [];
+        if (itemsBeforeValidation.some(item => item && (item.unregistered === true || item.unknown === true))) {
+            res.status(400).json({ success: false, error: "商品マスタ未登録の商品がある検品書はzaico出庫できません", unregistered: true });
+            return;
+        }
         const dedupRef = dedupKey
             ? db.collection("zaicoPackingSlipDedup").doc(crypto.createHash("sha256").update(dedupKey).digest("hex"))
             : null;

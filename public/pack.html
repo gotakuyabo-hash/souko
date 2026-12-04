@@ -921,6 +921,10 @@ function nameOf(x) {
 let state = parseHash();
 let zmap = {};
 
+function hasUnregisteredPackItems() {
+  return (state.items || []).some(x => !!(x && (x.unknown || x.kind === 'unreg')));
+}
+
 function render() {
   $('orderNo').textContent = '受注番号：' + (state.order || '（不明）');
   const total = state.items.reduce((s, x) => s + x.qty, 0);
@@ -1393,6 +1397,14 @@ function renderZaicoStatus() {
   retryBtn.style.display = 'none';
 
   const allOk = !!(state.items.length && state.items.every(x => x.scanned === x.qty));
+  if (allOk && hasUnregisteredPackItems()) {
+    status.textContent = '商品マスタ未登録の商品があるため、zaicoへ出庫しません';
+    status.className = '';
+    sendBtn.style.display = 'none';
+    sendBtn.disabled = true;
+    retryBtn.style.display = 'none';
+    return;
+  }
   if (!allOk || state.us || state.canceled || holdOf()) {
     sendBtn.style.display = 'none';
     sendBtn.disabled = true;
@@ -1448,6 +1460,14 @@ async function createZaicoPackingSlip(force = false) {
   if (state.us || !state.order || state.canceled || holdOf()) return;
   const allOk = state.items.length && state.items.every(x => x.scanned === x.qty);
   if (!allOk) return;
+  if (hasUnregisteredPackItems()) {
+    zaicoStatusByKey.set(zaicoPackingKey(), {
+      type: 'skipped',
+      message: '商品マスタ未登録の商品があるため、zaicoへ出庫しません'
+    });
+    renderZaicoStatus();
+    return;
+  }
   const key = zaicoPackingKey();
   renderZaicoStatus();
   await authReady;
@@ -1484,8 +1504,8 @@ async function createZaicoPackingSlip(force = false) {
       throw new Error('ログイン認証トークンを取得できませんでした：' + (e.message || e));
     }
     const items = (state.items || [])
-      .filter(x => x && String(x.code || '').trim())
-      .map(x => ({ barcode: String(x.code).trim(), pickCount: Number(x.qty) || 1 }));
+      .filter(x => x && !x.unknown && x.kind !== 'unreg' && String(x.code || '').trim())
+      .map(x => ({ barcode: String(x.code).trim(), pickCount: Number(x.qty) || 1, unregistered: false }));
     let res;
     try {
       res = await fetch(URL_CREATE_ZAICO_PACKING_SLIP, {
