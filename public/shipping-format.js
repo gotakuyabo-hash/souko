@@ -164,7 +164,7 @@ let stockHoldSet = new Set();
 let stockHoldAlerts = [];
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
-let orderSortState = { col: 'orderDate', asc: true };
+let orderSortState = { col: null, asc: true };
 let masterItemsCache = [];
 let masterRendered = [];
 let draggedIndex = null;
@@ -284,7 +284,7 @@ window.resetAllData = () => {
   uploadedFiles = [];
   pickGroups = []; pickMeta = null; pickStale = false;
   stockAllocationReady = false; stockAllocationStale = true; stockHoldSet = new Set(); stockHoldAlerts = [];
-  orderSortState = { col: 'orderDate', asc: true };
+  orderSortState = { col: null, asc: true };
   updateAccumulatedData(false);
   toast('リセットしました');
 };
@@ -441,22 +441,6 @@ function compareShopOrder(a, b) {
   return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
 }
 
-function compareSelectedOrder(a, b) {
-  if (orderSortState.col === 27 || orderSortState.col === 31) {
-    const key = orderSortState.col === 27 ? 'memo' : 'item';
-    const va = String(a[key] || '');
-    const vb = String(b[key] || '');
-    const c = va.localeCompare(vb, 'ja', { numeric: true });
-    if (c !== 0) return orderSortState.asc ? c : -c;
-  }
-
-  const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
-  if (da !== db) {
-    return orderSortState.col === 'orderDate' && !orderSortState.asc ? db - da : da - db;
-  }
-  return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
-}
-
 // 受注番号ごとのショップ名（検品シートと同じ決め方：N-0行か最初の行のショップ名）
 function getOrderShopMap() {
   const map = new Map();
@@ -477,26 +461,20 @@ function getOrderNosInSheetOrder() {
   return Array.from(shopMap.entries())
     .map(([no, shop], originalIndex) => {
       let orderDateMs = null;
-      let memo = '';
-      let item = '';
       getAllOrderRows().forEach(r => {
         if (cleanOrderNoNormalized(r[COL.ORDER]) !== no) return;
         const ms = getOrderDateMs(r);
         if (ms != null && (orderDateMs == null || ms < orderDateMs)) orderDateMs = ms;
-        if (!memo) memo = String(r[COL.MEMO] || '');
-        if (!item) item = String(r[COL.ITEM] || '');
       });
       return {
         no,
         shop,
         kind: kindMap.get(no) || 'other',
         orderDateMs,
-        memo,
-        item,
         originalIndex
       };
     })
-    .sort(compareSelectedOrder)
+    .sort(compareShopOrder)
     .map(o => o.no);
 }
 
@@ -549,7 +527,7 @@ window.sortOrderRowsByCol = (colIndex) => {
 function applyOrderSort() {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   orderFiles.forEach(file => {
-    const dateIdx = findOrderDateHeaderIndex(file.header);
+    if (orderSortState.col !== 27 && orderSortState.col !== 31) return;
     const groups = new Map();
     file.rows.forEach(row => {
       const no = row[COL.ORDER] !== undefined ? String(row[COL.ORDER]) : '';
@@ -564,16 +542,6 @@ function applyOrderSort() {
         const vb = b[0][orderSortState.col] !== undefined ? String(b[0][orderSortState.col]) : '';
         c = va.localeCompare(vb, 'ja', { numeric: true });
         if (c !== 0) return orderSortState.asc ? c : -c;
-      }
-      if (dateIdx >= 0) {
-        const da = parseOrderDateMs(a[0][dateIdx]);
-        const db = parseOrderDateMs(b[0][dateIdx]);
-        if (da == null && db != null) return 1;
-        if (da != null && db == null) return -1;
-        if (da != null && db != null && da !== db) {
-          const dateAsc = orderSortState.col === 'orderDate' ? orderSortState.asc : true;
-          return dateAsc ? da - db : db - da;
-        }
       }
       return 0;
     });
@@ -3567,11 +3535,11 @@ window.openPrintPreview = async () => {
     group.rows.push(r);
   });
 
-  // 選択中の並び順に並べる（メモ1・商品名選択時はその値を優先）
+  // ショップ順に並べる（送り状出力と検品シートの基準）
   const kindMap = getOrderKindMap();
   const groups = Array.from(orderGroupMap.values());
   groups.forEach((g, i) => { g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other'; g.originalIndex = i; });
-  groups.sort(compareSelectedOrder);
+  groups.sort(compareShopOrder);
   // 「1/5」の数え方：ショップごとにネコポスと通常配送をまたいで連番にする
   const shopTotals = new Map();
   groups.forEach(g => { const k = String(g.shop || '').trim(); shopTotals.set(k, (shopTotals.get(k) || 0) + 1); });
