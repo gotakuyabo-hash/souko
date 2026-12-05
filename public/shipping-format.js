@@ -718,14 +718,14 @@ async function calculateStockAllocation(version) {
   try {
     inv = await Promise.race([
       loadZaicoInventories(true),
-      new Promise(r => setTimeout(() => r(null), 30000))
+      new Promise(r => setTimeout(() => r(null), 90000))
     ]);
   }
   catch (e) {
     throw new Error('Zaico在庫を読み込めませんでした: ' + (e && e.message ? e.message : String(e)));
   }
   if (inv === null) {
-    throw new Error('Zaico在庫の取得が30秒以内に完了しませんでした');
+    throw new Error('Zaico在庫の取得が90秒以内に完了しませんでした');
   }
   const invByCode = new Map();
   (inv || []).forEach(x => {
