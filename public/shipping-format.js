@@ -638,13 +638,23 @@ async function withActionLock(buttonId, runningText, action) {
 async function safeEnsureStockAllocation() {
   try {
     await ensureStockAllocation();
+    return true;
   } catch (e) {
-    console.warn('在庫引当でエラーが発生したため、引当なしで処理を続行します', e);
+    console.warn('在庫引当に失敗したため、処理を確認します', e);
+    const message = '在庫引当を確認できませんでした。\n\n'
+      + '引当なしでこのまま続行すると、在庫不足の注文を保留できない可能性があります。\n\n'
+      + '再試行せず、引当なしで続行しますか？';
+    if (!confirm(message)) {
+      stockAllocationReady = false;
+      stockAllocationStale = true;
+      return false;
+    }
     stockHoldSet = new Set();
     stockHoldAlerts = [];
-    stockAllocationReady = true;
-    stockAllocationStale = false;
+    stockAllocationReady = false;
+    stockAllocationStale = true;
     renderStockHoldAlert();
+    return true;
   }
 }
 
@@ -693,27 +703,23 @@ async function calculateStockAllocation(version) {
       snap.forEach(d => masterMap.set(d.id, d.data()));
       masterMapCache = masterMap;
     } catch (e) {
-      console.warn('商品マスタを読めなかったため、在庫引当をスキップします', e);
       if (version !== stockAllocationVersion) return;
-      stockHoldSet = new Set();
-      stockHoldAlerts = [];
-      stockAllocationReady = true;
-      stockAllocationStale = false;
-      renderStockHoldAlert();
-      return;
+      throw new Error('商品マスタを読み込めませんでした: ' + (e && e.message ? e.message : String(e)));
     }
   }
 
-  let inv = [];
+  let inv = null;
   try {
     inv = await Promise.race([
       loadZaicoInventories(true),
-      new Promise(r => setTimeout(() => r(null), 5000))
+      new Promise(r => setTimeout(() => r(null), 30000))
     ]);
   }
   catch (e) {
-    console.warn('在庫引当に使うzaico在庫を読み込めませんでした', e);
-    inv = [];
+    throw new Error('Zaico在庫を読み込めませんでした: ' + (e && e.message ? e.message : String(e)));
+  }
+  if (inv === null) {
+    throw new Error('Zaico在庫の取得が30秒以内に完了しませんでした');
   }
   const invByCode = new Map();
   (inv || []).forEach(x => {
@@ -756,7 +762,12 @@ async function calculateStockAllocation(version) {
   });
 
   let holdsDoc = null;
-  try { holdsDoc = await getDoc(doc(db, 'settings', 'ship_holds')); } catch (e) { console.warn('ship_holdsを読めませんでした', e); }
+  try {
+    holdsDoc = await getDoc(doc(db, 'settings', 'ship_holds'));
+  } catch (e) {
+    if (version !== stockAllocationVersion) return;
+    throw new Error('出荷保留の記録を読み込めませんでした: ' + (e && e.message ? e.message : String(e)));
+  }
   const oldHolds = (holdsDoc && holdsDoc.exists() && holdsDoc.data().holds) || {};
   const excluded = new Set(Object.entries(oldHolds)
     .filter(([, h]) => h && h.kind !== 'stock')
@@ -852,7 +863,8 @@ async function calculateStockAllocation(version) {
     Object.assign(upd.holds, newStockHolds);
     await setDoc(doc(db, 'settings', 'ship_holds'), upd, { merge: true });
   } catch (e) {
-    console.warn('在庫引当の保留を保存できませんでした', e);
+    if (version !== stockAllocationVersion) return;
+    throw new Error('在庫引当の保留を保存できませんでした: ' + (e && e.message ? e.message : String(e)));
   }
 
   if (version === stockAllocationVersion) {
@@ -953,7 +965,7 @@ function groupHasIssue(g) {
 window.processOrderPickCalculation = () => withActionLock('calcPickBtn', '引き当て中…', async () => {
   let allOrders = getAllOrderRows();
   if (!allOrders.length) { alert('受注データが読み込まれていません。'); return; }
-  await safeEnsureStockAllocation();
+  if (!await safeEnsureStockAllocation()) return;
   allOrders = allOrders.filter(r => !stockHoldSet.has(cleanOrderNoNormalized(r[COL.ORDER])));
   if (!allOrders.length) {
     document.getElementById('pickSection').classList.remove('hidden');
@@ -1345,7 +1357,7 @@ window.saveAllOrderPickItems = async () => {
 };
 
 window.sendToZaico = () => withActionLock('zaicoBtn', '送信中…', async () => {
-  await safeEnsureStockAllocation();
+  if (!await safeEnsureStockAllocation()) return;
   if (!pickGroups.length || pickStale) { alert('先に「ピック数を算出」を押してください。'); return; }
   const inputEl = document.getElementById('customerNameInput');
   const customerName = (inputEl ? inputEl.value.trim() : '') || '自己配';
@@ -2903,7 +2915,7 @@ function convertSagawaRowToB2(s, template, settings, addrOverride) {
 }
 
 window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引き当て中…', async () => {
-  await safeEnsureStockAllocation();
+  if (!await safeEnsureStockAllocation()) return;
   if (zipsStillLoading()) return;
   const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 検品シートと同じ並び・欠品保留は除外
   const shippedNos = []; // チェックリストの出荷件数に足す注文
@@ -3011,7 +3023,7 @@ window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引�
 });
 
 window.exportEhidenCsv = () => withActionLock('ehidenBtn', '佐川CSVを引き当て中…', async () => {
-  await safeEnsureStockAllocation();
+  if (!await safeEnsureStockAllocation()) return;
   if (zipsStillLoading()) return;
   const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 欠品保留は送り状へ出さない
   const shippedNos = []; // チェックリストの出荷件数に足す注文
@@ -3594,7 +3606,7 @@ function askInPrintWin(win, msg){
   });
 }
 window.openPrintPreview = () => withActionLock('printBtn', '検品シート作成中…', async () => {
-  await safeEnsureStockAllocation();
+  if (!await safeEnsureStockAllocation()) return;
   const allOrders = getAllOrderRows().filter(r => !stockHoldSet.has(cleanOrderNoNormalized(r[COL.ORDER])));
   if (!allOrders.length) { alert('受注データがありません。'); return; }
 
