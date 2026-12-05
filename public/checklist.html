@@ -5,8 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>日次報告チェックリスト</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/encoding-japanese/2.1.0/encoding.min.js"></script>
-<script src="ship-keys.js"></script>
 <style>
 :root{
   --bg:#eef1ee; --surface:#ffffff; --surface-2:#f5f7f5; --ink:#1f2a33; --muted:#66727c; --line:#d5dbd7;
@@ -366,6 +364,7 @@ a.linkbtn:has(.req-badge)::after{content:none}
           <button type="button" class="btn btn-sm" id="clOpenAllBtn">すべて開く</button>
           <button type="button" class="btn btn-sm" id="clEditBtn">✏️ 編集</button>
         </div>
+        <div class="panel panel-pad" id="dutyBox"></div>
         <div class="panel panel-pad teisha" id="matBox" hidden style="border-color:var(--danger)"></div>
         <div class="panel panel-pad teisha" id="noteBox" hidden style="border-color:var(--danger)"></div>
         <div class="panel panel-pad teisha" id="staffDoneBox" hidden style="border-color:var(--ok)"></div>
@@ -467,7 +466,7 @@ a.linkbtn:has(.req-badge)::after{content:none}
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
-import { getFirestore, doc, setDoc, updateDoc, serverTimestamp, getDoc, getDocs, collection, onSnapshot, query, orderBy, where, limit, documentId, runTransaction, deleteField, Timestamp, or } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, setDoc, updateDoc, serverTimestamp, getDoc, getDocs, collection, onSnapshot, query, orderBy, where, limit, documentId, runTransaction, Timestamp, or } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const segOrderNo = (t => { t = String(t).trim(); const m = t.match(/^No[:：]\s*(\S.{0,60})$/i); if (m) return m[1].trim(); return /^(No\.?\s*)?[0-9A-Za-z][0-9A-Za-z\-]{5,}$/i.test(t) ? t : ''; });
 
@@ -496,15 +495,47 @@ const SECTIONS = [
 ];
 
 const TOILET_ASSIGNEES = ['藤原', '松下', '松下', '松丸', '松丸', '松丸', '藤原'];
+
+const GARBAGE_SCHEDULE = {
+  0: [],
+  1: ['プラスチック'],
+  2: ['燃やせるごみ'],
+  3: ['資源物（びん・かん・古紙・有害ごみ）'],
+  4: [],
+  5: ['燃やせるごみ'],
+  6: []
+};
+
+// 収集日の基準日から14日ごとに隔週品目を切り替えます。
+// 実際の収集日に合わせて日付を変更すれば自動で隔週が切り替わります。
+const BIWEEKLY_BASE = {
+  pet: '2026-12-02',
+  nonBurnable: '2026-12-03'
+};
+
 function toiletAssignee(date) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(date || ''));
   if (!m) return '';
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12));
   return TOILET_ASSIGNEES[d.getUTCDay()] || '';
 }
-function toiletCheckTitle(date) {
-  const assignee = toiletAssignee(date);
-  return assignee ? `トイレ掃除（担当：${assignee}）` : '';
+function isBiweeklyDate(date, baseDate) {
+  const target = parseDate(date);
+  const base = parseDate(baseDate);
+  if (Number.isNaN(target.getTime()) || Number.isNaN(base.getTime())) return false;
+  const targetMs = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate(), 12);
+  const baseMs = Date.UTC(base.getFullYear(), base.getMonth(), base.getDate(), 12);
+  return Math.round((targetMs - baseMs) / 86400000) % 14 === 0;
+}
+
+function garbageItems(date) {
+  if (!date) return [];
+  const d = parseDate(date);
+  if (Number.isNaN(d.getTime())) return [];
+  const items = [...(GARBAGE_SCHEDULE[d.getDay()] || [])];
+  if (d.getDay() === 3 && isBiweeklyDate(date, BIWEEKLY_BASE.pet)) items.push('ペットボトル');
+  if (d.getDay() === 4 && isBiweeklyDate(date, BIWEEKLY_BASE.nonBurnable)) items.push('燃やせないごみ');
+  return items;
 }
 
 const SHIPSHEET_URL = "https://souko-2de57.firebaseapp.com/shopeesheet.html";
@@ -542,11 +573,7 @@ const PINNED_LINKS = {
 };
 
 const DEFAULTS = {
-  morning: [
-    { title: "① 物量チェック（最重要） / 前回想定との差分", value: "", type: "text", placeholder: "例：＋500件、想定内 など" },
-    { title: "② メンバー配置表の最終チェック / 判断内容（誰に何を依頼）", value: "", type: "textarea", placeholder: "配置の狙いや特記事項を入力" },
-    { title: "③ チャット・連絡確認 / 注意点・共有事項", value: "", type: "textarea", placeholder: "共有事項を入力" }
-  ],
+  morning: [],
   noon: [
     { title: "遅れ／詰まり", value: "", type: "text", placeholder: "現状の遅れや詰まり具合" },
     { title: "実施フォロー", value: "", type: "text", placeholder: "打った対策やフォロー内容" }
@@ -565,8 +592,7 @@ const DEFAULTS = {
     { title: "ニッシントーアチャット報告確認", checked: false, type: "checkbox" },
     { title: "Amazonバッグ発注確認", checked: false, type: "checkbox" },
     { title: "Amazonバッグ発注サイトを開く T-APO", url: "https://amazonexteu.qualtrics.com/jfe/form/SV_0d1npxtVhWVA6Dc?Q_CHL=qr", type: "link" },
-    { title: "翌日物量見込み（バック）：（ ）杯", value: "", type: "text", placeholder: "例：1200杯" },
-    { title: "注意点", value: "", type: "textarea", placeholder: "翌日に向けた注意点" }
+    { title: "翌日物量見込み（バック）：（ ）杯", value: "", type: "text", placeholder: "例：1200杯" }
   ],
   reflection: [
     { title: "今日一番詰まった工程", value: "", type: "text", placeholder: "最もボトルネックになった工程" },
@@ -684,7 +710,7 @@ class Saver {
 }
 
 let markFirstLoaded; const firstLoaded = new Promise(r => { markFirstLoaded = r; });
-const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null };
+const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, duty: { toiletChecked: false, garbageChecked: false } };
 const MORNING = { date: null, data: null, docUrl: '', checks: {}, loading: false, collapsed: false };
 function mergeRemoteChecks(st, base, remote) {
   if (!base || !remote) return [];
@@ -760,19 +786,21 @@ function normItem(it, key) {
   return o;
 }
 const isOldFrozenItem = it => it?.type === 'checkbox' && /冷凍/.test(String(it?.title || '')) && /集荷/.test(String(it?.title || ''));
-const RB_CHECK = 'Robot-in 出荷通知';
 function normSections(src, date) {
   const out = {};
   for (const s of SECTIONS) {
     const arr = Array.isArray(src?.[s.key]) ? src[s.key] : DEFAULTS[s.key];
-    out[s.key] = arr.filter(it => !isOldFrozenItem(it)).map(it => normItem(it, s.key));
-  }
-  if (!out.evening.some(it => it.type === 'checkbox' && it.title === RB_CHECK)) out.evening.unshift({ type: 'checkbox', title: RB_CHECK, checked: false });
-  const toiletTitle = toiletCheckTitle(date);
-  if (toiletTitle) {
-    const oldToilet = out.evening.find(it => it.type === 'checkbox' && /^トイレ掃除/.test(it.title));
-    out.evening = out.evening.filter(it => !(it.type === 'checkbox' && /^トイレ掃除/.test(it.title)));
-    out.evening.unshift({ type: 'checkbox', title: toiletTitle, checked: !!oldToilet?.checked });
+    out[s.key] = arr.filter(it => {
+      if (isOldFrozenItem(it)) return false;
+      const title = String(it?.title || '');
+      if (s.key === 'morning' && [
+        '① 物量チェック（最重要） / 前回想定との差分',
+        '② メンバー配置表の最終チェック / 判断内容（誰に何を依頼）',
+        '③ チャット・連絡確認 / 注意点・共有事項'
+      ].includes(title)) return false;
+      if (s.key === 'evening' && (title === '注意点' || title === 'Robot-in 出荷通知' || /^トイレ掃除/.test(title))) return false;
+      return true;
+    }).map(it => normItem(it, s.key));
   }
   return out;
 }
@@ -874,6 +902,40 @@ function renderMorning() {
   body.replaceChildren(...(sections.length ? sections : [h('p', { class: 'empty' }, 'この日の朝礼データはありません')]));
 }
 
+function isSameMorningDate(data, targetDate) {
+  if (!data || typeof data !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(String(targetDate || ''))) return false;
+  const targetMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(targetDate);
+  const targetYear = Number(targetMatch[1]);
+  const targetMonth = Number(targetMatch[2]);
+  const targetDay = Number(targetMatch[3]);
+
+  const exactFields = [data.date, data.meta?.date];
+  for (const value of exactFields) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(value || '').trim())) {
+      return String(value).trim() === targetDate;
+    }
+  }
+
+  const texts = [data.title, data.meta?.updatedAt, data.meta?.updated_at];
+  for (const raw of texts) {
+    const text = String(raw || '');
+    const candidates = [];
+    for (const m of text.matchAll(/(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/g)) {
+      candidates.push([Number(m[1]), Number(m[2]), Number(m[3])]);
+    }
+    for (const m of text.matchAll(/(?<!\d)(\d{1,2})\/(\d{1,2})(?!\d)/g)) {
+      candidates.push([targetYear, Number(m[1]), Number(m[2])]);
+    }
+    for (const m of text.matchAll(/(\d{1,2})月(\d{1,2})日/g)) {
+      candidates.push([targetYear, Number(m[1]), Number(m[2])]);
+    }
+    if (candidates.some(([year, month, day]) => year === targetYear && month === targetMonth && day === targetDay)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function loadMorning(date) {
   MORNING.date = date;
   MORNING.loading = true;
@@ -886,7 +948,7 @@ async function loadMorning(date) {
     const json = await res.json();
     if (MORNING.date !== date) return;
     if (!json?.ok) throw new Error(json?.error || '朝礼データの取得に失敗しました');
-    MORNING.data = json.data || null;
+    MORNING.data = isSameMorningDate(json.data, date) ? (json.data || null) : null;
     MORNING.docUrl = String(json.docUrl || '');
   } catch (e) {
     console.warn('morning', e);
@@ -926,6 +988,7 @@ function clLoad(date) {
   if (CL.unsub) CL.unsub();
   if (MORNING.date !== date) MORNING.checks = {};
   CL.date = date; CL.state = null; CL.pendingRemote = null; CL.collapsed = {};
+  CL.duty = { toiletChecked: false, garbageChecked: false };
   loadMorning(date);
   if (STAFF.started) watchStaffDone(date);
   CL.saver.reset(null);
@@ -935,6 +998,8 @@ function clLoad(date) {
     if (snap.exists()) {
       const d = snap.data();
       MORNING.checks = d.morningChecks && typeof d.morningChecks === 'object' ? { ...d.morningChecks } : {};
+      CL.duty = { toiletChecked: !!d.toiletChecked, garbageChecked: !!d.garbageChecked };
+      renderDutyBox();
       renderMorning();
       if (CL.state && d.updatedBy === CLIENT_ID && CL.written.includes(JSON.stringify(normSections(d.sections, date)))) { CL.lateRemote = null; return; }
       const st = { date, sections: normSections(d.sections, date), frozenChecked: !!d.frozenChecked };
@@ -1010,7 +1075,6 @@ function renderChecklist() {
         p.ship ? h('ul', { class: 'ship-detail', 'data-ship-detail': '' }) : null,
         CL.edit ? h('p', { class: 'small muted', style: 'margin:6px 0 0' }, '※ 毎日自動で表示される固定リンクです（ここでは編集できません）') : null)));
       if (sec.key === FROZEN_SECTION) body.push(frozenRow());
-      if (sec.key === 'evening') body.push(rbBlock());
       const pinnedUrls = pinned.map(p => p.url);
       items.forEach((it, i) => {
         if (!CL.edit && it.type === 'link' && pinnedUrls.includes(it.url)) return;
@@ -1025,6 +1089,7 @@ function renderChecklist() {
   $('clOpenAllBtn').textContent = anyClosed() ? 'すべて開く' : 'すべてたたむ';
   requestAnimationFrame(() => root.querySelectorAll('textarea').forEach(autoGrow));
   paintShip();
+  renderDutyBox();
   updateProgress();
 }
 
@@ -1141,10 +1206,72 @@ function watchFrozen() {
   }, e => { console.warn('frozen', e); FROZEN.error = true; renderChecklist(); });
 }
 
+async function saveDutyCheck(field, checked) {
+  if (!CL.date) return;
+  CL.duty[field] = !!checked;
+  renderDutyBox();
+  updateProgress();
+  setStatus('checklist', 'saving');
+  try {
+    await setDoc(doc(db, 'warehouse_reports', CL.date), {
+      date: CL.date,
+      [field]: !!checked,
+      updatedAt: new Date().toISOString(),
+      updatedBy: CLIENT_ID
+    }, { merge: true });
+    setStatus('checklist', 'saved');
+  } catch (e) {
+    console.error(e);
+    setStatus('checklist', 'error', 'トイレ・ごみ出しの保存に失敗しました');
+  }
+}
+
+function renderDutyBox() {
+  const box = $('dutyBox');
+  if (!box) return;
+  box.replaceChildren();
+  box.append(h('h3', { class: 'morning-title', style: 'margin:0 0 8px' }, '🧹 トイレ掃除・ごみ出し'));
+  if (!CL.date) return;
+
+  const assignee = toiletAssignee(CL.date);
+  box.append(h('label', { class: 'check' + (CL.duty.toiletChecked ? ' is-on' : ''), style: 'border-top:1px solid var(--line);margin:0 -14px;padding-left:14px;padding-right:14px' },
+    h('input', {
+      type: 'checkbox',
+      checked: !!CL.duty.toiletChecked,
+      onchange: e => saveDutyCheck('toiletChecked', e.target.checked)
+    }),
+    h('span', { class: 'check-title' }, `トイレ掃除（担当：${assignee || '未設定'}）`)));
+
+  const items = garbageItems(CL.date);
+  if (!items.length) {
+    box.append(h('p', { class: 'small', style: 'margin:10px 0 0' }, 'ごみ出し：なし'));
+  } else {
+    box.append(h('label', { class: 'check' + (CL.duty.garbageChecked ? ' is-on' : ''), style: 'border-top:1px solid var(--line);margin:0 -14px;padding-left:14px;padding-right:14px' },
+      h('input', {
+        type: 'checkbox',
+        checked: !!CL.duty.garbageChecked,
+        onchange: e => saveDutyCheck('garbageChecked', e.target.checked)
+      }),
+      h('span', { class: 'check-title' }, `ごみ出し：${items.join('・')}`)));
+  }
+
+  const tomorrow = addDays(parseDate(CL.date), 1);
+  const tomorrowItems = garbageItems(fmtD(tomorrow));
+  box.append(h('p', { class: 'small muted', style: 'margin:8px 0 0' }, `※明日の収集：${tomorrowItems.length ? tomorrowItems.join('・') : 'なし'}`));
+}
+
 function updateProgress() {
   let total = 0, done = 0;
   if (CL.state) for (const k in CL.state.sections) CL.state.sections[k].forEach(it => { if (it.type === 'checkbox') { total++; if (it.checked) done++; } });
   if (CL.state && frozenCount() > 0) { total++; if (CL.state.frozenChecked) done++; }
+  if (CL.state) {
+    total++;
+    if (CL.duty.toiletChecked) done++;
+    if (garbageItems(CL.date).length) {
+      total++;
+      if (CL.duty.garbageChecked) done++;
+    }
+  }
   $('clProgressText').textContent = `${done} / ${total}`;
   $('clProgressBar').style.width = total ? (done / total * 100) + '%' : '0%';
   const remain = total - done;
@@ -1799,200 +1926,6 @@ function printTeishaPack(orderNo, lines) {
   const items = (lines || []).filter(l => l && l.code && Number(l.qty) > 0).map(l => ({ code: l.code, name: l.name || '', qty: Number(l.qty), unknown: false }));
   if (!items.length) { toast('検品書に載せる商品がありません', 'error'); return; }
   printPackSheets([{ orderId: orderNo, src: 'lzd', sub: '定者さん（ShopeeMate）', items }], '定者さん 出庫分');
-}
-
-const RB = { busy: false, msg: '' };
-const RB_DEFAULT_ST = 'ロジ=120\nメディ=212';
-const rbClean = v => !v ? '' : String(v).replace(/^No:?[\.\s]*/i, '').replace(/[Ａ-Ｚａ-ｚ０-９]/g, s => String.fromCharCode(s.charCodeAt(0) - 0xFEE0)).replace(/[\s\-\_‐-―ー－＿]/g, '').trim().toLowerCase();
-const rbAcc = header => (header || []).some(x => /^Ri_/.test(String(x || '').trim())) ? 'メディ' : 'ロジ';
-function rbRecipient(src, header){
-  const find = re => (header || []).findIndex(h => re.test(String(h || '').trim()));
-  const ci = find(/^(お届け先名称|お届け先名)[１1]?$/);
-  const ti = find(/^お届け先電話番号(?:枝番)?$/);
-  const zi = find(/^お届け先郵便番号$/);
-  return { name:ci >= 0 ? src[ci] : '', tel:ti >= 0 ? src[ti] : '', postal:zi >= 0 ? src[zi] : '' };
-}
-function rbResolveShipmentCandidates(ships, exactCandidates, key, src, header){
-  const sagawa = window.ShipKeys && ShipKeys.resolveSagawaOrder
-    ? ShipKeys.resolveSagawaOrder(ships, key, rbRecipient(src, header))
-    : [];
-  const exact = exactCandidates || [];
-  if (sagawa.length) {
-    const other = exact.filter(x => x.carrier !== 'sagawa');
-    return [...other, ...sagawa];
-  }
-  return exact;
-}
-function rbParseSt(text) {
-  const map = {};
-  String(text || '').split(/\r?\n/).forEach(l => { const m = l.match(/^\s*(.+?)\s*[=＝:：]\s*(-?\d+)\s*$/); if (m) map[m[1]] = m[2]; });
-  return map;
-}
-async function rbLocalFiles(date) {
-  try {
-    const dbx = await new Promise((res, rej) => { const r = indexedDB.open('matomaru_robotin', 1); r.onupgradeneeded = () => { const st = r.result.createObjectStore('orders', { keyPath: 'id' }); st.createIndex('date', 'date'); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
-    return await new Promise((res, rej) => { const q = dbx.transaction('orders').objectStore('orders').index('date').getAll(date); q.onsuccess = () => res(q.result || []); q.onerror = () => rej(q.error); });
-  } catch (e) { return []; }
-}
-async function rbCloudFiles(date) {
-  const snap = await getDocs(query(collection(db, 'robotinOrders'), where('date', '==', date)));
-  const by = new Map();
-  snap.forEach(d => { const v = d.data(); const g = by.get(v.name) || {}; (g[v.savedAt] = g[v.savedAt] || []).push(v); by.set(v.name, g); });
-  const out = [];
-  by.forEach((g, name) => {
-    const latest = Math.max(...Object.keys(g).map(Number)), list = g[latest].sort((a, b) => a.part - b.part);
-    if (list.length !== list[0].parts) return;
-    try { const o = JSON.parse(list.map(x => x.data).join('')); out.push({ name, header: o.header, rows: o.rows }); } catch (e) {}
-  });
-  return out;
-}
-function rbSjisDownload(rows, filename) {
-  const csv = rows.map(r => r.map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(',')).join('\r\n');
-  const sj = Encoding.convert(Encoding.stringToCode(csv), { to: 'SJIS', from: 'UNICODE' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([new Uint8Array(sj)], { type: 'text/csv' }));
-  a.download = filename; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-}
-function authUserEmail() { try { return RB.email || ''; } catch (e) { return ''; } }
-async function rbLogin() {
-  const m = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js");
-  const auth = m.getAuth(app); await auth.authStateReady();
-  if (auth.currentUser) { RB.email = auth.currentUser.email || ''; return auth.currentUser; }
-  const pr = new m.GoogleAuthProvider(); pr.setCustomParameters({ prompt: 'select_account' });
-  const r = await m.signInWithPopup(auth, pr); signedInPromise = Promise.resolve(r.user); return r.user;
-}
-function rbPaint() {
-  const b = document.getElementById('rbBtnCl'), p = document.getElementById('rbMsgCl');
-  if (b) { b.disabled = RB.busy; b.textContent = RB.busy ? '作成中…' : '📥 Robot-in 出荷通知CSVをダウンロード'; }
-  if (p) { p.textContent = RB.msg; p.hidden = !RB.msg; }
-}
-async function rbRun() {
-  if (RB.busy) return;
-  const date = CL.date || todayJST();
-  RB.busy = true; RB.msg = ''; rbPaint();
-  try {
-    if (!window.Encoding) throw new Error('CSVを作る部品を読み込めませんでした。ページを開き直してください');
-    try { await rbLogin(); } catch (e) { throw new Error('Googleでログインしてください（' + (e.code || e.message) + '）'); }
-    const cfg = await getDoc(doc(db, 'settings', 'robotin_notify')).catch(() => null);
-    const st = rbParseSt((cfg && cfg.exists() && cfg.data().statuses) || RB_DEFAULT_ST);
-    const map = new Map();
-    (await rbCloudFiles(date)).forEach(f => map.set(f.name, f));
-    (await rbLocalFiles(date)).forEach(f => map.set(f.name, f));
-    const files = [...map.values()].filter(f => f.header && f.header.length > 56);
-    if (!files.length) throw new Error(`${shortDate(date)}にまとまるくんで読み込んだ受注CSVがありません（まとまるくんはGoogleログインした状態で受注CSVを読み込んでください）`);
-    const accs = [...new Set(files.map(f => rbAcc(f.header)))];
-    const noSt = accs.filter(a => !st[a]);
-    if (noSt.length) throw new Error(`${noSt.join('・')}のステータスコードが未設定です（まとまるくんの「発行済みデータ」タブで設定できます）`);
-    if (!(await confirmAsync(accs.map(a => `${a}：ステータス ${st[a]}`).join('\n') + `\n\n${shortDate(date)}の送り状で、Robot-inの出荷通知CSVを作ります。`, '作る'))) return;
-
-    let ships = [];
-    (await getDocs(query(collection(db, 'shipments'), where('date', '==', date)))).forEach(d => ships.push(d.data()));
-    ships = ships.filter(x => !x.canceled && !(Array.isArray(x.nos) && x.nos.length));
-    const cxSet = new Set();
-    const cxd = await getDoc(doc(db, 'settings', 'ship_cancels'));
-    Object.keys((cxd.exists() && cxd.data().keys) || {}).forEach(k => cxSet.add(rbClean(k)));
-    const hd = await getDoc(doc(db, 'settings', 'ship_holds'));
-    const holdSet = new Set(Object.keys((hd.exists() && hd.data().holds) || {}).map(rbClean));
-    const holdCarry = (hd.exists() && hd.data().carry) || {};
-    const carryNotes = [];
-    const byOrder = new Map();
-    ships.forEach(x => {
-      const ks = new Set([rbClean(x.orderNo)]);
-      String(x.items || '').split(' / ').forEach(t => { const v = segOrderNo(t); if (v) ks.add(rbClean(v)); });
-      ks.forEach(k => { if (!k) return; if (!byOrder.has(k)) byOrder.set(k, []); byOrder.get(k).push(x); });
-    });
-    const now = new Date(), today = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;
-    const nref = doc(db, 'robotinNotified', date), nsnap = await getDoc(nref);
-    const prev = new Set((nsnap.exists() && nsnap.data().keys) || []);
-    const notes = [], plans = [];
-    let made = 0;
-    accs.forEach(acc => {
-      const fs = files.filter(f => rbAcc(f.header) === acc);
-      const header = [...fs[0].header]; while (header.length <= 56) header.push('');
-      const rows = [], seen = new Set(), rowSeen = new Set();
-      let none = 0; const cx = new Set(), held = new Set();
-      fs.forEach(f => f.rows.forEach(src => {
-        const key = rbClean(src[5]); if (!key) return;
-        const rk = [src[1], src[6], src[29]].join('|'); if (rowSeen.has(rk)) return; rowSeen.add(rk);
-        const code = String(src[7] || '').trim();
-        if (code === '2' || /^-/.test(code)) return;
-        if (cxSet.has(key)) { cx.add(key); return; }
-        if (holdSet.has(key)) { held.add(key); return; }
-        const list = rbResolveShipmentCandidates(ships, byOrder.get(key), key, src, f.header);
-        if (!list || !list.length) { if (!seen.has(key)) none++; seen.add(key); return; }
-        const pick = list.slice().sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0))[0];
-        seen.add(key);
-        const row = [...src]; while (row.length <= 56) row.push('');
-        row[7] = st[acc]; row[51] = today; row[55] = pick.carrier === 'sagawa' ? '佐川急便' : 'ヤマト運輸'; row[56] = pick.tracking;
-        rows.push({ key, carrier: pick.carrier, row });
-      }));
-      plans.push({ acc, header, rows, none, cx: cx.size, held: held.size });
-    });
-    const carried = [];
-    for (const [K, c] of Object.entries(holdCarry)) {
-      const key = rbClean(K);
-      if (cxSet.has(key)) continue;
-      if (plans.some(p => p.rows.some(r => r.key === key))) { carried.push({ K, key }); continue; }
-      let srcFiles = files.filter(f => f.rows.some(r => rbClean(r[5]) === key));
-      if (!srcFiles.length && c.date) {
-        const m = new Map(); (await rbCloudFiles(c.date)).forEach(f => m.set(f.name, f)); (await rbLocalFiles(c.date)).forEach(f => m.set(f.name, f));
-        srcFiles = [...m.values()].filter(f => f.header && f.header.length > 56 && f.rows.some(r => rbClean(r[5]) === key));
-      }
-      if (!srcFiles.length) { carryNotes.push(`${c.orderNo || K}：受注CSVが残っていません（まとまるくんで受注CSVを読み込み直してください）`); continue; }
-      const labels = [];
-      (await getDocs(query(collection(db, 'shipments'), where('keys', 'array-contains', K)))).forEach(d => { const x = d.data(); if (!x.canceled && !(Array.isArray(x.nos) && x.nos.length)) labels.push(x); });
-      if (!labels.length) { carryNotes.push(`${c.orderNo || K}：${c.remake ? '新しい送り状の発行済みCSVがまだ入っていません' : '送り状が見つかりません'}`); continue; }
-      const pick = labels.sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0))[0];
-      const f = srcFiles[0], acc = rbAcc(f.header);
-      if (!st[acc]) { carryNotes.push(`${c.orderNo || K}：${acc}のステータスコードが未設定です`); continue; }
-      let plan = plans.find(p => p.acc === acc);
-      if (!plan) { const header = [...f.header]; while (header.length <= 56) header.push(''); plan = { acc, header, rows: [], none: 0, cx: 0 }; plans.push(plan); }
-      f.rows.filter(r => rbClean(r[5]) === key).forEach(src => {
-        const code = String(src[7] || '').trim(); if (code === '2' || /^-/.test(code)) return;
-        const row = [...src]; while (row.length <= 56) row.push('');
-        row[7] = st[acc]; row[51] = today; row[55] = pick.carrier === 'sagawa' ? '佐川急便' : 'ヤマト運輸'; row[56] = pick.tracking;
-        plan.rows.push({ key, carrier: pick.carrier, row });
-      });
-      carried.push({ K, key });
-    }
-    const allKeys = new Set(plans.flatMap(p => p.rows.map(r => r.key)));
-    const oldKeys = [...allKeys].filter(k => prev.has(k)), newKeys = [...allKeys].filter(k => !prev.has(k));
-    let onlyNew = false;
-    if (oldKeys.length) {
-      if (await confirmAsync(`${shortDate(date)}はもう出荷通知CSVを作っています。\n前回までに出した ${oldKeys.length}件は外して、新しい ${newKeys.length}件だけ作ります。`, '新しい分だけ作る')) onlyNew = true;
-      else if (!(await confirmAsync(`前回までに出した注文も含めて、全部（${allKeys.size}件）作り直しますか？\n※ Robot-inで発送済みに移した注文を取り込むと、もう一度ステータス${Object.values(st).join('・')}に戻ります。ファイルをなくしたときだけ使ってください。`, '全部作る'))) return;
-    }
-    const doneKeys = new Set();
-    plans.forEach(p => {
-      const use = p.rows.filter(r => !onlyNew || !prev.has(r.key));
-      const orders = new Map(); use.forEach(r => orders.set(r.key, r.carrier));
-      const y = [...orders.values()].filter(c => c !== 'sagawa').length, sg = orders.size - y;
-      notes.push(`${p.acc}：${orders.size}件（ヤマト ${y}・佐川 ${sg}）` + (onlyNew && oldKeys.length ? `／出し済み ${p.rows.filter(r => prev.has(r.key)).map(r => r.key).filter((k, i, a) => a.indexOf(k) === i).length}件は外した` : '') + (p.none ? `／送り状なし ${p.none}件` : '') + (p.cx ? `／キャンセル済み ${p.cx}件` : '') + (p.held ? `／欠品保留 ${p.held}件` : ''));
-      if (!orders.size) return;
-      rbSjisDownload([p.header, ...use.map(r => r.row)], `updated_status${st[p.acc]}_${p.acc}_${date.replace(/-/g, '')}${onlyNew ? '_追加' : ''}.csv`);
-      orders.forEach((_, k) => doneKeys.add(k));
-      made++;
-    });
-    const carryDone = carried.filter(c => doneKeys.has(c.key));
-    if (carryDone.length) { const del = {}; carryDone.forEach(c => { del[c.K] = deleteField(); }); await setDoc(doc(db, 'settings', 'ship_holds'), { carry: del }, { merge: true }).catch(e => console.warn('ship_holds', e)); notes.push(`保留を解除した注文 ${carryDone.length}件を入れた`); }
-    if (carryNotes.length) notes.push('入れられなかった保留解除：' + carryNotes.join('／'));
-    if (doneKeys.size) await setDoc(nref, { date, keys: [...new Set([...prev, ...doneKeys])], at: new Date().toISOString(), by: (authUserEmail() || '') }, { merge: true }).catch(e => console.warn('robotinNotified', e));
-    RB.msg = (made ? '✓ ダウンロードしました ' : '紐づけできた注文がありませんでした ') + notes.join(' ');
-    if (made && CL.state && CL.date === date) {
-      const it = CL.state.sections.evening.find(x => x.type === 'checkbox' && x.title === RB_CHECK);
-      if (it && !it.checked) { it.checked = true; clTouched(); if (!isTyping('tab-checklist')) renderChecklist(); }
-    }
-    toast(made ? 'Robot-in用のCSVをダウンロードしました' : '紐づけできた注文がありませんでした', made ? '' : 'error');
-  } catch (e) {
-    console.error(e); RB.msg = '⚠️ ' + (e.message || e); toast('作れませんでした：' + (e.message || e), 'error');
-  } finally { RB.busy = false; rbPaint(); }
-}
-function rbBlock() {
-  return h('div', { class: 'linkrow' },
-    h('button', { type: 'button', class: 'linkbtn is-strong', id: 'rbBtnCl', style: 'width:100%;border:0;cursor:pointer', onclick: rbRun }, '📥 Robot-in 出荷通知CSVをダウンロード'),
-    h('p', { class: 'small muted', style: 'margin:6px 0 0' }, 'この日にまとまるくんで読み込んだ受注CSVと、発行済みの送り状から作ります。ロジ・メディは自動で分かれます。'),
-    h('p', { class: 'small', id: 'rbMsgCl', style: 'margin:4px 0 0;font-weight:700', hidden: !RB.msg }, RB.msg));
 }
 
 const RP_DEFAULT_TEMPLATE = "{返信先}\nお世話になっております。\n本日{件数}件の出荷作業が完了致しました。\n・通常分 {通常件数}件\n・FBA分 {FBA件数}件\nご確認よろしくお願い致します。";
