@@ -4,6 +4,7 @@
 
    ■ 注文の検品書（まとまるくん・cloudfanding・依頼くん・ラザダくん・分割くん）
      o=受注番号
+     l=送り状番号
      i=コード*数量,コード*数量,…
          ?コード:商品名*数量 … マスタにあるがバーコードなし（目で確認）
          !コード:商品名*数量 … マスタ未登録（目で確認）
@@ -20,26 +21,32 @@
 
    使い方
      <script src="pack-qr.js"></script>
-     PackQr.parse(location.hash)          → { order, items, us, nos, trk, mat, skus, cnt, cntName, src, lbl }
+     PackQr.parse(location.hash)          → { order, orderSn, trackingNumber, items, us, nos, trk, mat, skus, cnt, cntName, src, lbl }
      PackQr.sheetHash(sheet, PACK_URL)    → 依頼くん・ラザダくんの検品シート1件分の中身
      PackQr.printSheets(sheets, 見出し, PACK_URL)   → A4の検品シートを印刷
    ============================================================= */
 (function (global) {
   'use strict';
   function safeDecode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
+  function normalizeId(v) {
+    return String(v == null ? '' : v)
+      .replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+      .replace(/\u3000/g, ' ')
+      .trim();
+  }
 
   function parse(hash) {
     const h = String(hash || '').replace(/^#/, '');
-    const out = { order: '', items: [], us: '', nos: [], trk: '', mat: '', skus: [], cnt: '', cntName: '', src: '', plan: '', lbl: '' };
+    const out = { order: '', orderSn: '', trackingNumber: '', items: [], us: '', nos: [], trk: '', mat: '', skus: [], cnt: '', cntName: '', src: '', plan: '', lbl: '' };
     let names = null;
     h.split('&').forEach(part => {
       const eq = part.indexOf('=');
       if (eq < 0) return;
       const k = part.slice(0, eq), v = part.slice(eq + 1);
-      if (k === 'o') out.order = safeDecode(v);
+      if (k === 'o') { out.order = safeDecode(v); out.orderSn = normalizeId(out.order); }
       if (k === 'p') out.plan = safeDecode(v).trim().replace(/[^\w\-]/g, '').slice(0, 60);   // 保管在庫の出庫予約（梱包OKで出庫）
       if (k === 'u') out.us = safeDecode(v);
-      if (k === 'l') out.lbl = safeDecode(v).trim().slice(0, 60);   // 送り状番号（Shopeeのラベルの追跡番号など）
+      if (k === 'l') { out.lbl = safeDecode(v).trim().slice(0, 60); out.trackingNumber = normalizeId(out.lbl).slice(0, 60); }   // 送り状番号（Shopeeのラベルの追跡番号など）
       if (k === 's') out.src = safeDecode(v).trim();   // 作った側（medi＝分割くん Medicarry：名前・画像は medicarry_products_master から）
       if (k === 'n') out.nos = [...new Set(v.split(',').map(Number).filter(Boolean))];
       if (k === 't') { out.trk = safeDecode(v); names = v.split(',').map(safeDecode); }
@@ -72,7 +79,9 @@
   const PACK_NAME_MAX = 20;   // QRに入れる商品名の文字数（長いとQRの模様が細かくなるため）
   function sheetHash(s, PACK_URL){
     const enc = v => encodeURIComponent(String(v == null ? '' : v));
-    const build = n => 'o=' + enc(s.orderId) + '&s=' + enc(s.src) + (s.plan ? '&p=' + enc(s.plan) : '') +
+    const orderSn = normalizeId(s.orderSn != null ? s.orderSn : s.orderId);
+    const trackingNumber = normalizeId(s.trackingNumber != null ? s.trackingNumber : (s.tracking != null ? s.tracking : s.lbl));
+    const build = n => 'o=' + enc(orderSn) + (trackingNumber ? '&l=' + enc(trackingNumber) : '') + '&s=' + enc(s.src) + (s.plan ? '&p=' + enc(s.plan) : '') +
       '&i=' + s.items.map((x, k) => (x.unknown ? '!~' + (k + 1) : enc(x.code)) + '*' + x.qty).join(',') +
       (n ? '&t=' + s.items.map(x => enc([...String(x.name || '').replace(/\s+/g, ' ').trim()].slice(0, n).join(''))).join(',') : '');
     // 長くなりすぎたら商品名を短く → それでも長ければ商品名なし（検品シートの一覧で確認）

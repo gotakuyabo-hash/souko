@@ -1615,14 +1615,66 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 .trim();
         }
 
+        function normPackingValue(v) {
+            return String(v ?? '')
+                .replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+                .replace(/\u3000/g, ' ')
+                .trim();
+        }
+
+        function findPackingColumns(rows) {
+            const trackingHeaders = [
+                'tracking_number', 'tracking number', 'tracking no', 'tracking', 'tracking_no',
+                '寄件編號', '物流單號', '物流单号', '追跡番号', 'trackingnumber'
+            ];
+            const orderHeaders = [
+                'order_sn', 'order sn', 'order id', 'order number', '訂單編號', '订单编号', '受注番号', 'ordersn'
+            ];
+            const productHeaders = [
+                'product_info', 'product information', 'product name', '商品資訊', '商品信息', '商品情報', '商品名'
+            ];
+            const compact = s => normPackingValue(s).toLowerCase().replace(/[\s_：:\-]+/g, '');
+            let headerRow = -1;
+            let trackingCol = -1;
+            let orderCol = -1;
+            let productCol = -1;
+
+            for (let r = 0; r < Math.min(rows.length, 30); r++) {
+                const row = rows[r] || [];
+                for (let c = 0; c < row.length; c++) {
+                    const h = compact(row[c]);
+                    if (!h) continue;
+                    if (trackingCol < 0 && trackingHeaders.some(alias => h === compact(alias) || h.includes(compact(alias)))) trackingCol = c;
+                    if (orderCol < 0 && orderHeaders.some(alias => h === compact(alias) || h.includes(compact(alias)))) orderCol = c;
+                    if (productCol < 0 && productHeaders.some(alias => h === compact(alias) || h.includes(compact(alias)))) productCol = c;
+                }
+                if (trackingCol >= 0 && orderCol >= 0 && productCol >= 0) {
+                    headerRow = r;
+                    break;
+                }
+            }
+
+            // TWなどの既存3列形式をフォールバックとして維持
+            if (headerRow < 0) {
+                trackingCol = trackingCol >= 0 ? trackingCol : 0;
+                orderCol = orderCol >= 0 ? orderCol : 1;
+                productCol = productCol >= 0 ? productCol : 2;
+                headerRow = rows.length ? 0 : -1;
+            }
+
+            return { headerRow, trackingCol, orderCol, productCol };
+        }
+
         function processAllData() {
             processedDataRows = [];
             allFilesRawData.forEach(fileObj => {
-                fileObj.rows.slice(1).forEach(row => {
+                const cols = findPackingColumns(fileObj.rows);
+                const startRow = cols.headerRow >= 0 ? cols.headerRow + 1 : 0;
+                fileObj.rows.slice(startRow).forEach(row => {
                     if (isHeaderRow(row)) return;
-                    const trackingNum = row[0] !== undefined ? normTracking(row[0]) : "";
-                    const orderSn = row[1] !== undefined ? normTracking(row[1]) : "";
-                    const productInfo = row[2] !== undefined ? String(row[2]) : "";
+                    const trackingNum = cols.trackingCol >= 0 ? normPackingValue(row[cols.trackingCol]) : "";
+                    const orderSn = cols.orderCol >= 0 ? normPackingValue(row[cols.orderCol]) : "";
+                    const productInfo = cols.productCol >= 0 ? String(row[cols.productCol] ?? '') : "";
                     if (!productInfo.trim()) return;
 
                     productInfo.split(/\r?\n|(?=\[\d+\])/).forEach(item => {
@@ -1894,7 +1946,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
         }
 
         // ===== 梱包チェック（pack.html）用のQR =====
-        // 中身：pack.html#o=受注番号&i=バーコード*数量,…（バーコードがない商品は !SKU*数量 → 目視で確認）
+        // 中身：pack.html#o=受注番号&l=送り状番号&i=バーコード*数量,…（バーコードがない商品は !SKU*数量 → 目視で確認）
         const PACK_URL = 'https://souko-2de57.web.app/pack.html';
         // バーコードがない商品は「?SKU:商品名*数量」（梱包くんで商品名を表示し、商品名の「JAN：9144」でも照合できる）
         // ※セット商品（1つのSKUに複数の商品）は商品ごとに分けて載せる
@@ -1917,8 +1969,8 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 return '?' + enc(code || name) + ':' + enc(name) + '*' + q;
             }).join(',');
             const rawTrk = (rows.find(r => normTracking(r.trackingNum)) || {}).trackingNum;
-            const trk = normTracking(rawTrk);
-            const cleanSn = normTracking(sn);
+            const trk = normPackingValue(rawTrk);
+            const cleanSn = normPackingValue(sn);
             const base = `${PACK_URL}#o=${encodeURIComponent(cleanSn)}${trk ? '&l=' + encodeURIComponent(trk) : ''}&i=${items}`;
             // 長くなりすぎるとQRが細かくなるので、商品名を短く → それでも長ければ商品名なし
             if (!janName.size) return base;   // 名前を入れる商品がなければ t= は付けない（今までと同じ大きさのQR）

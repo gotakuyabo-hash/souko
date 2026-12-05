@@ -1032,13 +1032,64 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
             }];
         }
 
+        function normPackingValue(v) {
+            return String(v ?? '')
+                .replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+                .replace(/\u3000/g, ' ')
+                .trim();
+        }
+
+        function findPackingColumns(rows) {
+            const trackingHeaders = [
+                'tracking_number', 'tracking number', 'tracking no', 'tracking', 'tracking_no',
+                '寄件編號', '物流單號', '物流单号', '追跡番号', 'trackingnumber'
+            ];
+            const orderHeaders = [
+                'order_sn', 'order sn', 'order id', 'order number', '訂單編號', '订单编号', '受注番号', 'ordersn'
+            ];
+            const productHeaders = [
+                'product_info', 'product information', 'product name', '商品資訊', '商品信息', '商品情報', '商品名'
+            ];
+            const compact = s => normPackingValue(s).toLowerCase().replace(/[\s_：:\-]+/g, '');
+            let headerRow = -1;
+            let trackingCol = -1;
+            let orderCol = -1;
+            let productCol = -1;
+
+            for (let r = 0; r < Math.min(rows.length, 30); r++) {
+                const row = rows[r] || [];
+                for (let c = 0; c < row.length; c++) {
+                    const h = compact(row[c]);
+                    if (!h) continue;
+                    if (trackingCol < 0 && trackingHeaders.some(alias => h === compact(alias) || h.includes(compact(alias)))) trackingCol = c;
+                    if (orderCol < 0 && orderHeaders.some(alias => h === compact(alias) || h.includes(compact(alias)))) orderCol = c;
+                    if (productCol < 0 && productHeaders.some(alias => h === compact(alias) || h.includes(compact(alias)))) productCol = c;
+                }
+                if (trackingCol >= 0 && orderCol >= 0 && productCol >= 0) {
+                    headerRow = r;
+                    break;
+                }
+            }
+
+            if (headerRow < 0) {
+                trackingCol = trackingCol >= 0 ? trackingCol : 0;
+                orderCol = orderCol >= 0 ? orderCol : 1;
+                productCol = productCol >= 0 ? productCol : 2;
+                headerRow = rows.length ? 0 : -1;
+            }
+
+            return { headerRow, trackingCol, orderCol, productCol };
+        }
+
         function processAllData() {
             processedDataRows = [];
             allFilesRawData.forEach(fileObj => {
-                fileObj.rows.slice(1).forEach(row => {
-                    const trackingNum = row[0] !== undefined ? row[0] : "";
-                    const orderSn = row[1] !== undefined ? row[1] : "";
-                    const productInfo = row[2] !== undefined ? String(row[2]) : "";
+                const cols = findPackingColumns(fileObj.rows);
+                const startRow = cols.headerRow >= 0 ? cols.headerRow + 1 : 0;
+                fileObj.rows.slice(startRow).forEach(row => {
+                    const trackingNum = cols.trackingCol >= 0 ? normPackingValue(row[cols.trackingCol]) : "";
+                    const orderSn = cols.orderCol >= 0 ? normPackingValue(row[cols.orderCol]) : "";
+                    const productInfo = cols.productCol >= 0 ? String(row[cols.productCol] ?? '') : "";
                     if (!productInfo.trim()) return;
 
                     productInfo.split(/\r?\n/).forEach(item => {
@@ -1307,11 +1358,13 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
         function buildRawInspectionMap() {
             const map = {};
             allFilesRawData.forEach(fileObj => {
-                fileObj.rows.slice(1).forEach(row => {
-                    const productInfo = row[2] !== undefined ? String(row[2]) : "";
+                const cols = findPackingColumns(fileObj.rows);
+                const startRow = cols.headerRow >= 0 ? cols.headerRow + 1 : 0;
+                fileObj.rows.slice(startRow).forEach(row => {
+                    const productInfo = cols.productCol >= 0 ? String(row[cols.productCol] ?? '') : "";
                     if (!productInfo.trim()) return;
-                    const sn = String(row[1] ?? '').trim() || "UNKNOWN";
-                    const tracking = row[0] !== undefined ? row[0] : "";
+                    const sn = cols.orderCol >= 0 ? normPackingValue(row[cols.orderCol]) || "UNKNOWN" : "UNKNOWN";
+                    const tracking = cols.trackingCol >= 0 ? normPackingValue(row[cols.trackingCol]) : "";
                     if (!map[sn]) map[sn] = { tracking, items: [] };
                     productInfo.split(/\r?\n/).forEach(line => {
                         const t = line.trim();
@@ -1340,8 +1393,9 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
 
         function packHashFor(sn) {
             const items = new Map();   // コード → 数量（同じ商品はまとめる）
+            const cleanSn = normPackingValue(sn) || 'UNKNOWN';
             processedDataRows.forEach(r => {
-                if ((String(r.orderSn ?? '').trim() || 'UNKNOWN') !== sn) return;
+                if ((normPackingValue(r.orderSn) || 'UNKNOWN') !== cleanSn) return;
                 const qty = (r.baseQty || 1) * (r.multiplier || 1);
                 const jan = imageJanOf(r);
                 let code;
@@ -1355,9 +1409,12 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 items.set(code, (items.get(code) || 0) + qty);
             });
             // l=追跡番号：梱包くんで、貼るShopeeの送り状がこの注文のものか照合する
-            const tr = processedDataRows.find(r => (String(r.orderSn ?? '').trim() || 'UNKNOWN') === sn && String(r.trackingNum ?? '').trim());
-            const trk = tr ? String(tr.trackingNum).trim() : '';
-            return 'o=' + encodeURIComponent(sn) + (trk ? '&l=' + encodeURIComponent(trk) : '') + '&s=medi&i=' + [...items].map(([c, q]) => c + '*' + q).join(',');
+            const tr = processedDataRows.find(r =>
+                (normPackingValue(r.orderSn) || 'UNKNOWN') === cleanSn &&
+                normPackingValue(r.trackingNum)
+            );
+            const trk = tr ? normPackingValue(tr.trackingNum) : '';
+            return 'o=' + encodeURIComponent(cleanSn) + (trk ? '&l=' + encodeURIComponent(trk) : '') + '&s=medi&i=' + [...items].map(([c, q]) => c + '*' + q).join(',');
         }
 
         // QR画像だけを返す（検品書の左上に置く）
