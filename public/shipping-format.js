@@ -85,6 +85,12 @@ const PACK_URL = "https://souko-2de57.web.app/pack.html";
 // 受注CSVの列番号（0始まり）
 const COL = { SHOP: 3, ORDER: 5, KOBAN: 6, NAME_ALT: 14, MEMO: 27, SKU: 30, ITEM: 31, QTY: 34, NAME: 40, PREF: 43 /* AR列 */ };
 
+const loose = v => String(v || '')
+  .normalize('NFKC')
+  .replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+  .replace(/[^0-9A-Z]/gi, '')
+  .toUpperCase();
+
 function findOrderIdHeaderIndex(header) {
   return (header || []).findIndex(h => {
     const s = String(h || '').replace(/[　\s]/g, '').replace(/ＩＤ/gi, 'ID');
