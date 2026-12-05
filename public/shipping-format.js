@@ -373,7 +373,8 @@ function updateButtons() {
   const orderCount = getOrderUniqueIds().size;
   const okiCount = getOkinawaOrderNos().size;
 
-  setBtn('printBtn', hasOrder, 'printHint', hasOrder ? `${orderCount}件` : '受注CSVが必要です');
+  const nonStock = isNonStockMode();
+  setBtn('printBtn', hasOrder, 'printHint', hasOrder ? (nonStock ? `${orderCount}件（QR1枚）` : `${orderCount}件`) : '受注CSVが必要です');
   const okiOn = getOkiSettings().enabled;
   const okiConvertible = okiOn && sCount > 0 && okiCount > 0;
   let yHint = '受注CSVが必要です';
@@ -383,7 +384,6 @@ function updateButtons() {
   }
   setBtn('yamatoBtn', hasOrder && (yCount > 0 || okiConvertible), 'yamatoHint', yHint);
   setBtn('ehidenBtn', hasOrder && sCount > 0, 'sagawaHint', !hasOrder ? '受注CSVが必要です' : (!sCount ? '佐川CSVが必要です' : (okiOn && okiCount ? `沖縄 ${okiCount}件はヤマトへ` : '')));
-  const nonStock = isNonStockMode();
   setBtn('calcPickBtn', hasOrder && !nonStock, 'calcHint', nonStock ? '無在庫モードでは使いません' : hasOrder ? (pickStale ? '受注が変わったので再計算してください' : '') : '受注CSVが必要です');
   const canSend = !nonStock && pickGroups.length > 0 && !pickStale;
   setBtn('zaicoBtn', canSend, 'zaicoHint', canSend ? `${pickGroups.filter(g => g.barcode && g.shelfNumber).length}明細` : nonStock ? '無在庫モードでは使いません' : '先にピック数を算出してください');
@@ -987,6 +987,7 @@ function groupHasIssue(g) {
 }
 
 window.processOrderPickCalculation = () => withActionLock('calcPickBtn', '引き当て中…', async () => {
+  if (isNonStockMode()) { alert('無在庫モードでは、ピック数の算出は使いません。'); return; }
   let allOrders = getAllOrderRows();
   if (!allOrders.length) { alert('受注データが読み込まれていません。'); return; }
   if (!await safeEnsureStockAllocation()) return;
@@ -3791,26 +3792,41 @@ async function printNonStockSheet() {
   if (typeof qrcode !== 'function') { alert('QRコードの部品を読み込めませんでした。ページを読み込み直してください。'); return; }
   const allOrders = getAllOrderRows();
   if (!allOrders.length) { alert('受注データがありません。'); return; }
+
+  // 先にウィンドウを開いておく（Firestore保存後に開くとポップアップがブロックされるため）
+  const w = window.open('', '_blank');
+  if (!w) { alert('印刷用のウィンドウを開けませんでした。ポップアップを許可してください。'); return; }
+  w.document.write('<p style="font-family:sans-serif;padding:20px;">無在庫の検品シートを作っています…</p>');
+
   const map = new Map();
   allOrders.forEach(r => {
     const no = cleanOrderNoNormalized(r[COL.ORDER]);
     if (!no) return;
-    if (!map.has(no)) map.set(no, { orderNo: String(r[COL.ORDER]).trim(), shop: r[COL.SHOP] || '', name: r[COL.NAME] || '', rows: [] });
+    const koBanVal = r[COL.KOBAN] !== undefined ? String(r[COL.KOBAN]).trim() : '';
+    const rowName = r[COL.NAME] || r[COL.NAME_ALT] || '';
+    if (!map.has(no)) {
+      map.set(no, { orderNo: String(r[COL.ORDER]).trim(), shop: r[COL.SHOP] || '', name: rowName, rows: [] });
+    }
     const g = map.get(no);
-    if (r[COL.NAME] && (!g.name || String(r[COL.KOBAN] || '').trim().endsWith('-0'))) g.name = r[COL.NAME];
+    const ms = getOrderDateMs(r);
+    if (ms != null && (g.orderDateMs == null || ms < g.orderDateMs)) g.orderDateMs = ms;
+    if (koBanVal.endsWith('-0') || koBanVal === '0' || g.rows.length === 0) {
+      if (r[COL.SHOP]) g.shop = r[COL.SHOP];
+      if (rowName) g.name = rowName;
+    }
     g.rows.push(r);
   });
   const kindMap = getOrderKindMap();
   const groups = Array.from(map.values());
   groups.forEach((g, i) => { g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other'; g.originalIndex = i; });
-  groups.sort(compareShopOrder);   // 通常の検品シートと同じ出力順
+  groups.sort(compareShopOrder);   // 通常の検品シート・送り状CSVと完全に同じ出力順
 
   const total = groups.length;
   const slips = groups.map((g, i) => {
     const setParents = new Set();
     g.rows.forEach(r => { const k = parseKoban(r[COL.KOBAN]); if (k && k.sub !== '0') setParents.add(k.main); });
     const items = g.rows.filter(r => { const k = parseKoban(r[COL.KOBAN]); return !(k && k.sub === '0' && setParents.has(k.main)); })   // セット親行は数えない
-      .map(r => ({ name: String(r[COL.ITEM] || '').trim(), spec: String(r[COL.SKU] || '').trim(), qty: Number(r[COL.QTY]) || 1 }));
+      .map(r => ({ name: String(r[COL.ITEM] || r[COL.SKU] || '').trim(), spec: String(r[COL.SKU] || '').trim(), qty: Number(r[COL.QTY]) || 1 }));
     const trk = NS_TRACKING_COL != null ? String(g.rows.map(r => r[NS_TRACKING_COL]).find(Boolean) || '').trim() : '';
     return { slipNo: i + 1, totalSlips: total, orderId: g.orderNo, trackingNo: trk, mgmtNo: ShipKeys.sagawaManagementNo(g.orderNo), shop: String(g.shop || '').trim(), name: String(g.name || '').trim(), items };
   });
@@ -3820,12 +3836,18 @@ async function printNonStockSheet() {
   const batch = { id: batchId, mode: 'non_stock', skipAllocation: true, createdAt: d0.toISOString(), totalSlips: total, slips };
   try {
     await setDoc(doc(db, 'packProgress', day), { date: day, nonStock: { [batchId]: batch }, updatedAt: d0.toISOString() }, { merge: true });
-  } catch (e) { alert('無在庫の検品書データを保存できませんでした：' + e.message); return; }
+  } catch (e) {
+    if (w) w.close();
+    alert('無在庫の検品書データを保存できませんでした：' + e.message);
+    return;
+  }
 
   const q = qrcode(0, 'M'); q.addData(`${PACK_URL}#mode=non_stock&b=${batchId}&d=${day}`); q.make();
-  const rowsHtml = slips.map(s => `<tr><td style="text-align:center;font-weight:700">${s.slipNo}/${s.totalSlips}</td><td>${escapeHtml(s.orderId)}</td><td>${escapeHtml(s.trackingNo)}</td><td>${s.items.map(x => escapeHtml(x.name) + ' ×' + x.qty).join('<br>')}</td></tr>`).join('');
-  const w = window.open('', '_blank');
-  if (!w) { alert('印刷用のウィンドウを開けませんでした。ポップアップを許可してください。'); return; }
+  const rowsHtml = slips.map(s => {
+    const sub = [s.shop, s.name].filter(Boolean).join(' / ');
+    return `<tr><td style="text-align:center;font-weight:700">${s.slipNo}/${s.totalSlips}</td><td>${escapeHtml(s.orderId)}${sub ? `<br><small style="color:#555">${escapeHtml(sub)}</small>` : ''}</td><td>${escapeHtml(s.trackingNo)}</td><td>${s.items.map(x => escapeHtml(x.name) + ' ×' + x.qty).join('<br>')}</td></tr>`;
+  }).join('');
+  w.document.open();
   w.document.write(`<html><head><title>出荷検品シート（無在庫）</title><style>@page{size:A4;margin:10mm}body{font-family:sans-serif;font-size:11px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #666;padding:3px 5px;vertical-align:top}th{background:#eee}</style></head><body>`
     + `<div style="display:flex;gap:12px;align-items:center"><img src="${q.createDataURL(5, 2)}" style="width:42mm;height:42mm;image-rendering:pixelated"><div><h2 style="margin:0">出荷検品シート（無在庫）</h2><div>${total}件　${day}　梱包くんでこのQRを1回読むと、全件がタイルで出ます</div></div></div>`
     + `<table style="margin-top:8px"><thead><tr><th>伝票</th><th>注文番号</th><th>追跡番号</th><th>商品名 × 数量</th></tr></thead><tbody>${rowsHtml}</tbody></table>`

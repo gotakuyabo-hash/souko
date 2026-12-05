@@ -1568,8 +1568,8 @@ $('resetBtn').onclick = () => { if (confirm('数え直しますか？')) { state
    スキャナの配列設定（US）とパソコン（日本語配列）が違うと、記号が化けて入る（= → ^、& → '、* → ( など）。
    検品シートのQRっぽいのに #o= が見つからないときは、化けた記号を元に戻して読む */
 function fixLayout(v) {
-  if (/#o=.*&i=/.test(v) || /#u=.*&n=/.test(v)) return v;
-  if (!/pack\.html/i.test(v) && !/#o\^/.test(v) && !/#u\^/.test(v)) return v;
+  if (/#o=.*&i=/.test(v) || /#u=.*&n=/.test(v) || /#mode=non_stock/.test(v)) return v;
+  if (!/pack\.html/i.test(v) && !/#o\^/.test(v) && !/#u\^/.test(v) && !/#mode\^/.test(v)) return v;
   return v.replace(/\^/g, '=').replace(/'/g, '&').replace(/\(/g, '*').replace(/\+/g, ':');
 }
 function handleTyped(v) {
@@ -1682,6 +1682,7 @@ function nsRender() {
     return '<button class="us-tile ns-tile' + (d ? ' done' : '') + (ok ? ' ok' : '') + (s.slipNo === NS.sel ? ' sel' : '') + '" data-ns="pick" data-no="' + s.slipNo + '">'
       + '<span class="nsno">伝票' + s.slipNo + ' / ' + s.totalSlips + '枚目' + (d ? ' ✓完了' : ok ? ' ✓照合OK' : '') + '</span>'
       + '<span class="nsoid">' + nsTail(s.orderId) + '</span><span class="nsfull">' + esc(s.orderId) + '</span>'
+      + (s.name || s.shop ? '<span class="tm">' + esc([s.name, s.shop].filter(Boolean).join('　')) + '</span>' : '')
       + (s.items || []).map(x => '<span class="tn">' + esc(x.name) + (x.spec ? '　<small>' + esc(x.spec) + '</small>' : '') + '　<b>×' + x.qty + '</b></span>').join('')
       + (s.trackingNo ? '<span class="tm">追跡 ' + esc(s.trackingNo) + '</span>' : '') + '</button>';
   }).join('');
@@ -1699,8 +1700,19 @@ async function nsCheck(raw) {
   const sel = NS.slips.find(s => s.slipNo === NS.sel);
   const pending = NS.slips.filter(s => !nsDone(s));
   if (!sel) {   // 選んでいないとき：作成分の中から、その送り状の注文を探して選ぶ
-    const hits = pending.filter(s => nsMatches(raw, s));
+    let hits = pending.filter(s => nsMatches(raw, s));
     if (hits.length === 1) { NS.sel = hits[0].slipNo; return nsAccept(hits[0], raw); }
+    if (!hits.length) {
+      try {
+        await authReady;
+        const L = authUser ? await usLabelLookup(raw) : null;
+        if (L && L.d && !L.d.canceled) {
+          const shits = pending.filter(s => shipOrderMatch(s.orderId, L.d));
+          if (shits.length === 1) { NS.sel = shits[0].slipNo; return nsAccept(shits[0], (L.d.carrierName || '') + ' ' + L.trk); }
+          if (shits.length > 1) hits = shits;
+        }
+      } catch (e) { console.warn(e); }
+    }
     beep(false); flash(false, hits.length ? '✕ 該当が複数あります' : '先にタイルを選んでください', '読んだコード：' + raw + '\n（タップ・Escで閉じる）');
     return;
   }
