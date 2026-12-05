@@ -16,6 +16,8 @@
      l=送り状番号    … Shopeeのラベルなど、shipments にない送り状の照合に使う（分割くん）
      p=出庫予約の番号    … 依頼くんの保管在庫の検品書。梱包OKで、その予約どおりに保管在庫を出庫する
                            （予約の中身は Firestore の settings/hokan_pack の plans.{番号}）
+   ■ 無在庫の検品書（まとまるくん・QR1枚）
+     mode=non_stock  b=バッチID  d=日付（中身は packProgress/{d}.nonStock.{b}：slipNo・totalSlips・orderId・trackingNo・商品…）
    ■ 配送管理アプリ（USくん）の検品書
      u=お客様ID  n=No.,No.,…  t=倉庫追跡番号
 
@@ -37,7 +39,7 @@
 
   function parse(hash) {
     const h = String(hash || '').replace(/^#/, '');
-    const out = { order: '', orderSn: '', trackingNumber: '', items: [], us: '', nos: [], trk: '', mat: '', skus: [], cnt: '', cntName: '', src: '', plan: '', lbl: '' };
+    const out = { order: '', orderSn: '', trackingNumber: '', items: [], us: '', nos: [], trk: '', mat: '', skus: [], cnt: '', cntName: '', src: '', plan: '', lbl: '', mode: '', batch: '', day: '' };
     let names = null;
     h.split('&').forEach(part => {
       const eq = part.indexOf('=');
@@ -45,6 +47,9 @@
       const k = part.slice(0, eq), v = part.slice(eq + 1);
       if (k === 'o') { out.order = safeDecode(v); out.orderSn = normalizeId(out.order); }
       if (k === 'p') out.plan = safeDecode(v).trim().replace(/[^\w\-]/g, '').slice(0, 60);   // 保管在庫の出庫予約（梱包OKで出庫）
+      if (k === 'mode') out.mode = safeDecode(v).trim() === 'non_stock' ? 'non_stock' : '';   // 無在庫の検品書（タイルで選ぶ）
+      if (k === 'b') out.batch = safeDecode(v).trim().replace(/[^\w\-]/g, '').slice(0, 60);   // 無在庫バッチID（packProgress/{d}.nonStock.{b}）
+      if (k === 'd') out.day = safeDecode(v).trim().replace(/[^\d\-]/g, '').slice(0, 10);
       if (k === 'u') out.us = safeDecode(v);
       if (k === 'l') { out.lbl = safeDecode(v).trim().slice(0, 60); out.trackingNumber = normalizeId(out.lbl).slice(0, 60); }   // 送り状番号（Shopeeのラベルの追跡番号など）
       if (k === 's') out.src = safeDecode(v).trim();   // 作った側（medi＝分割くん Medicarry：名前・画像は medicarry_products_master から）
