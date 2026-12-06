@@ -1190,12 +1190,23 @@ async function orderLabelCheck(raw){
 }
 // Shopeeのラベル（分割くんの検品書）：ラベルのバーコードは追跡番号（例：SG264349075528U）で、shipments には入っていない
 //   検品書のQRの l=（追跡番号）か o=（OrderID）と同じなら、この注文の送り状。Firestoreは読まない
-const SHOPEE_TRK = /^[A-Z]{2}\d{8,15}[A-Z]{0,2}$/;                 // Shopeeの追跡番号の形（SG…U・TW…・MY… など）
+const SHOPEE_TRK = /^(?:[A-Z]{2}|SPX[A-Z]{2})\d{8,15}[A-Z]{0,3}$/; // Shopeeの追跡番号の形（SG…U・SPXTH…・MY… など）
 const SHOPEE_SN = /^\d{6}(?=[0-9A-Z]*[A-Z])[0-9A-Z]{8}$/;       // ShopeeのOrderIDの形（例：261130MPCMG96F）
+function shopeeSnCandidates(raw){
+  const s = String(raw || '').normalize('NFKC').toUpperCase();
+  const found = new Set();
+  for (const m of s.matchAll(/[0-9]{6}[0-9A-Z]{8}/g)) {
+    const c = m[0];
+    if (SHOPEE_SN.test(c)) found.add(c);
+  }
+  return [...found];
+}
 function qrLabelCheck(raw){
   const k = loose(raw); if (!k) return false;
   const mine = loose(state.lbl), ord = loose(state.order);
-  if ((mine && k === mine) || (ord && k === ord && (state.lbl || state.src === 'medi' || SHOPEE_SN.test(ord)))) {
+  const snCandidates = shopeeSnCandidates(raw).map(loose);
+  const matchedOrder = ord && snCandidates.includes(ord) ? ord : (ord && k === ord ? ord : '');
+  if ((mine && k === mine) || (matchedOrder && (state.lbl || state.src === 'medi' || SHOPEE_SN.test(ord)))) {
     state.label = 'Shopee ' + (mine && k === mine ? state.lbl : 'OrderID ' + state.order);
     beep(true);
     const allOk = state.items.every(x => x.scanned === x.qty);
