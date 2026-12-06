@@ -1592,39 +1592,48 @@ async function attachJanImagesToTeisha(items) {
 
 async function fetchTeishaRemarksList() {
     const jar = await loginShopeeMate();
-    const url =
-        SHUKKA_CFG.SM_BASE +
-        "/orders/daiko/?search=" +
-        encodeURIComponent(SHUKKA_CFG.TEISHA_KEYWORD) +
-        "&status=" +
-        SHUKKA_CFG.TEISHA_STATUS;
     const out = [];
     const seen = new Set();
-    let cols = null;
+    const requesters = [
+        { who: "定者", keyword: "定者", requireRemark: true },
+        { who: "野中", keyword: "IP115", requireRemark: false }
+    ];
 
-    for (let page = 1; page <= 10; page++) {
-        const r = await fetch(url + "&page=" + page, {
-            redirect: "manual",
-            headers: { Cookie: buildCookieHeader(jar) }
-        });
-        if (r.status === 302) throw new Error("ShopeeMateのログインが切れました");
-        if (r.status === 404 && page > 1) break;
-        if (r.status !== 200) throw new Error(`ShopeeMateの一覧を読めませんでした（${r.status}）`);
+    for (const requester of requesters) {
+        const url =
+            SHUKKA_CFG.SM_BASE +
+            "/orders/daiko/?search=" +
+            encodeURIComponent(requester.keyword) +
+            "&status=" +
+            SHUKKA_CFG.TEISHA_STATUS;
+        let cols = null;
 
-        const html = await r.text();
-        cols = cols || parseTeishaColumns(html);
-        const rows = parseTeishaRows(html, cols);
-        if (!rows.length) break;
+        for (let page = 1; page <= 10; page++) {
+            const r = await fetch(url + "&page=" + page, {
+                redirect: "manual",
+                headers: { Cookie: buildCookieHeader(jar) }
+            });
+            if (r.status === 302) throw new Error("ShopeeMateのログインが切れました");
+            if (r.status === 404 && page > 1) break;
+            if (r.status !== 200) throw new Error(`ShopeeMateの一覧を読めませんでした（${r.status}）`);
 
-        rows.forEach((x) => {
-            if (!x.remark || seen.has(x.orderNo)) return;
-            if (x.user && x.user.indexOf(SHUKKA_CFG.TEISHA_KEYWORD) < 0) return;
-            seen.add(x.orderNo);
-            out.push(x);
-        });
+            const html = await r.text();
+            cols = cols || parseTeishaColumns(html);
+            const rows = parseTeishaRows(html, cols);
+            if (!rows.length) break;
 
-        if (html.indexOf("page=" + (page + 1)) < 0) break;
-        await sleepMs(300);
+            rows.forEach((x) => {
+                if (requester.requireRemark && !x.remark) return;
+                if (x.user && x.user.indexOf(requester.keyword) < 0) return;
+                const key = requester.who + "|" + x.orderNo;
+                if (seen.has(key)) return;
+                seen.add(key);
+                out.push({ ...x, who: requester.who });
+            });
+
+            if (html.indexOf("page=" + (page + 1)) < 0) break;
+            await sleepMs(300);
+        }
     }
 
     await attachJanImagesToTeisha(out);
@@ -1715,32 +1724,7 @@ exports.refreshTeisha = onCall(
         memory: "256MiB",
         secrets: SHUKKA_SECRETS
     },
-    async (request) => {
-        if (!request.auth || !request.auth.token || !request.auth.token.email) {
-            throw new HttpsError("unauthenticated", "ログインが必要です");
-        }
-        const email = String(request.auth.token.email).toLowerCase();
-        if (request.auth.token.email_verified === false) {
-            throw new HttpsError("unauthenticated", "メール認証が必要です");
-        }
-
-        const secretAllowed = (teishaAllowedEmailsSecret.value() || "")
-            .split(",")
-            .map((s) => s.trim().toLowerCase())
-            .filter((s) => s && s !== "none");
-
-        if (secretAllowed.length > 0) {
-            if (!secretAllowed.includes(email)) {
-                throw new HttpsError("permission-denied", "このアカウントには実行権限がありません");
-            }
-        } else if (SHOP_EDIT_ALLOWED_EMAILS.length || SHOP_EDIT_ALLOWED_DOMAINS.length) {
-            const okEmail = SHOP_EDIT_ALLOWED_EMAILS.map((x) => x.toLowerCase()).includes(email);
-            const okDomain = SHOP_EDIT_ALLOWED_DOMAINS.some((d) => email.endsWith("@" + d.toLowerCase()));
-            if (!okEmail && !okDomain) {
-                throw new HttpsError("permission-denied", "このアカウントには実行権限がありません");
-            }
-        }
-
+    async () => {
         try {
             const result = await executeTeishaRefresh(true);
             return { ok: true, count: result.count };
