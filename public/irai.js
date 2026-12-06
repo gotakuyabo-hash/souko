@@ -982,6 +982,23 @@ async function fixSeller(r) {
   } catch (e) { toast('直せませんでした：' + e.message); }
 }
 
+function hokanSellerOptions(r) {
+  const sellers = new Map();
+  allRecs().filter(x => sellerKey(x)).forEach(x => {
+    if (!sellers.has(sellerKey(x))) sellers.set(sellerKey(x), x.name || '');
+  });
+  S.sellers.forEach(d => {
+    if (d.seller) sellers.set(d.seller, d.name || sellers.get(d.seller) || '');
+  });
+  liveLots().forEach(l => {
+    if (l.seller) sellers.set(l.seller, l.sellerName || sellers.get(l.seller) || '');
+  });
+  const cur = sellerKey(r);
+  if (cur) sellers.set(cur, r.name || sellers.get(cur) || '');
+  return [...sellers].sort((a, b) => a[0].localeCompare(b[0], 'ja')).map(([k, n]) =>
+    `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(k)}${n ? ' - ' + esc(n) : ''}</option>`).join('');
+}
+
 function hokanPanelBody(r) {
   if (!isHokanIn(r) && !isHokanOut(r)) return '';
   const who = esc(sellerKey(r) || '（管理番号なし）');
@@ -999,7 +1016,10 @@ function hokanPanelBody(r) {
     const items = parseItems(r);
     const withOid = !!reqOrderId(r) || items.some(i => i.orderId);
 
-    return `<div class="hk lotform-req"><h3>どの在庫品を入庫しますか？（${who}）</h3>
+    return `<div class="hk lotform-req">
+      <h3>入庫処理</h3>
+      <label class="field"><span>セラーを選択</span><select id="hkSeller">${hokanSellerOptions(r)}</select></label>
+      <h3>どの在庫品を入庫しますか？（${who}）</h3>
       ${items.length ? `<p>依頼内容：${items.map(i => esc(i.product) + (i.qty ? ' ×' + i.qty : '')).join('、')}</p>` : ''}
       <div id="hkInNewBox">
         ${pasteBox()}
@@ -1031,7 +1051,10 @@ function hokanPanelBody(r) {
   const lots = lotsOf(sellerKey(r)).filter(l => remain(l) > 0);
   const groups = groupOutLots(lots);
   const plan = new Map((planOut(r, want) || []).map(p => [p.id, p.qty]));
-  return `<div class="hk lotform-req"><h3>どの在庫品を出荷しますか？（${who}）</h3>
+  return `<div class="hk lotform-req">
+    <h3>出庫処理</h3>
+    <label class="field"><span>セラーを選択</span><select id="hkSeller">${hokanSellerOptions(r)}</select></label>
+    <h3>どの在庫品を出荷しますか？（${who}）</h3>
     ${want.length ? `<p>依頼内容：${want.map(i => esc(i.product) + (i.qty ? ' ×' + i.qty : '')).join('、')}</p>` : ''}
     ${groups.length ? groups.map(g => {
       const planned = g.lotIds.reduce((sum, id) => sum + (plan.get(id) || 0), 0);
@@ -1045,15 +1068,33 @@ function hokanPanelBody(r) {
       : '<p>このセラーの保管在庫がありません。管理番号が間違っていないか確認してください（上の「管理番号を直す」で直せます）。</p>'}
     ${lots.length ? `<label class="field"><span>出庫日（即時出庫時）</span><input type="date" id="hkDate" value="${todayYmd()}"></label>
     <div class="actions" style="flex-wrap:wrap">
-      <button class="primary" id="hkPlan">📦 検品書を出力して完了</button>
+      <button class="primary" id="hkPlan">📦 出庫完了（検品書を出力）</button>
       <button class="mini" id="hkOut">検品書なしで即時出庫して完了</button>
     </div>
-    <p class="hint">「検品書を出力して完了」を押すと、梱包くんで照合可能な検品書を印刷し、依頼を完了にします（在庫は梱包くんで梱包OKになった時点で減ります）。</p>` : ''}
+    <p class="hint">「出庫完了（検品書を出力）」を押すと、梱包くんで照合可能な検品書を印刷し、依頼を完了にします（在庫は梱包くんで梱包OKになった時点で減ります）。</p>` : ''}
   </div>`;
 }
 
 function bindHokanPanel(r) {
   const sh = $('sheet');
+  if ($('hkSeller')) $('hkSeller').onchange = async () => {
+    const k = $('hkSeller').value.trim();
+    if (!k) return;
+    const d = sellerInfo(k);
+    const name = d.name || (lotsOf(k)[0] || {}).sellerName || k;
+    const back = k === (r.userOrig || r.user);
+    try {
+      await writeAction(r, back ? { userFix: '', nameFix: '' } : { userFix: k, nameFix: name });
+      const selected = back
+        ? { ...r, user: r.userOrig || r.user, name: r.nameOrig || r.name, userFix: '', nameFix: '' }
+        : { ...r, user: k, name, userFix: k, nameFix: name };
+      sh.dataset.dirty = '';
+      fillSheet(selected, true);
+      toast(`セラーを ${k} に変更しました。対象商品を選択してください`);
+    } catch (e) {
+      toast('セラーを変更できませんでした：' + e.message);
+    }
+  };
   if ($('lzOpenSadamono')) $('lzOpenSadamono').onclick = () => {
     closeSheet();
     openLazadaForSadamono(r, isLzHokanOut(r) ? 'out' : 'in').catch(e => toast('ラザダくんを開けませんでした：' + e.message));
