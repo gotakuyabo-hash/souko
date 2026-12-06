@@ -1009,7 +1009,7 @@ function hokanPanelBody(r) {
       ${ins.map(l => {
         const added = (l.addIns || []).filter(a => a.reqId === r.id).reduce((s, a) => s + (Number(a.qty) || 0), 0);
         return `<div class="pend-row" style="border-top:1px solid var(--line)"><span style="font-size:13px">${esc(l.product)} ${added ? `追加入庫 +${added}点（計${l.qtyIn}点・残り${remain(l)}点）` : `${l.qtyIn}点（残り${remain(l)}点）`} 保管日 ${esc(l.inDate)}${l.expiry ? ` 賞味期限 ${esc(l.expiry)}${expBadge(l.expiry)}` : ''}${l.orderId ? ` Order ID ${esc(l.orderId)}` : ''}</span>
-          <button class="mini" data-editlot="${esc(l.id)}">✏️ 編集</button></div>`;
+          ${l.orderId ? `<button class="mini" data-printlabel="${esc(l.id)}">🏷️ ラベル印刷</button>` : ''}<button class="mini" data-editlot="${esc(l.id)}">✏️ 編集</button></div>`;
       }).join('')}
       <p class="hint">「編集」から商品名・数量・保管日・賞味期限などを直せます。</p></div>`;
 
@@ -1101,6 +1101,11 @@ function bindHokanPanel(r) {
   };
   if ($('hkFix')) $('hkFix').onclick = () => fixSeller(r);
   if ($('hkPack')) $('hkPack').onclick = () => printHkPack(r);
+  sh.querySelectorAll('[data-printlabel]').forEach(b => b.onclick = () => {
+    const lot = S.lots.get(b.dataset.printlabel);
+    if (!lot) return;
+    printOrderIdLabels([{ product: lot.product, qtyIn: lot.qtyIn, orderId: lot.orderId }]);
+  });
 
   const doHokanIn = async () => {
     const date = $('hkDate').value;
@@ -1112,6 +1117,7 @@ function bindHokanPanel(r) {
       await addLots(r, items, date);
       if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
       toast(`在庫に${sumQty(items)}点新規登録しました`);
+      printOrderIdLabels(items);
       refill();
       promptSheetIfNone(r);
     } catch (e) { toast('保存できませんでした：' + e.message); }
@@ -1161,6 +1167,40 @@ function packHash(s){ return PackQr.sheetHash(s, PACK_URL); }
 function printPackSheets(sheets, heading){
   if (!window.PackQr){ alert('pack-qr.js を読み込めませんでした（同じフォルダに置いてください）'); return; }
   return PackQr.printSheets(sheets, heading, PACK_URL);
+}
+
+function printOrderIdLabels(items){
+  const labels = [];
+  (items || []).forEach(it => {
+    const orderId = String(it.orderId || '').trim();
+    if (!orderId) return;
+    const suffix = orderId.slice(-3);
+    const qty = Math.max(0, Math.floor(Number(it.qtyIn != null ? it.qtyIn : it.qty) || 0));
+    for (let i = 0; i < qty; i++) labels.push({ suffix, full: orderId, product: it.product || '' });
+  });
+  if (!labels.length) return false;
+
+  const fr = document.createElement('iframe');
+  fr.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px';
+  document.body.appendChild(fr);
+  const doc = fr.contentDocument || fr.contentWindow.document;
+  doc.open();
+  doc.write(`<!doctype html><html><head><meta charset="utf-8"><style>
+    @page { size: 52mm 29mm; margin: 0; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    .label { width: 52mm; height: 29mm; box-sizing: border-box; padding: 1.5mm 3mm; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; page-break-after: always; break-after: page; overflow: hidden; }
+    .label:last-child { page-break-after: auto; break-after: auto; }
+    .small { font-size: 7pt; line-height: 1.1; height: 4mm; overflow: hidden; width: 100%; }
+    .suffix { font-family: "BIZ UDPGothic", sans-serif; font-size: 28pt; font-weight: 700; line-height: 1; letter-spacing: 0.04em; }
+    .full { font-size: 6pt; line-height: 1.1; height: 3.5mm; margin-top: 0.5mm; color: #555; overflow: hidden; width: 100%; }
+  </style></head><body>${labels.map(l => `<div class="label"><div class="small">${esc(l.product)}</div><div class="suffix">${esc(l.suffix)}</div><div class="full">${esc(l.full)}</div></div>`).join('')}</body></html>`);
+  doc.close();
+  setTimeout(() => {
+    fr.contentWindow.focus();
+    fr.contentWindow.print();
+    setTimeout(() => fr.remove(), 1200);
+  }, 300);
+  return true;
 }
 
 function printHkPack(r){
@@ -1471,6 +1511,7 @@ function fillLotSheet(id, force) {
       ${l.memo ? `<dt>メモ</dt><dd>${esc(l.memo)}</dd>` : ''}
       <dt>元の依頼</dt><dd>${req ? `<button class="mini" id="lotReq">${esc(req.type)}を開く</button>` : (l.reqId ? '（表示期間外）' : '手動で入庫')}</dd>
     </dl>
+    ${l.orderId ? `<div class="actions" style="justify-content:flex-start;margin:10px 0"><button class="mini" id="lotPrintLabel">🏷️ 52×29mmラベルを印刷（下3桁 ${esc(l.orderId.slice(-3))}）</button></div>` : ''}
     <div class="hk lotform">
       <h3>手動で出庫</h3>
       <div class="hk-row out"><label class="lbl" for="loQty">出庫する数（残り${rem}点）</label><input id="loQty" class="num-in" inputmode="numeric" value="${rem > 0 ? 1 : 0}"></div>
@@ -1495,6 +1536,9 @@ function fillLotSheet(id, force) {
       <div class="actions"><button class="primary" id="leSave">保存する</button><button class="mini danger" id="leDel">この在庫を削除</button></div>
     </details>`;
   $('closeSheet').onclick = closeSheet;
+  if ($('lotPrintLabel')) $('lotPrintLabel').onclick = () => {
+    printOrderIdLabels([{ product: l.product, qtyIn: l.qtyIn, orderId: l.orderId }]);
+  };
   $('leBox').ontoggle = () => { sh.dataset.edit = $('leBox').open ? '1' : ''; };
   $('lotEdit').onclick = () => { $('leBox').open = true; sh.dataset.edit = '1'; $('leBox').scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => $('leP').focus(), 300); };
   if ($('lotReq')) $('lotReq').onclick = () => openSheet(req);
@@ -1774,7 +1818,7 @@ function openNewLotSheet() {
     if (!inDate) { toast('保管日を入れてください'); return; }
     if (items.length >= 20 && !confirm(`${seller} に ${items.length}商品・合計${sumQty(items)}点を登録します。よろしいですか？`)) return;
     $('nlSave').disabled = true;
-    try { await addLots(null, items, inDate); closeSheet(); toast(`在庫に${sumQty(items)}点登録しました`); }
+    try { await addLots(null, items, inDate); printOrderIdLabels(items); closeSheet(); toast(`在庫に${sumQty(items)}点登録しました`); }
     catch (e) { $('nlSave').disabled = false; toast('保存できませんでした：' + e.message); }
   };
   showSheet();
