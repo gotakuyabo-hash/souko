@@ -1,0 +1,19 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+test('checklist does not require Google login', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  assert.match(source, /const REQUIRE_LOGIN = false;/);
+  assert.doesNotMatch(source, /出庫にはログインが必要です/);
+});
+
+test('stock out API accepts an optional login token', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  const lzRun = source.match(/async function lzRun\(user, sheetId, fn, args\) \{[\s\S]*?\n\}/);
+  assert.ok(lzRun);
+  assert.match(lzRun[0], /let idToken = '';/);
+  assert.match(lzRun[0], /if \(user\) idToken = await user\.getIdToken\(\);/);
+  assert.match(lzRun[0], /JSON\.stringify\(\{ idToken, sheetId, fn, args \}\)/);
+});
