@@ -1036,7 +1036,6 @@ function findItem(code) {
   return l ? state.items.find(x => !x.unknown && loose(x.code) === l) || null : null;
 }
 function isCurrentPackComplete() {
-  if (state.mode === 'non_stock') return NS.slips.every(s => nsDone(s));
   if (state.us) {
     const rows = Object.values(US.rows);
     if (!rows.length) return true;
@@ -1047,7 +1046,6 @@ function isCurrentPackComplete() {
   return state.items.every(x => x.scanned === x.qty);
 }
 function incompleteSummary() {
-  if (state.mode === 'non_stock') return `無在庫の検品書（残り ${NS.slips.filter(s => !nsDone(s)).length} 件）`;
   if (state.us) {
     const left = Object.values(US.rows).filter(r => !usPacked(r.no) && !usStop(r.no)).length;
     return `現在の検品書（残り ${left} 件）`;
@@ -1070,7 +1068,6 @@ function check(code) {
   const raw = String(code || '').trim();
   if (!raw) return;
   if (state.us) { usCheck(raw); return; }
-  if (state.mode === 'non_stock') { nsCheck(raw); return; }
   if (!state.items.length) {
     const nos = usNosOf(raw);
     if (nos) { guardNextSheet(() => usOpenNos(nos), '別の注文'); return; }   // 何も開いていないときにNo.を入れた → 配送管理アプリ（USくん）の注文を開く
@@ -1483,15 +1480,15 @@ $('resetBtn').onclick = () => { if (confirm('数え直しますか？')) { state
    スキャナの配列設定（US）とパソコン（日本語配列）が違うと、記号が化けて入る（= → ^、& → '、* → ( など）。
    検品シートのQRっぽいのに #o= が見つからないときは、化けた記号を元に戻して読む */
 function fixLayout(v) {
-  if (/#o=.*&i=/.test(v) || /#u=.*&n=/.test(v) || /#mode=non_stock/.test(v)) return v;
-  if (!/pack\.html/i.test(v) && !/#o\^/.test(v) && !/#u\^/.test(v) && !/#mode\^/.test(v)) return v;
+  if (/#o=.*&i=/.test(v) || /#u=.*&n=/.test(v)) return v;
+  if (!/pack\.html/i.test(v) && !/#o\^/.test(v) && !/#u\^/.test(v)) return v;
   return v.replace(/\^/g, '=').replace(/'/g, '&').replace(/\(/g, '*').replace(/\+/g, ':');
 }
 function handleTyped(v) {
   v = String(v || '').trim();
   if (!v) return;
   const q = fixLayout(v);
-  if (/#o=.*&i=/.test(q) || /#u=.*&n=/.test(q) || /#mode=non_stock&b=/.test(q)) {
+  if (/#o=.*&i=/.test(q) || /#u=.*&n=/.test(q)) {
     const nextHash = q.slice(q.indexOf('#') + 1);
     if (location.hash.replace(/^#/, '') !== nextHash) guardNextSheet(() => openOrder(nextHash), '次の検品書');
   }
@@ -1541,128 +1538,6 @@ document.addEventListener('click', e => {
   if (e.target && e.target.id === 'reloadZaico') { e.preventDefault(); try { localStorage.removeItem(LS_KEY); } catch (_) {} location.reload(); }
 });
 
-/* ===================================================================
-   無在庫の検品書QR（#mode=non_stock&b=バッチID&d=日付）
-   商品のスキャンはしない。タイルをタップして選び、送り状（伝票）をスキャンして
-   注文番号・追跡番号・管理番号と照合 → 一致したら「完了」（引当て・在庫減算なし。完了の記録だけ packProgress/{日付}.done）
-   =================================================================== */
-const NS = { batch: null, slips: [], sel: null, ok: {}, localDone: {}, err: '' };
-const nsKey = s => cxKey(s.orderId);
-const nsDone = s => !!(NS.localDone[s.slipNo] || (PROG && PROG.done && PROG.done[nsKey(s)]));
-// 空白・改行・記号を除いた形。部分一致は8文字以上のときだけ（短い番号の誤一致を防ぐ）
-const nsLoose = v => String(v == null ? '' : v).normalize('NFKC').toUpperCase().replace(/[^0-9A-Z]/g, '');
-function nsIds(s) { return [s.orderId, s.trackingNo, s.mgmtNo].map(nsLoose).filter(Boolean); }
-function nsMatches(raw, s) {
-  let k = nsLoose(raw); if (!k) return false;
-  if (/^[A-D]\d+[A-D]$/.test(k)) k = k.slice(1, -1);   // バーコードの前後の識別文字
-  return nsIds(s).some(c => c === k || (k.length >= 8 && c.length >= 8 && (c.includes(k) || k.includes(c))));
-}
-const nsTail = id => { const t = String(id || ''), n = Math.min(4, t.length); return esc(t.slice(0, t.length - n)) + '<em>' + esc(t.slice(t.length - n)) + '</em>'; };
-async function nsStart() {
-  $('orderNo').textContent = '無在庫の検品書';
-  NS.err = '';
-  if (!NS.batch || NS.batch.id !== state.batch) {
-    NS.batch = null; NS.slips = []; NS.sel = null; NS.ok = {}; NS.localDone = {};
-    $('list').innerHTML = '<div class="note">検品書のデータを読み込んでいます…</div>';
-    try {
-      await authReady;
-      if (!authUser) throw new Error('ログインしてください');
-      const snap = await getDoc(doc(db, 'packProgress', state.day || todayStr()));
-      const b = snap.exists() && snap.data().nonStock && snap.data().nonStock[state.batch];
-      if (!b || b.mode !== 'non_stock') throw new Error('検品書のデータが見つかりません（' + state.batch + '）');
-      NS.batch = b; NS.slips = (b.slips || []).slice().sort((a, c) => a.slipNo - c.slipNo);
-    } catch (e) { NS.err = e.message; }
-  }
-  nsRender(); keepFocus();
-}
-function nsRender() {
-  const total = NS.slips.length, done = NS.slips.filter(nsDone).length;
-  $('progress').textContent = done + ' / ' + total + ' 件';
-  $('bar').style.width = total ? Math.min(100, done / total * 100) + '%' : '0';
-  $('allok').classList.toggle('show', !!total && done >= total);
-  if (NS.err) { $('list').innerHTML = '<div class="err">' + esc(NS.err) + '</div>'; return; }
-  const sel = NS.slips.find(s => s.slipNo === NS.sel);
-  let box = '';
-  if (sel) {
-    const ok = NS.ok[sel.slipNo], d = nsDone(sel);
-    box = '<div class="us-box' + (d || ok ? ' ok' : '') + '"><div class="us-bhead"><b>📦 伝票' + sel.slipNo + ' / ' + sel.totalSlips + '枚目　' + nsTail(sel.orderId) + '</b>'
-      + '<button class="manual undo" data-ns="close">閉じる</button></div>'
-      + (d ? '<div class="us-msg ok">✓ 完了済み</div>'
-         : ok ? '<div class="us-msg ok">✓ 送り状OK（' + esc(ok) + '）</div><div style="padding:10px 12px"><button class="btn" style="width:100%" data-ns="done">梱包完了にする</button></div>'
-         : '<div class="us-msg ng" style="background:#fff8e8;color:#8a5a00">この荷物に貼る送り状（伝票）をスキャンしてください</div>')
-      + '</div>';
-  }
-  const tiles = NS.slips.map(s => {
-    const d = nsDone(s), ok = NS.ok[s.slipNo];
-    return '<button class="us-tile ns-tile' + (d ? ' done' : '') + (ok ? ' ok' : '') + (s.slipNo === NS.sel ? ' sel' : '') + '" data-ns="pick" data-no="' + s.slipNo + '">'
-      + '<span class="nsno">伝票' + s.slipNo + ' / ' + s.totalSlips + '枚目' + (d ? ' ✓完了' : ok ? ' ✓照合OK' : '') + '</span>'
-      + '<span class="nsoid">' + nsTail(s.orderId) + '</span><span class="nsfull">' + esc(s.orderId) + '</span>'
-      + (s.name || s.shop ? '<span class="tm">' + esc([s.name, s.shop].filter(Boolean).join('　')) + '</span>' : '')
-      + (s.items || []).map(x => '<span class="tn">' + esc(x.name) + (x.spec ? '　<small>' + esc(x.spec) + '</small>' : '') + '　<b>×' + x.qty + '</b></span>').join('')
-      + (s.trackingNo ? '<span class="tm">追跡 ' + esc(s.trackingNo) + '</span>' : '') + '</button>';
-  }).join('');
-  $('list').innerHTML = box + '<div class="us-ghead"><b>タイルをタップして選び、送り状をスキャンしてください</b></div><div class="us-grid">' + tiles + '</div>';
-}
-$('list').addEventListener('click', e => {
-  if (state.mode !== 'non_stock') return;
-  const b = e.target.closest('[data-ns]'); if (!b) return;
-  if (b.dataset.ns === 'close') { NS.sel = null; nsRender(); return; }
-  if (b.dataset.ns === 'pick') { NS.sel = Number(b.dataset.no); nsRender(); window.scrollTo({ top: 0, behavior: 'smooth' }); keepFocus(); return; }
-  if (b.dataset.ns === 'done') nsComplete();
-});
-async function nsCheck(raw) {
-  if (NS.err || !NS.slips.length) return;
-  const sel = NS.slips.find(s => s.slipNo === NS.sel);
-  const pending = NS.slips.filter(s => !nsDone(s));
-  if (!sel) {   // 選んでいないとき：作成分の中から、その送り状の注文を探して選ぶ
-    let hits = pending.filter(s => nsMatches(raw, s));
-    if (hits.length === 1) { NS.sel = hits[0].slipNo; return nsAccept(hits[0], raw); }
-    if (!hits.length) {
-      try {
-        await authReady;
-        const L = authUser ? await usLabelLookup(raw) : null;
-        if (L && L.d && !L.d.canceled) {
-          const shits = pending.filter(s => shipOrderMatch(s.orderId, L.d));
-          if (shits.length === 1) { NS.sel = shits[0].slipNo; return nsAccept(shits[0], (L.d.carrierName || '') + ' ' + L.trk); }
-          if (shits.length > 1) hits = shits;
-        }
-      } catch (e) { console.warn(e); }
-    }
-    beep(false); flash(false, hits.length ? '✕ 該当が複数あります' : '先にタイルを選んでください', '読んだコード：' + raw + '\n（タップ・Escで閉じる）');
-    return;
-  }
-  if (nsDone(sel)) { beep(false); flash(false, 'この伝票は完了済みです', '別のタイルを選んでください（タップ・Escで閉じる）'); return; }
-  const cx = CXMAP && CXMAP[cxKey(sel.orderId)];
-  if (cx) { beep(false); flash(false, '✕ キャンセル済みの注文です', '注文番号 ' + sel.orderId + '\n梱包しないでください（タップ・Escで閉じる）'); return; }
-  if (nsMatches(raw, sel)) return nsAccept(sel, raw);
-  // 追跡番号が受注に紐づいていないとき：発行済みの送り状（shipments）から注文番号を引いて照合
-  try {
-    await authReady;
-    const L = authUser ? await usLabelLookup(raw) : null;
-    if (L && L.d && !L.d.canceled && shipOrderMatch(sel.orderId, L.d)) return nsAccept(sel, (L.d.carrierName || '') + ' ' + L.trk);
-    if (L && L.d && L.d.canceled) { beep(false); flash(false, '✕ この送り状は取り消し済みです', '貼らないでください（タップ・Escで閉じる）'); return; }
-    var other = pending.find(s => s.slipNo !== sel.slipNo && (nsMatches(raw, s) || (L && L.d && shipOrderMatch(s.orderId, L.d))));
-  } catch (e) { console.warn(e); }
-  other = other || pending.find(s => s.slipNo !== sel.slipNo && nsMatches(raw, s));
-  beep(false);
-  flash(false, '✕ 別の注文の送り状です', '読んだ送り状：' + raw + '\n選択中：伝票' + sel.slipNo + ' / ' + sel.orderId + (other ? '\nこの送り状は 伝票' + other.slipNo + '（' + other.orderId + '）のものです' : '') + '\n貼る前に確認してください（タップ・Escで閉じる）');
-}
-function nsAccept(s, label) {
-  NS.ok[s.slipNo] = String(label).trim(); beep(true);
-  flash(true, '✓ 送り状OK', '伝票' + s.slipNo + ' / ' + s.orderId + '\n「梱包完了にする」を押してください', 1300);
-  nsRender();
-}
-async function nsComplete() {
-  const s = NS.slips.find(x => x.slipNo === NS.sel);
-  if (!s || !NS.ok[s.slipNo] || nsDone(s) || !authUser) return;
-  try {
-    const rec = { at: new Date().toISOString(), by: holdWho(), mode: 'non_stock', skipAllocation: true, slipNo: s.slipNo, label: NS.ok[s.slipNo], orderNo: s.orderId, batch: NS.batch.id };
-    await setDoc(doc(db, 'packProgress', todayStr()), { date: todayStr(), done: { [nsKey(s)]: rec } }, { merge: true });   // 引当て・在庫減算なし
-    NS.localDone[s.slipNo] = true; NS.sel = null;
-    beep(true); flash(true, '✓ 完了', '伝票' + s.slipNo + ' / ' + s.orderId, 800);
-    nsRender();
-  } catch (e) { alert('完了を記録できませんでした：' + e.message); }
-}
 /* ---------- 起動 ----------
    検品シートのQRから開いたとき：その注文を表示
    ポータルから開いたとき（QRの情報なし）：「検品シートのQRを読む」から始める。
@@ -1679,7 +1554,6 @@ async function start() {
   const current = () => seq === startSeq;
   $('matTag').style.display = 'none';
   if (state.us) { $('resetBtn').style.display = 'none'; return usStart(); }
-  if (state.mode === 'non_stock') { $('resetBtn').style.display = 'none'; return nsStart(); }
   US.sel = null;
   if (!state.items.length) {
     $('orderNo').textContent = '梱包チェック';

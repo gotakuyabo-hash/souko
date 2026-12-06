@@ -164,23 +164,6 @@ let pickGroups = [];        // バーコード単位でまとめたピック行
 let masterMapCache = null;  // 商品マスタ（SKU → マスタ）。ピック数算出か検品シート印刷で1回だけ読む
 let pickMeta = null;
 let pickStale = false;
-/* ---------- 在庫モード（出力画面で手動選択。自動判別はしない） ----------
-   stock（有在庫・初期値）／non_stock（無在庫：在庫引当て・zaico出庫指示をしない。検品書QRは1枚だけ） */
-function getStockMode() {
-  const el = document.querySelector('input[name="stockMode"]:checked');
-  return el && el.value === 'non_stock' ? 'non_stock' : 'stock';
-}
-const isNonStockMode = () => getStockMode() === 'non_stock';
-window.onStockModeChange = () => {
-  const ns = isNonStockMode();
-  const note = document.getElementById('stockModeNote');
-  if (note) note.textContent = ns
-    ? '無在庫モード：在庫引当て・zaico出庫指示をしません。検品書QRは1枚だけ出力します'
-    : '有在庫モード：在庫引当て・zaico出庫指示を行います（初期値）';
-  invalidateStockAllocation();   // 戻したときに引当てを計算し直す
-  updateButtons();
-  if (!ns) scheduleAutoPick();   // 有在庫モードに戻したらピック数を自動で算出
-};
 let stockAllocationReady = false;
 let stockAllocationStale = true;
 let stockAllocationPromise = null;
@@ -379,8 +362,7 @@ function updateButtons() {
   const orderCount = getOrderUniqueIds().size;
   const okiCount = getOkinawaOrderNos().size;
 
-  const nonStock = isNonStockMode();
-  setBtn('printBtn', hasOrder, 'printHint', hasOrder ? (nonStock ? `${orderCount}件（QR1枚）` : `${orderCount}件`) : '受注CSVが必要です');
+  setBtn('printBtn', hasOrder, 'printHint', hasOrder ? `${orderCount}件` : '受注CSVが必要です');
   const okiOn = getOkiSettings().enabled;
   const okiConvertible = okiOn && sCount > 0 && okiCount > 0;
   let yHint = '受注CSVが必要です';
@@ -390,8 +372,8 @@ function updateButtons() {
   }
   setBtn('yamatoBtn', hasOrder && (yCount > 0 || okiConvertible), 'yamatoHint', yHint);
   setBtn('ehidenBtn', hasOrder && sCount > 0, 'sagawaHint', !hasOrder ? '受注CSVが必要です' : (!sCount ? '佐川CSVが必要です' : (okiOn && okiCount ? `沖縄 ${okiCount}件はヤマトへ` : '')));
-  const canSend = !nonStock && pickGroups.length > 0 && !pickStale;
-  setBtn('zaicoBtn', canSend, 'zaicoHint', canSend ? `${pickGroups.filter(g => g.barcode && g.shelfNumber).length}明細` : nonStock ? '無在庫モードでは使いません' : !hasOrder ? '受注CSVが必要です' : (pickMeta && !pickStale && !pickGroups.length && !activeActionLocks.has('calcPickBtn')) ? 'ピック対象がありません' : 'ピック数を計算しています…');
+  const canSend = pickGroups.length > 0 && !pickStale;
+  setBtn('zaicoBtn', canSend, 'zaicoHint', canSend ? `${pickGroups.filter(g => g.barcode && g.shelfNumber).length}明細` : !hasOrder ? '受注CSVが必要です' : (pickMeta && !pickStale && !pickGroups.length && !activeActionLocks.has('calcPickBtn')) ? 'ピック対象がありません' : 'ピック数を計算しています…');
 }
 function setBtn(id, enabled, hintId, hint) {
   const button = document.getElementById(id);
@@ -908,7 +890,6 @@ async function withActionLock(buttonId, runningText, action) {
 
 // セット品の親行（同じ受注に子行 N-1, N-2… がある N-0 行）を除外し、SKU単位で数量を合計
 async function safeEnsureStockAllocation() {
-  if (isNonStockMode()) { stockHoldSet = new Set(); stockHoldAlerts = []; return true; }   // 無在庫：引当てなし
   try {
     await ensureStockAllocation();
     return true;
@@ -1072,6 +1053,8 @@ async function calculateStockAllocation(version) {
           demand.set(code, ent);
         });
       } else {
+        // 商品マスタにないSKUは在庫引当の対象外とし、在庫不足保留や出力停止の原因にしない
+        if (!m) return;
         const barcode = m && m.barcode ? String(m.barcode).trim() : '';
         const code = barcode || skuCode;
         if (!code) return;
@@ -1253,7 +1236,7 @@ function onMasterChanged() {
   updateButtons();
 }
 async function runAutoPick() {
-  if (isNonStockMode() || !getAllOrderRows().length) return;
+  if (!getAllOrderRows().length) return;
   if (activeActionLocks.has('calcPickBtn')) { autoPickPending = true; return; }   // 計算中なら、終わってからもう一度
   await window.processOrderPickCalculation({ auto: true });
   // 引当てが終わったので、欠品保留を除いた全体ピック数で並べ直す
@@ -1264,7 +1247,6 @@ async function runAutoPick() {
 
 window.processOrderPickCalculation = (opts = {}) => withActionLock('calcPickBtn', '引き当て中…', async () => {
   const auto = !!opts.auto;
-  if (isNonStockMode()) { if (!auto) alert('無在庫モードでは、ピック数の算出は使いません。'); return; }
   let allOrders = getAllOrderRows();
   if (!allOrders.length) { if (!auto) alert('受注データが読み込まれていません。'); return; }
   if (!await safeEnsureStockAllocation()) return;
@@ -1659,7 +1641,6 @@ window.saveAllOrderPickItems = async () => {
 };
 
 window.sendToZaico = () => withActionLock('zaicoBtn', '送信中…', async () => {
-  if (isNonStockMode()) { alert('無在庫モードでは、zaico出庫指示は送れません。'); return; }
   if (!await safeEnsureStockAllocation()) return;
   if (!pickGroups.length || pickStale) { alert('ピック数を計算しています。終わってからもう一度押してください。'); if (!activeActionLocks.has('calcPickBtn')) scheduleAutoPick(); return; }
   const inputEl = document.getElementById('customerNameInput');
@@ -3919,7 +3900,6 @@ function askInPrintWin(win, msg){
   });
 }
 window.openPrintPreview = () => withActionLock('printBtn', '検品シート作成中…', async () => {
-  if (isNonStockMode()) return printNonStockSheet();
   if (!await safeEnsureStockAllocation()) return;
   const allOrders = getAllOrderRows().filter(r => !stockHoldSet.has(cleanOrderNoNormalized(r[COL.ORDER])));
   if (!allOrders.length) { alert('受注データがありません。'); return; }
@@ -4010,10 +3990,8 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
   }
   if (unregNames.length) {
     const list = unregNames.slice(0, 15).map(n => '・' + n).join('\n') + (unregNames.length > 15 ? `\n…ほか ${unregNames.length - 15} 件` : '');
-    if (!(await askInPrintWin(printWin, `次の ${unregNames.length} 商品は商品マスタに登録されていないため、梱包くんではバーコードで照合できません（目視確認になります）。\n\n${list}\n\n先に出荷処理タブのピック数の一覧から商品マスタに登録（zaicoから選ぶ など）してから印刷すると、バーコードで照合できます。`))) {
-      printWin.close();
-      return;
-    }
+    toast(`商品マスタにない ${unregNames.length} 商品は目視確認で出力します`);
+    console.info(`商品マスタ未登録（目視確認）:\n${list}`);
   }
 
   const htmlPages = [];
@@ -4073,89 +4051,6 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
   printWin.document.write(`<html><head><title>出荷検品シート</title><style>@page { size: 100mm 150mm; margin: 0; } body { margin: 0; background: #eee; -webkit-print-color-adjust: exact; print-color-adjust: exact; }</style></head><body>${htmlPages.join('')}<script>window.onload = function() { setTimeout(() => window.print(), 400); };<\/script></body></html>`);
   printWin.document.close();
 });
-
-/* ---------- 無在庫モードの検品書（QR1枚） ----------
-   引当てなし。出力順（ショップ順）の slipNo / totalSlips を付けた作成分を、packProgress/{日付}.nonStock.{バッチID} に保存し、
-   QRには #mode=non_stock&b=バッチID&d=日付 だけを入れる（1枚で何件でも読める）。
-   バッチの中身：{ mode:'non_stock', skipAllocation:true, totalSlips, slips:[{ slipNo, totalSlips, orderId, trackingNo, mgmtNo, shop, name, items:[{ name, spec, qty }] }] }
-   trackingNo は受注データに追跡番号の列があれば入れる（無ければ空。梱包側で注文番号・管理番号でも照合する） */
-const NS_TRACKING_COL = null;   // 受注CSVに追跡番号の列があれば列番号を入れる
-async function printNonStockSheet() {
-  if (typeof qrcode !== 'function') { alert('QRコードの部品を読み込めませんでした。ページを読み込み直してください。'); return; }
-  const allOrders = getAllOrderRows();
-  if (!allOrders.length) { alert('受注データがありません。'); return; }
-  let masterMap = masterMapCache || new Map();
-  if (priorityOrderSort) {
-    try { masterMap = await getMasterMapCached(); } catch (e) { console.warn(e); }
-    try { await loadPackMaterials(); } catch (e) { console.warn(e); }
-  }
-
-  // 先にウィンドウを開いておく（Firestore保存後に開くとポップアップがブロックされるため）
-  const w = window.open('', '_blank');
-  if (!w) { alert('印刷用のウィンドウを開けませんでした。ポップアップを許可してください。'); return; }
-  w.document.write('<p style="font-family:sans-serif;padding:20px;">無在庫の検品シートを作っています…</p>');
-
-  const map = new Map();
-  allOrders.forEach(r => {
-    const no = cleanOrderNoNormalized(r[COL.ORDER]);
-    if (!no) return;
-    const koBanVal = r[COL.KOBAN] !== undefined ? String(r[COL.KOBAN]).trim() : '';
-    const rowName = r[COL.NAME] || r[COL.NAME_ALT] || '';
-    if (!map.has(no)) {
-      map.set(no, { orderNo: String(r[COL.ORDER]).trim(), shop: r[COL.SHOP] || '', name: rowName, rows: [] });
-    }
-    const g = map.get(no);
-    const ms = getOrderDateMs(r);
-    if (ms != null && (g.orderDateMs == null || ms < g.orderDateMs)) g.orderDateMs = ms;
-    if (koBanVal.endsWith('-0') || koBanVal === '0' || g.rows.length === 0) {
-      if (r[COL.SHOP]) g.shop = r[COL.SHOP];
-      if (rowName) g.name = rowName;
-    }
-    g.rows.push(r);
-  });
-  const kindMap = getOrderKindMap();
-  const groups = Array.from(map.values());
-  const pickTotals = priorityOrderSort ? buildGlobalPickTotals(masterMap) : new Map();
-  groups.forEach((g, i) => {
-    g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other';
-    g.originalIndex = i;
-    setPriorityFields(g, g.rows, masterMap, pickTotals);
-  });
-  groups.sort(comparePriorityOrder);   // 通常の検品シート・送り状CSVと完全に同じ出力順
-
-  const total = groups.length;
-  const slips = groups.map((g, i) => {
-    const setParents = new Set();
-    g.rows.forEach(r => { const k = parseKoban(r[COL.KOBAN]); if (k && k.sub !== '0') setParents.add(k.main); });
-    const items = g.rows.filter(r => { const k = parseKoban(r[COL.KOBAN]); return !(k && k.sub === '0' && setParents.has(k.main)); })   // セット親行は数えない
-      .map(r => ({ name: String(r[COL.ITEM] || r[COL.SKU] || '').trim(), spec: String(r[COL.SKU] || '').trim(), qty: Number(r[COL.QTY]) || 1 }));
-    const trk = NS_TRACKING_COL != null ? String(g.rows.map(r => r[NS_TRACKING_COL]).find(Boolean) || '').trim() : '';
-    return { slipNo: i + 1, totalSlips: total, orderId: g.orderNo, trackingNo: trk, mgmtNo: ShipKeys.sagawaManagementNo(g.orderNo), shop: String(g.shop || '').trim(), name: String(g.name || '').trim(), items };
-  });
-
-  const d0 = new Date(), day = `${d0.getFullYear()}-${String(d0.getMonth() + 1).padStart(2, '0')}-${String(d0.getDate()).padStart(2, '0')}`;
-  const batchId = 'ns' + d0.getTime().toString(36);
-  const batch = { id: batchId, mode: 'non_stock', skipAllocation: true, createdAt: d0.toISOString(), totalSlips: total, slips };
-  try {
-    await setDoc(doc(db, 'packProgress', day), { date: day, nonStock: { [batchId]: batch }, updatedAt: d0.toISOString() }, { merge: true });
-  } catch (e) {
-    if (w) w.close();
-    alert('無在庫の検品書データを保存できませんでした：' + e.message);
-    return;
-  }
-
-  const q = qrcode(0, 'M'); q.addData(`${PACK_URL}#mode=non_stock&b=${batchId}&d=${day}`); q.make();
-  const rowsHtml = slips.map(s => {
-    const sub = [s.shop, s.name].filter(Boolean).join(' / ');
-    return `<tr><td style="text-align:center;font-weight:700">${s.slipNo}/${s.totalSlips}</td><td>${escapeHtml(s.orderId)}${sub ? `<br><small style="color:#555">${escapeHtml(sub)}</small>` : ''}</td><td>${escapeHtml(s.trackingNo)}</td><td>${s.items.map(x => escapeHtml(x.name) + ' ×' + x.qty).join('<br>')}</td></tr>`;
-  }).join('');
-  w.document.open();
-  w.document.write(`<html><head><title>出荷検品シート（無在庫）</title><style>@page{size:A4;margin:10mm}body{font-family:sans-serif;font-size:11px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #666;padding:3px 5px;vertical-align:top}th{background:#eee}</style></head><body>`
-    + `<div style="display:flex;gap:12px;align-items:center"><img src="${q.createDataURL(5, 2)}" style="width:42mm;height:42mm;image-rendering:pixelated"><div><h2 style="margin:0">出荷検品シート（無在庫）</h2><div>${total}件　${day}　梱包くんでこのQRを1回読むと、全件がタイルで出ます</div></div></div>`
-    + `<table style="margin-top:8px"><thead><tr><th>伝票</th><th>注文番号</th><th>追跡番号</th><th>商品名 × 数量</th></tr></thead><tbody>${rowsHtml}</tbody></table>`
-    + `<script>setTimeout(function(){window.print()},300)<\/script></body></html>`);
-  w.document.close();
-}
 
 /* ---------- 資材マスタ（settings/pack_materials：資材マスタの画面 materials.html で登録） ----------
    商品マスタの「資材」欄の選択肢に使う。商品マスタを開いたときに1回だけ読む */
