@@ -143,6 +143,10 @@ button,input,textarea{font:inherit;color:inherit}
 .check-title{font-weight:700}
 .check.is-on{background:var(--ok-soft)}
 .check.is-on .check-title{color:var(--muted);text-decoration:line-through}
+.amazon-order{display:block;padding:11px 14px;border-top:1px solid var(--line)}
+.amazon-order-title{display:block;font-size:13px;font-weight:800;margin-bottom:5px;color:var(--ink)}
+.amazon-order-value{display:block;white-space:pre-wrap;line-height:1.55;color:var(--primary)}
+.amazon-order.is-empty .amazon-order-value{color:var(--muted)}
 .field{padding:10px 14px;border-top:1px solid var(--line)}
 .field > label{display:block;font-size:13px;font-weight:700;margin-bottom:4px;color:var(--muted)}
 .field.is-filled > label::after{content:" ✓";color:var(--ok)}
@@ -616,7 +620,7 @@ const DEFAULTS = {
   evening: [
     { title: "受注反映履歴確認", checked: false, type: "checkbox" },
     { title: "ニッシントーアチャット報告確認", checked: false, type: "checkbox" },
-    { title: "Amazonバッグ発注確認", checked: false, type: "checkbox" },
+    { title: "Amazonバッグ発注確認", value: "", type: "amazonBagOrder" },
     { title: "Amazonバッグ発注サイトを開く T-APO", url: "https://amazonexteu.qualtrics.com/jfe/form/SV_0d1npxtVhWVA6Dc?Q_CHL=qr", type: "link" },
     { title: "翌日物量見込み（バック）：（ ）杯", value: "", type: "text", placeholder: "例：1200杯" }
   ],
@@ -736,7 +740,7 @@ class Saver {
 }
 
 let markFirstLoaded; const firstLoaded = new Promise(r => { markFirstLoaded = r; });
-const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, dutyCollapsed: true, duty: { toiletChecked: false, garbageChecked: false } };
+const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, dutyCollapsed: true, duty: { toiletChecked: false, garbageChecked: false }, amazonBagOrder: '' };
 const MORNING = { date: null, data: null, docUrl: '', checks: {}, loading: false, collapsed: false };
 function mergeRemoteChecks(st, base, remote) {
   if (!base || !remote) return [];
@@ -800,10 +804,12 @@ CL.saver = new Saver('checklist',
   });
 
 function normItem(it, key) {
-  const type = ['text', 'textarea', 'checkbox', 'bullet', 'link'].includes(it?.type) ? it.type : 'text';
+  const isAmazonBagItem = /Amazonバッグ/.test(String(it?.title ?? '')) && /発注/.test(String(it?.title ?? '')) && /確認/.test(String(it?.title ?? ''));
+  const type = isAmazonBagItem ? 'amazonBagOrder' : ['text', 'textarea', 'checkbox', 'bullet', 'link'].includes(it?.type) ? it.type : 'text';
   const o = { type, title: String(it?.title ?? '') };
   if (type === 'checkbox') o.checked = !!it.checked;
   if (type === 'link') o.url = String(it.url ?? '');
+  if (type === 'amazonBagOrder') o.value = String(it.value ?? '');
   if (type === 'text' || type === 'textarea') {
     o.value = String(it.value ?? '');
     const ph = it.placeholder || DEFAULTS[key].find(d => d.title === o.title)?.placeholder;
@@ -832,7 +838,10 @@ function normSections(src, date) {
 }
 function blankOut(secs) {
   const c = clone(secs);
-  for (const k in c) c[k].forEach(it => { if ('value' in it) it.value = ''; if ('checked' in it) it.checked = false; });
+  for (const k in c) c[k].forEach(it => {
+    if ('value' in it) it.value = '';
+    if ('checked' in it) it.checked = false;
+  });
   return c;
 }
 
@@ -1010,10 +1019,80 @@ async function saveMorningTask(key, checked) {
 $('clMorningRefresh').onclick = () => { if (MORNING.date) loadMorning(MORNING.date); };
 $('clMorningCollapse').onclick = () => { MORNING.collapsed = !MORNING.collapsed; renderMorning(); };
 
+const AMAZON_BAG_ORDER_TEXT_KEYS = [
+  'amazonBagOrderText', 'amazonBagOrderContent', 'amazonBagOrderDetail',
+  'bagOrderText', 'amazonBagText', 'amazonBagOrderMessage'
+];
+const AMAZON_BAG_ORDER_OBJECT_KEYS = ['amazonBagOrder', 'amazonBagOrderDetails', 'bagOrder', 'amazonBag'];
+
+function amazonBagOrderText(data) {
+  if (!data || typeof data !== 'object') return '';
+  const eveningItems = Array.isArray(data.sections?.evening) ? data.sections.evening : [];
+  const sectionOrder = eveningItems.find(it =>
+    /Amazonバッグ/.test(String(it?.title ?? '')) &&
+    /発注/.test(String(it?.title ?? '')) &&
+    /確認/.test(String(it?.title ?? '')));
+  if (typeof sectionOrder?.value === 'string' && sectionOrder.value.trim()) return sectionOrder.value.trim();
+  if (typeof sectionOrder?.text === 'string' && sectionOrder.text.trim()) return sectionOrder.text.trim();
+  if (sectionOrder?.checked === true) return '発注済';
+  for (const key of AMAZON_BAG_ORDER_TEXT_KEYS) {
+    if (typeof data[key] === 'string' && data[key].trim()) return data[key].trim();
+  }
+
+  let order = null;
+  for (const key of AMAZON_BAG_ORDER_OBJECT_KEYS) {
+    if (typeof data[key] === 'string' && data[key].trim()) return data[key].trim();
+    if (data[key] && typeof data[key] === 'object') { order = data[key]; break; }
+  }
+  if (!order) {
+    const nested = data.amazon || data.amazonOrder;
+    if (nested && typeof nested === 'object') order = nested;
+  }
+  if (!order) {
+    const topLevelKeys = [
+      'pickupBagCount', 'bagCount', 'bags', 'pickupBags', 'collectionBagCount', 'collectionBags',
+      'labels', 'labelTypes', 'label', 'labelCount',
+      'deliveryDate', 'preferredDeliveryDate', 'desiredDeliveryDate', 'deliveryPreferredDate', 'arrivalDate',
+      'orderStatus', 'status', 'amazonBagOrderStatus'
+    ];
+    if (topLevelKeys.some(key => data[key] != null)) order = data;
+  }
+  if (!order) return '';
+  for (const key of ['text', 'content', 'detail', 'description', 'summary']) {
+    if (typeof order[key] === 'string' && order[key].trim()) return order[key].trim();
+  }
+
+  const pick = (obj, keys) => {
+    for (const key of keys) {
+      if (obj[key] != null && String(obj[key]).trim()) return String(obj[key]).trim();
+    }
+    return '';
+  };
+  const count = pick(order, ['pickupBagCount', 'bagCount', 'bags', 'pickupBags', 'collectionBagCount', 'collectionBags']);
+  const labels = pick(order, ['labels', 'labelTypes', 'label', 'labelCount']);
+  const deliveryDate = pick(order, ['deliveryDate', 'preferredDeliveryDate', 'desiredDeliveryDate', 'deliveryPreferredDate', 'arrivalDate']);
+  const status = pick(order, ['orderStatus', 'status', 'amazonBagOrderStatus']);
+  const parts = [];
+  if (count) parts.push(`集荷バッグ ${count}枚`);
+  if (labels) {
+    if (typeof order.labels === 'object' && !Array.isArray(order.labels)) {
+      const labelParts = Object.entries(order.labels).filter(([, v]) => v != null && String(v).trim())
+        .map(([k, v]) => `${k} ${v}枚`);
+      parts.push(`ラベル ${labelParts.length ? labelParts.join(' / ') : String(labels)}`);
+    } else {
+      parts.push(/^なし$/u.test(String(labels).trim()) ? 'ラベル なし' : `ラベル ${String(labels)}`);
+    }
+  }
+  if (deliveryDate) parts.push(`配達希望日: ${deliveryDate}`);
+  if (status) parts.push(`発注ステータス: ${status}`);
+  return parts.join(' / ');
+}
+
 function clLoad(date) {
   if (CL.unsub) CL.unsub();
   if (MORNING.date !== date) MORNING.checks = {};
   CL.date = date; CL.state = null; CL.pendingRemote = null; CL.collapsed = {};
+  CL.amazonBagOrder = '';
   CL.duty = { toiletChecked: false, garbageChecked: false };
   loadMorning(date);
   if (STAFF.started) watchStaffDone(date);
@@ -1023,15 +1102,23 @@ function clLoad(date) {
     if (CL.date !== date || snap.metadata.hasPendingWrites) return;
     if (snap.exists()) {
       const d = snap.data();
+      CL.amazonBagOrder = amazonBagOrderText(d);
       MORNING.checks = d.morningChecks && typeof d.morningChecks === 'object' ? { ...d.morningChecks } : {};
       CL.duty = { toiletChecked: !!d.toiletChecked, garbageChecked: !!d.garbageChecked };
       renderDutyBox();
       renderMorning();
-      if (CL.state && d.updatedBy === CLIENT_ID && CL.written.includes(JSON.stringify(normSections(d.sections, date)))) { CL.lateRemote = null; return; }
+      if (CL.state && d.updatedBy === CLIENT_ID && CL.written.includes(JSON.stringify(normSections(d.sections, date)))) {
+        CL.lateRemote = null;
+        if (!isTyping('tab-checklist')) renderChecklist();
+        return;
+      }
       const st = { date, sections: normSections(d.sections, date), frozenChecked: !!d.frozenChecked };
       const json = JSON.stringify(st);
       if (!CL.state) { clApply(st, false); return; }
-      if (json === CL.saver.savedJSON || json === JSON.stringify(CL.state)) return;
+      if (json === CL.saver.savedJSON || json === JSON.stringify(CL.state)) {
+        if (!isTyping('tab-checklist')) renderChecklist();
+        return;
+      }
       if (CL.saver.dirty) { if (CL.saver.busy) CL.lateRemote = st; return; }
       CL.lateRemote = null;
       if (activeTab === 'checklist' && isTyping('tab-checklist')) { CL.pendingRemote = st; setStatus('checklist', 'pending'); return; }
@@ -1135,6 +1222,12 @@ $('clOpenAllBtn').onclick = () => {
 };
 
 function clItemView(key, it, i) {
+  if (it.type === 'amazonBagOrder') {
+    const text = String(CL.amazonBagOrder || '').trim();
+    return h('div', { class: 'amazon-order' + (text ? '' : ' is-empty') },
+      h('span', { class: 'amazon-order-title' }, it.title || 'Amazonバッグ発注確認'),
+      h('span', { class: 'amazon-order-value' }, text || '未発注（またはメール未受信）'));
+  }
   if (it.type === 'checkbox') {
     return h('label', { class: 'check' + (it.checked ? ' is-on' : '') },
       h('input', { type: 'checkbox', checked: !!it.checked, onchange: e => { it.checked = e.target.checked; clTouched(); renderChecklist(); } }),
@@ -1161,6 +1254,12 @@ function clItemView(key, it, i) {
 }
 
 function clItemEdit(key, it, i, n) {
+  if (it.type === 'amazonBagOrder') {
+    return h('div', { class: 'eitem' },
+      h('div', { class: 'eitem-main' },
+        h('span', { class: 'type-chip t-amazon' }, 'GAS／Firestore連携'),
+        h('span', { class: 'muted small' }, it.title || 'Amazonバッグ発注確認')));
+  }
   const title = h('input', { type: 'text', class: 'title-in', placeholder: '項目名', value: it.title || '', 'aria-label': '項目名' });
   title.addEventListener('input', e => { it.title = e.target.value; clTouched(); });
   const extra = [];
