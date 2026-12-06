@@ -17,3 +17,11 @@ test('stock out API accepts an optional login token', () => {
   assert.match(lzRun[0], /if \(user\) idToken = await user\.getIdToken\(\);/);
   assert.match(lzRun[0], /JSON\.stringify\(\{ idToken, sheetId, fn, args \}\)/);
 });
+
+test('stock out can be undone and records the created sheet rows', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  assert.match(source, /↩ 出庫を戻す/);
+  assert.match(source, /async function teishaUndo\(orderNo\)/);
+  assert.match(source, /'deleteManualOut'/);
+  assert.match(source, /rows: createdRows/);
+});
