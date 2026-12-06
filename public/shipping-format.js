@@ -179,6 +179,7 @@ window.onStockModeChange = () => {
     : '有在庫モード：在庫引当て・zaico出庫指示を行います（初期値）';
   invalidateStockAllocation();   // 戻したときに引当てを計算し直す
   updateButtons();
+  if (!ns) scheduleAutoPick();   // 有在庫モードに戻したらピック数を自動で算出
 };
 let stockAllocationReady = false;
 let stockAllocationStale = true;
@@ -338,6 +339,7 @@ function getAllSagawaRows() { return uploadedFiles.filter(f => f.type === 'sagaw
 function updateAccumulatedData(dataChanged) {
   if (dataChanged && pickGroups.length > 0) pickStale = true;
   if (dataChanged) invalidateStockAllocation();
+  if (dataChanged) scheduleAutoPick();
   applyOrderSort();
   renderSources();
   renderOrderSection();
@@ -388,9 +390,8 @@ function updateButtons() {
   }
   setBtn('yamatoBtn', hasOrder && (yCount > 0 || okiConvertible), 'yamatoHint', yHint);
   setBtn('ehidenBtn', hasOrder && sCount > 0, 'sagawaHint', !hasOrder ? '受注CSVが必要です' : (!sCount ? '佐川CSVが必要です' : (okiOn && okiCount ? `沖縄 ${okiCount}件はヤマトへ` : '')));
-  setBtn('calcPickBtn', hasOrder && !nonStock, 'calcHint', nonStock ? '無在庫モードでは使いません' : hasOrder ? (pickStale ? '受注が変わったので再計算してください' : '') : '受注CSVが必要です');
   const canSend = !nonStock && pickGroups.length > 0 && !pickStale;
-  setBtn('zaicoBtn', canSend, 'zaicoHint', canSend ? `${pickGroups.filter(g => g.barcode && g.shelfNumber).length}明細` : nonStock ? '無在庫モードでは使いません' : '先にピック数を算出してください');
+  setBtn('zaicoBtn', canSend, 'zaicoHint', canSend ? `${pickGroups.filter(g => g.barcode && g.shelfNumber).length}明細` : nonStock ? '無在庫モードでは使いません' : !hasOrder ? '受注CSVが必要です' : (pickMeta && !pickStale && !pickGroups.length && !activeActionLocks.has('calcPickBtn')) ? 'ピック対象がありません' : 'ピック数を計算しています…');
 }
 function setBtn(id, enabled, hintId, hint) {
   const button = document.getElementById(id);
@@ -495,6 +496,8 @@ function orderPriorityMetrics(rows, masterMap) {
 
   let pickCount = 0;
   let materialSize = 0;
+  const items = new Map();   // 商品ごとのピック数（全体のピック数の集計に使う）
+  const addItem = (key, n) => { if (key) items.set(key, (items.get(key) || 0) + n); };
   rows.forEach(r => {
     const k = parseKoban(r[COL.KOBAN]);
     if (k && k.sub === '0' && parentKeys.has(cleanOrderNoNormalized(r[COL.ORDER]) + '|' + k.main)) return;
@@ -502,20 +505,62 @@ function orderPriorityMetrics(rows, masterMap) {
     const sku = r[COL.SKU] !== undefined ? String(r[COL.SKU]).trim() : '';
     const m = sku ? masterMap.get(sku) : null;
     if (m && m.isSet && Array.isArray(m.components) && m.components.length) {
-      m.components.forEach(c => { pickCount += qty * (Number(c.qty) || 1); });
+      m.components.forEach(c => {
+        const n = qty * (Number(c.qty) || 1);
+        pickCount += n;
+        addItem(String(c.barcode || c.productName || '').trim() || ('SET:' + sku), n);
+      });
     } else {
-      pickCount += qty * (m ? (Number(m.multiplier) || 1) : 1);
+      const n = qty * (m ? (Number(m.multiplier) || 1) : 1);
+      pickCount += n;
+      addItem(String((m && m.barcode) || sku || r[COL.ITEM] || '').trim(), n);
     }
     if (m && m.material) {
       const size = Number(packMaterialSize[String(m.material).trim()]) || 0;
       if (size > materialSize) materialSize = size;
     }
   });
-  return { pickCount, materialSize };
+  return { pickCount, materialSize, items };
+}
+
+// 全注文を通した商品ごとのピック数（その日の受注データ全体で、その商品を何個ピックするか）
+function buildGlobalPickTotals(masterMap) {
+  const byOrder = new Map();
+  getAllOrderRows().forEach(r => {
+    const no = cleanOrderNoNormalized(r[COL.ORDER]);
+    if (stockHoldSet.has(no)) return;   // 欠品保留・出荷保留の注文は出荷しないので数えない
+    if (!byOrder.has(no)) byOrder.set(no, []);
+    byOrder.get(no).push(r);
+  });
+  const totals = new Map();
+  byOrder.forEach(rows => {
+    orderPriorityMetrics(rows, masterMap).items.forEach((n, k) => totals.set(k, (totals.get(k) || 0) + n));
+  });
+  return totals;
+}
+
+// 注文に並べ替え用の値をつける：いちばんよく出る商品の全体ピック数、その商品、注文のピック数、資材サイズ
+function setPriorityFields(obj, rows, masterMap, totals) {
+  const metrics = orderPriorityMetrics(rows, masterMap);
+  let topTotal = 0, topKey = '';
+  metrics.items.forEach((n, k) => {
+    const t = totals.get(k) || 0;
+    if (t > topTotal || (t === topTotal && k < topKey)) { topTotal = t; topKey = k; }
+  });
+  obj.globalPickTotal = topTotal;
+  obj.globalPickKey = topKey;
+  obj.pickCount = metrics.pickCount;
+  obj.materialSize = metrics.materialSize;
+  return obj;
 }
 
 function comparePriorityOrder(a, b) {
   if (!priorityOrderSort) return compareShopOrder(a, b);
+  // 全体のピック数が多い商品を含む注文を先に。同じ商品の注文はまとめて並べる
+  const ga = Number(a.globalPickTotal) || 0, gb = Number(b.globalPickTotal) || 0;
+  if (ga !== gb) return gb - ga;
+  const ka = String(a.globalPickKey || ''), kb = String(b.globalPickKey || '');
+  if (ka !== kb) return ka < kb ? -1 : 1;
   const pa = Number(a.pickCount) || 0, pb = Number(b.pickCount) || 0;
   if (pa !== pb) return pb - pa;
   const ma = Number(a.materialSize) || 0, mb = Number(b.materialSize) || 0;
@@ -541,6 +586,7 @@ function getOrderNosInSheetOrder() {
   const shopMap = getOrderShopMap();
   const kindMap = getOrderKindMap();
   const masterMap = masterMapCache || new Map();
+  const totals = priorityOrderSort ? buildGlobalPickTotals(masterMap) : new Map();
   return Array.from(shopMap.entries())
     .map(([no, shop], originalIndex) => {
       let orderDateMs = null;
@@ -551,16 +597,13 @@ function getOrderNosInSheetOrder() {
         const ms = getOrderDateMs(r);
         if (ms != null && (orderDateMs == null || ms < orderDateMs)) orderDateMs = ms;
       });
-      const metrics = orderPriorityMetrics(rows, masterMap);
-      return {
+      return setPriorityFields({
         no,
         shop,
         kind: kindMap.get(no) || 'other',
         orderDateMs,
-        pickCount: metrics.pickCount,
-        materialSize: metrics.materialSize,
         originalIndex
-      };
+      }, rows, masterMap, totals);
     })
     .sort(comparePriorityOrder)
     .map(o => o.no);
@@ -627,7 +670,7 @@ window.togglePriorityOrderSort = async () => {
   applyOrderSort();
   renderOrderSection();
   renderCheckSection();
-  toast(priorityOrderSort ? 'ピック数・資材が大きい順に並べました' : 'ピック数・資材順を解除しました');
+  toast(priorityOrderSort ? '全体のピック数が多い商品の注文から並べました' : '全体ピック数順を解除しました');
 };
 
 function applyOrderSort() {
@@ -640,11 +683,17 @@ function applyOrderSort() {
       groups.get(no).push(row);
     });
     const arr = Array.from(groups.values());
+    const prio = new Map();
+    if (priorityOrderSort) {
+      const masterMap = masterMapCache || new Map();
+      const totals = buildGlobalPickTotals(masterMap);
+      arr.forEach(g => prio.set(g, setPriorityFields({}, g, masterMap, totals)));
+    }
     arr.sort((a, b) => {
       if (priorityOrderSort) {
-        const masterMap = masterMapCache || new Map();
-        const am = orderPriorityMetrics(a, masterMap);
-        const bm = orderPriorityMetrics(b, masterMap);
+        const am = prio.get(a), bm = prio.get(b);
+        if (am.globalPickTotal !== bm.globalPickTotal) return bm.globalPickTotal - am.globalPickTotal;
+        if (am.globalPickKey !== bm.globalPickKey) return am.globalPickKey < bm.globalPickKey ? -1 : 1;
         if (am.pickCount !== bm.pickCount) return bm.pickCount - am.pickCount;
         if (am.materialSize !== bm.materialSize) return bm.materialSize - am.materialSize;
       }
@@ -1056,10 +1105,38 @@ function groupHasIssue(g) {
   return g.unregistered || !g.shelfNumber || !g.barcode || g.shelfConflict;
 }
 
-window.processOrderPickCalculation = () => withActionLock('calcPickBtn', '引き当て中…', async () => {
-  if (isNonStockMode()) { alert('無在庫モードでは、ピック数の算出は使いません。'); return; }
+// ピック数は受注CSVを読み込んだとき（受注・マスタが変わったとき）に自動で算出する
+let autoPickTimer = null;
+let autoPickPending = false;
+function scheduleAutoPick() {
+  clearTimeout(autoPickTimer);
+  autoPickTimer = setTimeout(runAutoPick, 300);   // 複数ファイルをまとめて読み込んだときは1回だけ計算する
+}
+// 商品マスタを保存・削除したあとに呼ぶ：引当てとピック数を新しいマスタで計算し直す
+function onMasterChanged() {
+  masterMapCache = null;
+  invalidateStockAllocation();
+  if (getAllOrderRows().length) {
+    if (pickGroups.length) pickStale = true;
+    scheduleAutoPick();
+  }
+  updateButtons();
+}
+async function runAutoPick() {
+  if (isNonStockMode() || !getAllOrderRows().length) return;
+  if (activeActionLocks.has('calcPickBtn')) { autoPickPending = true; return; }   // 計算中なら、終わってからもう一度
+  await window.processOrderPickCalculation({ auto: true });
+  // 引当てが終わったので、欠品保留を除いた全体ピック数で並べ直す
+  if (priorityOrderSort) { applyOrderSort(); renderOrderSection(); renderCheckSection(); }
+  updateButtons();   // 計算が終わった状態でボタンの表示を直す
+  if (autoPickPending) { autoPickPending = false; scheduleAutoPick(); }
+}
+
+window.processOrderPickCalculation = (opts = {}) => withActionLock('calcPickBtn', '引き当て中…', async () => {
+  const auto = !!opts.auto;
+  if (isNonStockMode()) { if (!auto) alert('無在庫モードでは、ピック数の算出は使いません。'); return; }
   let allOrders = getAllOrderRows();
-  if (!allOrders.length) { alert('受注データが読み込まれていません。'); return; }
+  if (!allOrders.length) { if (!auto) alert('受注データが読み込まれていません。'); return; }
   if (!await safeEnsureStockAllocation()) return;
   allOrders = allOrders.filter(r => !stockHoldSet.has(cleanOrderNoNormalized(r[COL.ORDER])));
   if (!allOrders.length) {
@@ -1139,7 +1216,7 @@ window.processOrderPickCalculation = () => withActionLock('calcPickBtn', '引き
     sortPickGroups();
     renderPickSection();
     updateButtons();
-    document.getElementById('pickSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!auto) document.getElementById('pickSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (err) {
     console.error(err);
     const pickResultArea = document.getElementById('pickResultArea');
@@ -1214,7 +1291,7 @@ function renderPickSection() {
   const issues = pickGroups.filter(groupHasIssue).length;
 
   let html = '';
-  if (pickStale) html += `<div class="notice warn" style="margin-bottom:12px">受注CSVが変わりました。「ピック数を算出」をもう一度押してください。</div>`;
+  if (pickStale) html += `<div class="notice warn" style="margin-bottom:12px">受注CSVまたは商品マスタが変わったので、ピック数を計算し直しています…</div>`;
   html += `<div class="toolbar"><div class="stats">
       <span class="stat">ピック行 <b>${pickGroups.length}</b></span>
       <span class="stat">ピック数合計 <b>${totalPick}</b></span>
@@ -1454,7 +1531,7 @@ window.saveAllOrderPickItems = async () => {
 window.sendToZaico = () => withActionLock('zaicoBtn', '送信中…', async () => {
   if (isNonStockMode()) { alert('無在庫モードでは、zaico出庫指示は送れません。'); return; }
   if (!await safeEnsureStockAllocation()) return;
-  if (!pickGroups.length || pickStale) { alert('先に「ピック数を算出」を押してください。'); return; }
+  if (!pickGroups.length || pickStale) { alert('ピック数を計算しています。終わってからもう一度押してください。'); if (!activeActionLocks.has('calcPickBtn')) scheduleAutoPick(); return; }
   const inputEl = document.getElementById('customerNameInput');
   const customerName = (inputEl ? inputEl.value.trim() : '') || '自己配';
 
@@ -2213,6 +2290,7 @@ window.linkNotSentFromZaico = (logId, idx) => {
           }, { merge: true });
         }
         const items = log.items.map((y, k) => k === idx ? { ...y, barcode: x.code, shelfNumber: shelf, reason: 'zaicoから商品マスタに登録済み。「未登録分だけzaicoに送る」で送れます' } : y);
+        onMasterChanged();
         await patchZaicoLog(logId, { items });
         renderZaicoLogs();
         toast('商品マスタに登録しました');
@@ -2296,6 +2374,7 @@ window.registerFromZaicoInv = async (k) => {
     masterMapCache = null; await setDoc(doc(db, 'product_masters', sku), data, { merge: true });
     zaicoInvMasters = [...zaicoInvMasters.filter(m => (m.skuCode || m.id) !== sku), { id: sku, ...data }];
     renderZaicoInvTable();
+    onMasterChanged();
     toast(`SKU ${sku} を登録しました`);
   } catch (err) {
     console.error(err);
@@ -2433,13 +2512,12 @@ window.saveSetMaster = async () => {
   try {
     masterMapCache = null; invalidateStockAllocation(); await setDoc(doc(db, 'product_masters', sku), data);
     masterItemsCache = [...masterItemsCache.filter(it => (it.skuCode || it.id) !== sku), { id: sku, ...data }];
-    if (pickGroups.length) pickStale = true; // 計算済みのピックは算出し直しが必要
+    onMasterChanged(); // 引当てとピック数を自動で算出し直す
     updateButtons();
     clearSetForm();
     renderSetList();
     renderMasterTable(masterItemsCache);
     toast(`セット品「${data.productName}」を保存しました`);
-    if (pickGroups.length) alert('保存しました。\n出荷処理タブでは「ピック数を算出」をもう一度押してください（セットの中身で計算し直します）。');
   } catch (err) {
     console.error(err);
     alert('保存できませんでした：' + err.message);
@@ -2464,6 +2542,7 @@ window.deleteSetMaster = async (sku) => {
     masterMapCache = null; await deleteDoc(doc(db, 'product_masters', sku));
     masterItemsCache = masterItemsCache.filter(it => (it.skuCode || it.id) !== sku);
     renderSetList();
+    onMasterChanged();
     toast('削除しました');
   } catch (err) { alert('削除できませんでした：' + err.message); }
 };
@@ -3757,12 +3836,11 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
   // ショップ順に並べる（送り状出力と検品シートの基準）
   const kindMap = getOrderKindMap();
   const groups = Array.from(orderGroupMap.values());
+  const pickTotals = priorityOrderSort ? buildGlobalPickTotals(masterMap) : new Map();
   groups.forEach((g, i) => {
     g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other';
     g.originalIndex = i;
-    const metrics = orderPriorityMetrics(g.rows, masterMap);
-    g.pickCount = metrics.pickCount;
-    g.materialSize = metrics.materialSize;
+    setPriorityFields(g, g.rows, masterMap, pickTotals);
   });
   groups.sort(comparePriorityOrder);
   // 「1/5」の数え方：ショップごとにネコポスと通常配送をまたいで連番にする
@@ -3802,7 +3880,7 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
   }
   if (unregNames.length) {
     const list = unregNames.slice(0, 15).map(n => '・' + n).join('\n') + (unregNames.length > 15 ? `\n…ほか ${unregNames.length - 15} 件` : '');
-    if (!(await askInPrintWin(printWin, `次の ${unregNames.length} 商品は商品マスタに登録されていないため、梱包くんではバーコードで照合できません（目視確認になります）。\n\n${list}\n\n先に「ピック数を算出」→ 商品マスタに登録（zaicoから選ぶ など）してから印刷すると、バーコードで照合できます。`))) {
+    if (!(await askInPrintWin(printWin, `次の ${unregNames.length} 商品は商品マスタに登録されていないため、梱包くんではバーコードで照合できません（目視確認になります）。\n\n${list}\n\n先に出荷処理タブのピック数の一覧から商品マスタに登録（zaicoから選ぶ など）してから印刷すると、バーコードで照合できます。`))) {
       printWin.close();
       return;
     }
@@ -3907,12 +3985,11 @@ async function printNonStockSheet() {
   });
   const kindMap = getOrderKindMap();
   const groups = Array.from(map.values());
+  const pickTotals = priorityOrderSort ? buildGlobalPickTotals(masterMap) : new Map();
   groups.forEach((g, i) => {
     g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other';
     g.originalIndex = i;
-    const metrics = orderPriorityMetrics(g.rows, masterMap);
-    g.pickCount = metrics.pickCount;
-    g.materialSize = metrics.materialSize;
+    setPriorityFields(g, g.rows, masterMap, pickTotals);
   });
   groups.sort(comparePriorityOrder);   // 通常の検品シート・送り状CSVと完全に同じ出力順
 
@@ -4117,6 +4194,7 @@ window.updateMaster = async (i) => {
     masterMapCache = null; await setDoc(doc(db, "product_masters", m.skuCode), { ...m, updatedAt: new Date() }, { merge: true });
     const cached = masterItemsCache.find(it => (it.skuCode || it.id) === m.skuCode);
     if (cached) Object.assign(cached, m);
+    onMasterChanged();
     toast('保存しました');
   } catch (e) { alert('保存できませんでした：' + e.message); }
 };
@@ -4128,6 +4206,7 @@ window.deleteMaster = async (i) => {
     masterMapCache = null; await deleteDoc(doc(db, "product_masters", m.skuCode));
     masterItemsCache = masterItemsCache.filter(it => (it.skuCode || it.id) !== m.skuCode);
     filterMasterTable();
+    onMasterChanged();
     toast('削除しました');
   } catch (e) { alert('削除できませんでした：' + e.message); }
 };
@@ -4143,6 +4222,7 @@ window.saveAllMasters = async () => {
       count++;
     } catch (e) { console.error(e); }
   }
+  if (count) onMasterChanged();
   alert(`${count} 件のマスタを保存しました。`);
   loadMasterItems();
 };
@@ -4365,11 +4445,13 @@ window.commitBulk = async () => {
       done += Math.min(400, targets.length - i);
       if (btn) btn.textContent = `登録しています… ${done}/${targets.length}`;
     }
+    onMasterChanged();
     alert(`${done} 件を商品マスタに登録しました。`);
     clearBulk();
     loadMasterItems();
   } catch (e) {
     console.error(e);
+    if (done) onMasterChanged();
     alert(`途中で止まりました（${done} 件までは登録済み）：${e.message}\nもう一度「内容を確認する」からやり直してください。`);
     await loadMasterItems();
     previewBulk(true);
