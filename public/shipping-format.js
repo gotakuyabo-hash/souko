@@ -190,7 +190,7 @@ let stockHoldAlerts = [];
 const activeActionLocks = new Set();
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
-let orderSortState = { col: 'orderDate', asc: true };
+let orderSortState = { col: 'shipType', asc: true };
 let priorityOrderSort = false;
 let masterItemsCache = [];
 let masterRendered = [];
@@ -312,7 +312,7 @@ window.resetAllData = () => {
   uploadedFiles = [];
   pickGroups = []; pickMeta = null; pickStale = false;
   invalidateStockAllocation();
-  orderSortState = { col: 'orderDate', asc: true };
+  orderSortState = { col: 'shipType', asc: true };
   priorityOrderSort = false;
   const sortPriority = document.getElementById('sortPriority');
   if (sortPriority) sortPriority.classList.remove('on');
@@ -474,24 +474,118 @@ function getOrderKindMap() {
   typeOverrides.forEach((t, n) => map.set(n, NEKOPOS_TYPES.has(t) ? 'nekopos' : 'other'));
   return map;
 }
+
+const SHIP_TYPE_NAMES = {
+  'A': 'ネコポス',
+  '7': 'ネコポス（ゆうパケット）',
+  '0': '宅急便',
+  '1': 'EAZY',
+  '8': '宅急便コンパクト',
+  '2': 'コレクト',
+  '3': 'クロネコゆうメール',
+  '4': 'タイム',
+  '5': '着払い',
+  '6': '発払い（複数口）',
+  '9': 'コンパクトコレクト',
+  'SAGAWA': '佐川'
+};
+const SHIP_TYPE_RANK = {
+  'A': 10, '7': 11,
+  '0': 20, '8': 21, '1': 22, '9': 23, '2': 24, '3': 25, '4': 26, '5': 27, '6': 28,
+  'SAGAWA': 30
+};
+
+function getOrderShipTypeMap() {
+  const map = new Map();
+  const ids = getOrderUniqueIds();
+  const yTemplate = getAllYamatoRows().find(r => /^[0-9A-Z]$/.test(String(r[1] || '').trim())) || null;
+  getAllYamatoRows().forEach(r => {
+    const rawType = String(r[B2.TYPE] || '').trim().toUpperCase();
+    const type = /^[0-9A-Z]$/.test(rawType) ? rawType : '';
+    r.forEach(c => {
+      const n = cleanOrderNoNormalized(c);
+      if (!n || !ids.has(n) || map.has(n) || !type) return;
+      map.set(n, typeOverrides.has(n) && !NEKOPOS_TYPES.has(type) ? String(typeOverrides.get(n)).trim().toUpperCase() : type);
+    });
+  });
+
+  const oki = getOkiSettings();
+  const okiNos = getOkinawaOrderNos();
+  getAllSagawaRows().forEach(r => {
+    let no = '';
+    r.forEach(c => {
+      const n = cleanOrderNoNormalized(c);
+      if (!no && n && ids.has(n)) no = n;
+    });
+    if (!no || map.has(no)) return;
+    if (oki.enabled && okiNos.has(no)) {
+      const type = oki.invoiceType !== 'auto'
+        ? oki.invoiceType
+        : (yTemplate ? String(yTemplate[B2.TYPE] || '').trim().toUpperCase() : '0') || '0';
+      map.set(no, String(typeOverrides.get(no) || type).trim().toUpperCase());
+    } else {
+      map.set(no, 'SAGAWA');
+    }
+  });
+  typeOverrides.forEach((type, no) => {
+    if (!map.has(no) || !NEKOPOS_TYPES.has(String(map.get(no)).trim().toUpperCase())) {
+      map.set(no, String(type).trim().toUpperCase());
+    }
+  });
+  return map;
+}
+
+function shipTypeName(type) {
+  const key = String(type || '').trim().toUpperCase();
+  return SHIP_TYPE_NAMES[key] || (key ? '種類' + key : '未設定');
+}
+
+function compareShipTypes(typeA, typeB) {
+  const a = String(typeA || '').trim().toUpperCase();
+  const b = String(typeB || '').trim().toUpperCase();
+  const rankA = SHIP_TYPE_RANK[a] || 500;
+  const rankB = SHIP_TYPE_RANK[b] || 500;
+  if (rankA !== rankB) return rankA - rankB;
+  if (rankA === 500) {
+    if (a !== b) return shipTypeName(a).localeCompare(shipTypeName(b), 'ja', { numeric: true });
+  } else if (a !== b) {
+    return a.localeCompare(b, 'ja', { numeric: true });
+  }
+  return 0;
+}
+
 function compareShopOrder(a, b) {
-  const ka = a.kind === 'nekopos' ? 0 : 1, kb = b.kind === 'nekopos' ? 0 : 1;
-  if (ka !== kb) return ka - kb;
+  const shipCmp = compareShipTypes(a.shipType, b.shipType);
+  if (shipCmp) return shipCmp;
+  const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
+  if (da !== db) return da - db;
+  const ma = Number(a.materialSize) || 0, mb = Number(b.materialSize) || 0;
+  if (ma !== mb) return mb - ma;
+  const pa = Number(a.pickCount) || 0, pb = Number(b.pickCount) || 0;
+  if (pa !== pb) return pb - pa;
+  const na = String(a.productName || '').trim(), nb = String(b.productName || '').trim();
+  if (na !== nb) {
+    if (!na && nb) return 1;
+    if (na && !nb) return -1;
+    const nameCmp = na.localeCompare(nb, 'ja', { numeric: true });
+    if (nameCmp) return nameCmp;
+  }
   const sa = String(a.shop || '').trim(), sb = String(b.shop || '').trim();
   if (!sa && sb) return 1;
   if (sa && !sb) return -1;
   const shopCmp = sa.localeCompare(sb, 'ja', { numeric: true });
   if (shopCmp) return shopCmp;
-  const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
-  if (da !== db) return da - db;
   return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
 }
 
 function orderPriorityMetrics(rows, masterMap) {
   const parentKeys = new Set();
+  const productNames = [];
   rows.forEach(r => {
     const k = parseKoban(r[COL.KOBAN]);
     if (k && k.sub !== '0') parentKeys.add(cleanOrderNoNormalized(r[COL.ORDER]) + '|' + k.main);
+    const itemName = String(r[COL.ITEM] || '').trim();
+    if (itemName) productNames.push(itemName);
   });
 
   let pickCount = 0;
@@ -520,7 +614,8 @@ function orderPriorityMetrics(rows, masterMap) {
       if (size > materialSize) materialSize = size;
     }
   });
-  return { pickCount, materialSize, items };
+  productNames.sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
+  return { pickCount, materialSize, items, productName: productNames[0] || '' };
 }
 
 // 全注文を通した商品ごとのピック数（その日の受注データ全体で、その商品を何個ピックするか）
@@ -551,6 +646,7 @@ function setPriorityFields(obj, rows, masterMap, totals) {
   obj.globalPickKey = topKey;
   obj.pickCount = metrics.pickCount;
   obj.materialSize = metrics.materialSize;
+  obj.productName = metrics.productName;
   return obj;
 }
 
@@ -585,6 +681,7 @@ function getOrderShopMap() {
 function getOrderNosInSheetOrder() {
   const shopMap = getOrderShopMap();
   const kindMap = getOrderKindMap();
+  const shipTypeMap = getOrderShipTypeMap();
   const masterMap = masterMapCache || new Map();
   const totals = priorityOrderSort ? buildGlobalPickTotals(masterMap) : new Map();
   return Array.from(shopMap.entries())
@@ -601,6 +698,7 @@ function getOrderNosInSheetOrder() {
         no,
         shop,
         kind: kindMap.get(no) || 'other',
+        shipType: shipTypeMap.get(no) || '',
         orderDateMs,
         originalIndex
       }, rows, masterMap, totals);
@@ -636,13 +734,10 @@ function renderOrderSection() {
   }
   document.getElementById('shipNotice').innerHTML = notice;
 
-  ['sortAB', 'sortAF'].forEach(id => document.getElementById(id)?.classList.remove('on'));
+  ['sortAB'].forEach(id => document.getElementById(id)?.classList.remove('on'));
   if (orderSortState.col === 27) document.getElementById('sortAB')?.classList.add('on');
-  if (orderSortState.col === 31) document.getElementById('sortAF')?.classList.add('on');
   const sortAB = document.getElementById('sortAB');
-  const sortAF = document.getElementById('sortAF');
   if (sortAB) sortAB.textContent = 'AB列（メモ1）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
-  if (sortAF) sortAF.textContent = 'AF列（商品名）' + (orderSortState.col === 31 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
 
   renderOrderPreview();
   renderCheckSection();
@@ -651,8 +746,20 @@ function renderOrderSection() {
 window.sortOrderRowsByCol = (colIndex) => {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   if (!orderFiles.length) return;
+  priorityOrderSort = false;
+  const sortPriority = document.getElementById('sortPriority');
+  if (sortPriority) sortPriority.classList.remove('on');
   if (orderSortState.col === colIndex) orderSortState.asc = !orderSortState.asc;
   else { orderSortState.col = colIndex; orderSortState.asc = true; }
+  applyOrderSort();
+  renderOrderSection();
+};
+
+window.sortOrderRowsByShipType = () => {
+  const orderFiles = uploadedFiles.filter(f => f.type === 'order');
+  if (!orderFiles.length) return;
+  if (orderSortState.col === 'shipType') orderSortState.asc = !orderSortState.asc;
+  else { orderSortState.col = 'shipType'; orderSortState.asc = true; }
   applyOrderSort();
   renderOrderSection();
 };
@@ -675,6 +782,7 @@ window.togglePriorityOrderSort = async () => {
 
 function applyOrderSort() {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
+  const shipTypeMap = getOrderShipTypeMap();
   orderFiles.forEach(file => {
     const groups = new Map();
     file.rows.forEach(row => {
@@ -684,11 +792,9 @@ function applyOrderSort() {
     });
     const arr = Array.from(groups.values());
     const prio = new Map();
-    if (priorityOrderSort) {
-      const masterMap = masterMapCache || new Map();
-      const totals = buildGlobalPickTotals(masterMap);
-      arr.forEach(g => prio.set(g, setPriorityFields({}, g, masterMap, totals)));
-    }
+    const masterMap = masterMapCache || new Map();
+    const totals = priorityOrderSort ? buildGlobalPickTotals(masterMap) : new Map();
+    arr.forEach(g => prio.set(g, setPriorityFields({}, g, masterMap, totals)));
     arr.sort((a, b) => {
       if (priorityOrderSort) {
         const am = prio.get(a), bm = prio.get(b);
@@ -703,6 +809,12 @@ function applyOrderSort() {
         const c = va.localeCompare(vb, 'ja', { numeric: true });
         if (c !== 0) return orderSortState.asc ? c : -c;
       }
+      if (!priorityOrderSort && orderSortState.col === 'shipType') {
+        const noA = cleanOrderNoNormalized(a[0][COL.ORDER]);
+        const noB = cleanOrderNoNormalized(b[0][COL.ORDER]);
+        const shipCmp = compareShipTypes(shipTypeMap.get(noA) || '', shipTypeMap.get(noB) || '');
+        if (shipCmp) return shipCmp;
+      }
       const dateIdx = findOrderDateHeaderIndex(file.header);
       if (dateIdx >= 0) {
         const da = parseOrderDateMs(a[0][dateIdx]);
@@ -710,6 +822,20 @@ function applyOrderSort() {
         if (da == null && db != null) return 1;
         if (da != null && db == null) return -1;
         if (da != null && db != null && da !== db) return da - db;
+      }
+      if (!priorityOrderSort) {
+        const am = prio.get(a), bm = prio.get(b);
+        const ma = Number(am.materialSize) || 0, mb = Number(bm.materialSize) || 0;
+        if (ma !== mb) return mb - ma;
+        const pa = Number(am.pickCount) || 0, pb = Number(bm.pickCount) || 0;
+        if (pa !== pb) return pb - pa;
+        const na = String(am.productName || '').trim(), nb = String(bm.productName || '').trim();
+        if (na !== nb) {
+          if (!na && nb) return 1;
+          if (na && !nb) return -1;
+          const c = na.localeCompare(nb, 'ja', { numeric: true });
+          if (c) return c;
+        }
       }
       return 0;
     });
@@ -722,14 +848,18 @@ function renderOrderPreview() {
   const LIMIT = 200;
   const rows = all.slice(0, LIMIT);
   const dateIdxAvailable = all.some(r => getOrderDateIndexForRow(r) >= 0);
+  const shipTypeMap = getOrderShipTypeMap();
   let html = `<div class="table-wrap"><table><thead><tr>
-      <th>受注番号</th>${dateIdxAvailable ? '<th>受注日時</th>' : ''}<th>項番</th><th>宛名</th><th>SKU</th><th>AB列（メモ1）</th><th>AF列（商品名）</th><th class="num">数量</th><th>AR列</th>
+      <th>受注番号</th>${dateIdxAvailable ? '<th>受注日時</th>' : ''}<th>配送種別</th><th>項番</th><th>宛名</th><th>SKU</th><th>AB列（メモ1）</th><th>AF列（商品名）</th><th class="num">数量</th><th>AR列</th>
     </tr></thead><tbody>`;
   rows.forEach(r => {
     const oki = isOkinawaFromOrderRow(r);
+    const no = cleanOrderNoNormalized(r[COL.ORDER]);
+    const shipType = shipTypeMap.get(no) || '';
     html += `<tr class="${oki ? 'row-okinawa' : ''}">
       <td><code>${escapeHtml(r[COL.ORDER])}</code></td>
       ${dateIdxAvailable ? `<td style="white-space:nowrap">${escapeHtml(formatOrderDateShort(getOrderDateText(r), getOrderDateMs(r)))}</td>` : ''}
+      <td>${escapeHtml(shipTypeName(shipType))}</td>
       <td>${escapeHtml(r[COL.KOBAN])}</td>
       <td>${escapeHtml(r[COL.NAME] || r[COL.NAME_ALT])}</td>
       <td><code>${escapeHtml(r[COL.SKU])}</code></td>
