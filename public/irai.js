@@ -502,13 +502,7 @@ function bindRows(onChange) {
     if (e.key === 'Enter' && e.target.classList.contains('hk-c')) { e.preventDefault(); const row = e.target.closest('.hk-row'); findProduct(row, row.querySelector('.hk-find')); }
   };
   $('hkRows').oninput = e => { if (e.target.classList.contains('hk-c')) e.target.dataset.jan = ''; rowsTotal(); };
-  const applyInMode = () => {
-    const oid = !!($('hkCancel') && $('hkCancel').checked);
-    $('hkRows').classList.toggle('oid', oid);
-  };
-  if ($('hkCancel')) $('hkCancel').onchange = applyInMode;
-  if ($('hkJanMode')) $('hkJanMode').onchange = applyInMode;
-  applyInMode();
+  if ($('hkCancel')) $('hkCancel').onchange = () => $('hkRows').classList.toggle('oid', $('hkCancel').checked);
   if ($('hkPasteGo')) $('hkPasteGo').onclick = () => {
     const items = parsePaste($('hkPaste').value);
     if (!items.length) { toast('商品名と数量を読み取れませんでした。「商品名」「数量」の2列をコピーするか、「商品名 1個」の形で貼り付けてください'); return; }
@@ -899,19 +893,13 @@ const itemRow = (it = {}) => `<div class="hk-row">
   <input class="hk-p" placeholder="商品名" value="${esc(it.product || '')}">
   <input class="hk-q num-in" inputmode="numeric" placeholder="数量" value="${it.qty || ''}">
   <button class="mini hk-del" aria-label="この行を消す">×</button>
-  <div class="hk-code"><input class="hk-c" placeholder="JAN（ヤフショッピングで商品名を検索）" value="${esc(it.code || it.jan || it.model || '')}" data-jan="${esc(it.jan || '')}">
+  <div class="hk-code"><input class="hk-c" placeholder="JAN・型番（入れて🔍で商品名を検索）" value="${esc(it.code || it.jan || it.model || '')}" data-jan="${esc(it.jan || '')}">
     <button class="mini hk-cam" aria-label="カメラでJANを読む">📷</button>
-    <button class="mini hk-find" aria-label="ヤフショッピングで商品を検索">🔍 ヤフショ検索</button></div>
+    <button class="mini hk-find" aria-label="ネットで商品を検索">🔍 検索</button></div>
   <div class="hk-hits"></div>
   <label class="hk-exp-w">賞味期限<input class="hk-exp" type="date" value="${esc(it.expiry || '')}" aria-label="賞味期限（任意）"><small>任意</small></label>
   <input class="hk-oid" placeholder="キャンセル品のOrder ID" value="${esc(it.orderId || '')}"></div>`;
-const oidToggle = (on = false) => `<fieldset class="in-mode">
-  <legend>入庫の登録方法</legend>
-  <div class="seg in-mode-seg" id="hkInMode">
-    <label><input type="radio" name="hkInType" id="hkJanMode" value="jan" ${on ? '' : 'checked'}> JAN登録（ヤフショッピングで検索）</label>
-    <label><input type="radio" name="hkInType" id="hkCancel" value="oid" ${on ? 'checked' : ''}> Order ID登録</label>
-  </div>
-</fieldset>`;
+const oidToggle = (on = false) => `<label class="oid-toggle"><input type="checkbox" id="hkCancel" ${on ? 'checked' : ''}> キャンセル品として登録する（Order IDを入れる）</label>`;
 
 function reqOrderId(r) {
   const f = (r.fields || []).find(x => /order\s*id|オーダー\s*id|注文番号|注文id/i.test(x.k || '') && String(x.v || '').trim());
@@ -924,8 +912,7 @@ function readRows(extra = {}) {
     const ci = x.querySelector('.hk-c'), code = half(ci.value).trim();
     return { ...extra,
       product: x.querySelector('.hk-p').value.trim(), qty: toNum(x.querySelector('.hk-q').value),
-      jan: withOid ? '' : (isJan(code) ? code : (ci.dataset.jan || '')),
-      model: withOid ? '' : (isJan(code) ? '' : code),
+      jan: isJan(code) ? code : (ci.dataset.jan || ''), model: isJan(code) ? '' : code,
       expiry: x.querySelector('.hk-exp').value || '',
       orderId: withOid ? x.querySelector('.hk-oid').value.trim() : '' };
   }).filter(i => i.product || i.qty);
