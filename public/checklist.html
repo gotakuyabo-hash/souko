@@ -262,6 +262,11 @@ a.linkbtn:has(.req-badge)::after{content:none}
 .modal-title{font-size:17px;font-weight:800;margin:0 0 10px}
 .modal-actions{display:flex;gap:8px;margin-top:16px}
 .modal-actions .btn{flex:1;min-height:46px}
+.teisha-picker-row{display:grid;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
+.teisha-picker-row:first-child{border-top:0}
+.teisha-picker-row select,.teisha-picker-row input{width:100%;min-height:42px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);padding:8px}
+.teisha-picker-row .teisha-picker-code{font-size:13px;font-weight:800;color:var(--muted)}
+.teisha-picker-row .teisha-picker-qty{display:grid;grid-template-columns:1fr 96px;align-items:center;gap:8px}
 .hist-scroll{overflow:auto;flex:1;margin:4px -4px 0;padding:0 4px}
 .hist{width:100%;border-collapse:collapse;font-size:14px}
 .hist td{border-bottom:1px solid var(--line);padding:8px 6px;vertical-align:top}
@@ -449,6 +454,18 @@ a.linkbtn:has(.req-badge)::after{content:none}
     <p class="small muted" style="margin:0 0 6px">日付を押すと、その日を開きます。</p>
     <div class="hist-scroll" id="historyBody"></div>
     <div class="modal-actions"><button type="button" class="btn" id="historyClose">閉じる</button></div>
+  </div>
+</div>
+
+<div class="modal" id="teishaProductModal" hidden role="dialog" aria-modal="true" aria-labelledby="teishaProductTitle">
+  <div class="modal-box wide">
+    <p class="modal-title" id="teishaProductTitle">商品を選択</p>
+    <p class="small muted" style="margin:0">在庫で見つからなかった商品を、出庫する商品に紐づけてください。</p>
+    <div class="hist-scroll" id="teishaProductBody"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn" id="teishaProductCancel">キャンセル</button>
+      <button type="button" class="btn btn-primary" id="teishaProductOk">選択を確定</button>
+    </div>
   </div>
 </div>
 
@@ -1826,6 +1843,53 @@ async function lzRun(user, sheetId, fn, args) {
   return j.result;
 }
 
+function pickTeishaProducts(ng, data) {
+  if (!ng.length) return Promise.resolve([]);
+  const products = new Map();
+  (data.stock || []).concat(data.inbound || []).forEach(r => {
+    const code = normCode(r.code).toUpperCase();
+    const name = String(r.name || '').trim();
+    if (code && name && !products.has(code)) products.set(code, { code, name });
+  });
+  const options = [...products.values()].sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+
+  return new Promise(resolve => {
+    const body = $('teishaProductBody');
+    body.replaceChildren(...ng.map((line, i) => {
+      const select = h('select', { 'aria-label': `${line.code}に対応する商品` },
+        h('option', { value: '' }, '商品を選択してください'),
+        ...options.map(p => h('option', { value: p.code }, `${p.name}（${p.code}）`)));
+      const qty = h('input', { type: 'number', min: '1', step: '1', inputmode: 'numeric', value: String(line.qty), 'aria-label': `${line.code}の出庫数` });
+      return h('div', { class: 'teisha-picker-row' },
+        h('div', { class: 'teisha-picker-code' }, `備考の商品コード：${line.code || '（コードなし）'}`),
+        select,
+        h('div', { class: 'teisha-picker-qty' }, h('span', {}, '出庫数'), qty));
+    }));
+
+    const close = value => {
+      $('teishaProductModal').hidden = true;
+      $('teishaProductCancel').onclick = null;
+      $('teishaProductOk').onclick = null;
+      resolve(value);
+    };
+    $('teishaProductCancel').onclick = () => close(null);
+    $('teishaProductOk').onclick = () => {
+      const rows = [...body.querySelectorAll('.teisha-picker-row')];
+      const selected = [];
+      rows.forEach((row, i) => {
+        const code = String(row.querySelector('select')?.value || '').trim();
+        if (!code) return;
+        const product = products.get(code);
+        const qty = parseInt(row.querySelector('input')?.value, 10);
+        if (!product || !(qty > 0)) return;
+        selected.push({ code: product.code, name: product.name, qty, ngIndex: i });
+      });
+      close(selected);
+    };
+    $('teishaProductModal').hidden = false;
+  });
+}
+
 async function teishaOut(orderNo) {
   const x = (TEISHA.data?.items || []).find(i => i.orderNo === orderNo);
   if (!x || TEISHA.busy) return;
@@ -1842,8 +1906,26 @@ async function teishaOut(orderNo) {
     const names = new Map();
     (data.stock || []).concat(data.inbound || []).forEach(r => { const c = normCode(r.code).toUpperCase(); if (c && !names.has(c)) names.set(c, String(r.name || '').trim()); });
     const lines = teishaLines(x).map(l => ({ ...l, name: names.get(l.code) || '' }));
-    const ok = lines.filter(l => l.name), ng = lines.filter(l => !l.name);
-    if (!ok.length) throw new Error('備考の商品コード（' + lines.map(l => l.code).join('・') + '）が、定者さんの在庫に見つかりません。Lazadaくんの「手動出庫」から記録してください');
+    let ok = lines.filter(l => l.name);
+    let ng = lines.filter(l => !l.name);
+    if (ng.length) {
+      const picked = await pickTeishaProducts(ng, data);
+      if (picked === null) return;
+      const pickedIndexes = new Set(picked.map(p => p.ngIndex));
+      ok = [...ok, ...picked.map(({ ngIndex, ...line }) => line)];
+      ng = ng.filter((_, i) => !pickedIndexes.has(i));
+      if (!ok.length) {
+        toast('出庫対象の商品が選択されませんでした', 'error');
+        return;
+      }
+    }
+    const merged = new Map();
+    ok.forEach(line => {
+      const key = line.code;
+      if (merged.has(key)) merged.get(key).qty += line.qty;
+      else merged.set(key, { ...line });
+    });
+    ok = [...merged.values()];
 
     const note = 'ShopeeMate ' + orderNo;
     const existing = new Map();
