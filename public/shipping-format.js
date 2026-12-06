@@ -190,6 +190,7 @@ const activeActionLocks = new Set();
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
 let orderSortState = { col: 'orderDate', asc: true };
+let priorityOrderSort = false;
 let masterItemsCache = [];
 let masterRendered = [];
 let draggedIndex = null;
@@ -311,6 +312,9 @@ window.resetAllData = () => {
   pickGroups = []; pickMeta = null; pickStale = false;
   invalidateStockAllocation();
   orderSortState = { col: 'orderDate', asc: true };
+  priorityOrderSort = false;
+  const sortPriority = document.getElementById('sortPriority');
+  if (sortPriority) sortPriority.classList.remove('on');
   addrEdits.clear();
   addrChecked.clear();
   typeOverrides.clear();
@@ -482,6 +486,43 @@ function compareShopOrder(a, b) {
   return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
 }
 
+function orderPriorityMetrics(rows, masterMap) {
+  const parentKeys = new Set();
+  rows.forEach(r => {
+    const k = parseKoban(r[COL.KOBAN]);
+    if (k && k.sub !== '0') parentKeys.add(cleanOrderNoNormalized(r[COL.ORDER]) + '|' + k.main);
+  });
+
+  let pickCount = 0;
+  let materialSize = 0;
+  rows.forEach(r => {
+    const k = parseKoban(r[COL.KOBAN]);
+    if (k && k.sub === '0' && parentKeys.has(cleanOrderNoNormalized(r[COL.ORDER]) + '|' + k.main)) return;
+    const qty = r[COL.QTY] !== undefined && String(r[COL.QTY]).trim() !== '' ? Number(r[COL.QTY]) || 0 : 1;
+    const sku = r[COL.SKU] !== undefined ? String(r[COL.SKU]).trim() : '';
+    const m = sku ? masterMap.get(sku) : null;
+    if (m && m.isSet && Array.isArray(m.components) && m.components.length) {
+      m.components.forEach(c => { pickCount += qty * (Number(c.qty) || 1); });
+    } else {
+      pickCount += qty * (m ? (Number(m.multiplier) || 1) : 1);
+    }
+    if (m && m.material) {
+      const size = Number(packMaterialSize[String(m.material).trim()]) || 0;
+      if (size > materialSize) materialSize = size;
+    }
+  });
+  return { pickCount, materialSize };
+}
+
+function comparePriorityOrder(a, b) {
+  if (!priorityOrderSort) return compareShopOrder(a, b);
+  const pa = Number(a.pickCount) || 0, pb = Number(b.pickCount) || 0;
+  if (pa !== pb) return pb - pa;
+  const ma = Number(a.materialSize) || 0, mb = Number(b.materialSize) || 0;
+  if (ma !== mb) return mb - ma;
+  return compareShopOrder(a, b);
+}
+
 // 受注番号ごとのショップ名（検品シートと同じ決め方：N-0行か最初の行のショップ名）
 function getOrderShopMap() {
   const map = new Map();
@@ -499,23 +540,29 @@ function getOrderShopMap() {
 function getOrderNosInSheetOrder() {
   const shopMap = getOrderShopMap();
   const kindMap = getOrderKindMap();
+  const masterMap = masterMapCache || new Map();
   return Array.from(shopMap.entries())
     .map(([no, shop], originalIndex) => {
       let orderDateMs = null;
+      let rows = [];
       getAllOrderRows().forEach(r => {
         if (cleanOrderNoNormalized(r[COL.ORDER]) !== no) return;
+        rows.push(r);
         const ms = getOrderDateMs(r);
         if (ms != null && (orderDateMs == null || ms < orderDateMs)) orderDateMs = ms;
       });
+      const metrics = orderPriorityMetrics(rows, masterMap);
       return {
         no,
         shop,
         kind: kindMap.get(no) || 'other',
         orderDateMs,
+        pickCount: metrics.pickCount,
+        materialSize: metrics.materialSize,
         originalIndex
       };
     })
-    .sort(compareShopOrder)
+    .sort(comparePriorityOrder)
     .map(o => o.no);
 }
 
@@ -567,6 +614,22 @@ window.sortOrderRowsByCol = (colIndex) => {
   renderOrderSection();
 };
 
+window.togglePriorityOrderSort = async () => {
+  try {
+    await getMasterMapCached();
+    await loadPackMaterials();
+  } catch (e) {
+    console.warn(e);
+  }
+  priorityOrderSort = !priorityOrderSort;
+  const button = document.getElementById('sortPriority');
+  if (button) button.classList.toggle('on', priorityOrderSort);
+  applyOrderSort();
+  renderOrderSection();
+  renderCheckSection();
+  toast(priorityOrderSort ? 'ピック数・資材が大きい順に並べました' : 'ピック数・資材順を解除しました');
+};
+
 function applyOrderSort() {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   orderFiles.forEach(file => {
@@ -578,6 +641,13 @@ function applyOrderSort() {
     });
     const arr = Array.from(groups.values());
     arr.sort((a, b) => {
+      if (priorityOrderSort) {
+        const masterMap = masterMapCache || new Map();
+        const am = orderPriorityMetrics(a, masterMap);
+        const bm = orderPriorityMetrics(b, masterMap);
+        if (am.pickCount !== bm.pickCount) return bm.pickCount - am.pickCount;
+        if (am.materialSize !== bm.materialSize) return bm.materialSize - am.materialSize;
+      }
       if (orderSortState.col === 27 || orderSortState.col === 31) {
         const va = a[0][orderSortState.col] !== undefined ? String(a[0][orderSortState.col]) : '';
         const vb = b[0][orderSortState.col] !== undefined ? String(b[0][orderSortState.col]) : '';
@@ -2943,6 +3013,10 @@ function convertSagawaRowToB2(s, template, settings, addrOverride) {
 window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引き当て中…', async () => {
   if (!await safeEnsureStockAllocation()) return;
   if (zipsStillLoading()) return;
+  if (priorityOrderSort) {
+    try { await getMasterMapCached(); } catch (e) { console.warn(e); }
+    try { await loadPackMaterials(); } catch (e) { console.warn(e); }
+  }
   const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 検品シートと同じ並び・欠品保留は除外
   const shippedNos = []; // チェックリストの出荷件数に足す注文
   const frozenNos = []; // チェックリストに出す冷凍の注文
@@ -3051,6 +3125,10 @@ window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引�
 window.exportEhidenCsv = () => withActionLock('ehidenBtn', '佐川CSVを引き当て中…', async () => {
   if (!await safeEnsureStockAllocation()) return;
   if (zipsStillLoading()) return;
+  if (priorityOrderSort) {
+    try { await getMasterMapCached(); } catch (e) { console.warn(e); }
+    try { await loadPackMaterials(); } catch (e) { console.warn(e); }
+  }
   const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 欠品保留は送り状へ出さない
   const shippedNos = []; // チェックリストの出荷件数に足す注文
   const frozenNos = []; // チェックリストに出す冷凍の注文
@@ -3679,8 +3757,14 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
   // ショップ順に並べる（送り状出力と検品シートの基準）
   const kindMap = getOrderKindMap();
   const groups = Array.from(orderGroupMap.values());
-  groups.forEach((g, i) => { g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other'; g.originalIndex = i; });
-  groups.sort(compareShopOrder);
+  groups.forEach((g, i) => {
+    g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other';
+    g.originalIndex = i;
+    const metrics = orderPriorityMetrics(g.rows, masterMap);
+    g.pickCount = metrics.pickCount;
+    g.materialSize = metrics.materialSize;
+  });
+  groups.sort(comparePriorityOrder);
   // 「1/5」の数え方：ショップごとにネコポスと通常配送をまたいで連番にする
   const shopTotals = new Map();
   groups.forEach(g => { const k = String(g.shop || '').trim(); shopTotals.set(k, (shopTotals.get(k) || 0) + 1); });
@@ -3792,6 +3876,11 @@ async function printNonStockSheet() {
   if (typeof qrcode !== 'function') { alert('QRコードの部品を読み込めませんでした。ページを読み込み直してください。'); return; }
   const allOrders = getAllOrderRows();
   if (!allOrders.length) { alert('受注データがありません。'); return; }
+  let masterMap = masterMapCache || new Map();
+  if (priorityOrderSort) {
+    try { masterMap = await getMasterMapCached(); } catch (e) { console.warn(e); }
+    try { await loadPackMaterials(); } catch (e) { console.warn(e); }
+  }
 
   // 先にウィンドウを開いておく（Firestore保存後に開くとポップアップがブロックされるため）
   const w = window.open('', '_blank');
@@ -3818,8 +3907,14 @@ async function printNonStockSheet() {
   });
   const kindMap = getOrderKindMap();
   const groups = Array.from(map.values());
-  groups.forEach((g, i) => { g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other'; g.originalIndex = i; });
-  groups.sort(compareShopOrder);   // 通常の検品シート・送り状CSVと完全に同じ出力順
+  groups.forEach((g, i) => {
+    g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other';
+    g.originalIndex = i;
+    const metrics = orderPriorityMetrics(g.rows, masterMap);
+    g.pickCount = metrics.pickCount;
+    g.materialSize = metrics.materialSize;
+  });
+  groups.sort(comparePriorityOrder);   // 通常の検品シート・送り状CSVと完全に同じ出力順
 
   const total = groups.length;
   const slips = groups.map((g, i) => {
