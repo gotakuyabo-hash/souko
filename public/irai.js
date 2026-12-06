@@ -931,6 +931,23 @@ function readRows(extra = {}) {
   }).filter(i => i.product || i.qty);
 }
 
+function validateInItems(items) {
+  if (!items.length || items.some(i => !i.product || !i.qty)) {
+    toast('商品名と数量（1以上）を入れてください');
+    return false;
+  }
+  if ($('hkCancel') && $('hkCancel').checked) {
+    if (items.some(i => !i.orderId)) {
+      toast('Order ID登録では、各商品のOrder IDを入れてください');
+      return false;
+    }
+  } else if (items.some(i => !i.jan && !i.model)) {
+    toast('JAN登録では、各商品のJANまたは型番を入れてヤフショッピングで検索してください');
+    return false;
+  }
+  return true;
+}
+
 async function findProduct(row, btn) {
   const ci = row.querySelector('.hk-c'), code = half(ci.value).trim(), box = row.querySelector('.hk-hits');
   if (!code) { toast('JANか型番を入れてください'); ci.focus(); return; }
@@ -1125,7 +1142,7 @@ function bindHokanPanel(r) {
     if (!date) { toast('入庫日を入れてください'); return; }
 
     const items = readRows();
-    if (!items.length || items.some(i => !i.product || !i.qty)) { toast('商品名と数量（1以上）を入れてください'); return; }
+    if (!validateInItems(items)) return;
     try {
       await addLots(r, items, date);
       if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
@@ -1827,7 +1844,7 @@ function openNewLotSheet() {
     const seller = $('nlS').value.trim(), sellerName = $('nlN').value.trim(), inDate = $('nlD').value;
     const items = readRows({ seller, sellerName });
     if (!seller) { toast('管理番号を入れてください'); return; }
-    if (!items.length || items.some(i => !i.product || !i.qty)) { toast('商品名と数量（1以上）を入れてください'); return; }
+    if (!validateInItems(items)) return;
     if (!inDate) { toast('保管日を入れてください'); return; }
     if (items.length >= 20 && !confirm(`${seller} に ${items.length}商品・合計${sumQty(items)}点を登録します。よろしいですか？`)) return;
     $('nlSave').disabled = true;
