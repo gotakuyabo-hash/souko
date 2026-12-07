@@ -64,3 +64,9 @@ test('棚番号列名と在庫行のF列を棚番として認識する', () => {
   assert.match(source, /normalized === '棚番号'/);
   assert.match(source, /Array\.isArray\(r\).*r\[5\]/);
 });
+
+test('URL内のgidをJANとして誤抽出しない', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  assert.match(source, /const codeText = text\.replace/);
+  assert.match(source, /janRe\.exec\(codeText\)/);
+});
