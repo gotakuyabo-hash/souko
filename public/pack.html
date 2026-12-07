@@ -347,8 +347,21 @@ const noteNos = n => (String(n || '').match(/(?<!\d)\d{5,6}(?!\d)/g) || []).map(
 const md = s => { const m = String(s || '').match(/^\d{4}-(\d{2})-(\d{2})$/); return m ? Number(m[1]) + '/' + Number(m[2]) : (s || ''); };
 const todayStr = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); };
 const usPacked = no => !!(US.flags[no] && US.flags[no].pack && US.flags[no].pack.done);
+function usHoldOf(no){
+  const r = US.rows[no] || {};
+  const candidates = [r.orderId, r.orderNo, r.no].filter(v => v !== undefined && v !== null && String(v).trim());
+  for (const key of Object.keys(HOLDS)) {
+    if (candidates.some(v => ShipKeys.cancelKey(v) === ShipKeys.cancelKey(key))) return [key, HOLDS[key]];
+  }
+  for (const [key, h] of Object.entries(HOLDS)) {
+    if (candidates.some(v => h && h.orderNo && ShipKeys.orderMatch(v, h.orderNo))) return [key, h];
+  }
+  return null;
+}
 function usStop(no){
   const r = US.rows[no], f = US.flags[no] || {};
+  const globalHold = usHoldOf(no);
+  if (globalHold) return globalHold[1].kind === 'manual' ? '出荷保留' : '欠品で保留';
   const proc = procOf(f);
   if (proc && hasProc(r) && !matches(r, proc)) return '注文番号が処理したときと違う（シートを確認）';
   // 備考欄の「出荷保留」は、解除した記録（releaseReason）があれば止めない（USくんと同じ扱い）
@@ -491,7 +504,7 @@ function usRender(){
                + (/^注文番号/.test(stop) ? ''
                   : r.arrivedAt ? '<div class="code" style="margin-top:6px">入荷日：' + esc(md(r.arrivedAt)) + '（入力済み）</div>'
                   : '<button class="btn ghost" style="width:100%;margin-top:6px" data-us="arr" data-no="' + r.no + '">入荷日だけ入れる（' + esc(stop) + '）</button>')
-               + (/^(出荷保留|問い合わせ中)$/.test(stop) ? '<button class="btn ghost" style="width:100%;margin-top:6px;border-color:var(--warn);color:var(--warn)" data-us="release" data-no="' + r.no + '">' + esc(stop) + 'を解除して箱に入れる</button>' : '')
+               + (/^(出荷保留|問い合わせ中|欠品で保留)$/.test(stop) ? '<button class="btn ghost" style="width:100%;margin-top:6px;border-color:var(--warn);color:var(--warn)" data-us="release" data-no="' + r.no + '">' + esc(stop) + 'を解除して箱に入れる</button>' : '')
                : p ? '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="color:var(--ok)">✓ 入れた</b>' + usPackWhen(f.pack) + '<button class="manual undo" data-us="undo" data-no="' + r.no + '">戻す</button></div>'
                : '<button class="btn" style="width:100%;margin-top:6px" data-us="in" data-no="' + r.no + '">箱に入れた</button>')
             + '</div></div>';
@@ -546,18 +559,26 @@ $('list').addEventListener('click', async e => {
   }
   if (act === 'zpick') { usPickZaico(no); return; }
   if (act === 'release') {
-    // 出荷保留・問い合わせ中を、梱包くんから解除する（USくんの「問い合わせ・保留・保管」と同じ記録）
+    // 出荷保留・欠品で保留・問い合わせ中を、梱包くんから解除する
     const stop = usStop(no);
     if (!confirm('No.' + no + 'の「' + stop + '」を解除しますか？\n解除すると、箱に入れられるようになり、出荷通知CSVにも入ります。' + (/出荷保留/.test((US.rows[no] || {}).note || '') ? '\n（シートの備考欄の「出荷保留」はそのまま残ります。解除した記録が優先されます）' : ''))) return;
     b.disabled = true;
     const now = new Date().toISOString(), email = (authUser && authUser.email) || '';
     try {
       const f = US.flags[no] = US.flags[no] || {};
+      const gh = usHoldOf(no);
+      if (gh) {
+        const [key, hold] = gh;
+        const upd = { holds: { [key]: deleteField() }, updatedAt: now };
+        if (hold.notify !== false) upd.carry = { [key]: { orderNo: (US.rows[no] && (US.rows[no].orderId || US.rows[no].orderNo)) || String(no), at: now, by: email, date: hold.date || todayStr() } };
+        await setDoc(doc(db, 'settings', 'ship_holds'), upd, { merge: true });
+        delete HOLDS[key];
+      }
       if (stop === '出荷保留') {
         const hold = { active:false, releasedAt:now, releasedBy:email, releaseReason:'梱包くんで解除' };
         await setDoc(ordRef(no), { hold }, { merge:true });
         f.hold = Object.assign({}, f.hold || {}, hold);
-      } else {
+      } else if (stop === '問い合わせ中') {
         const inquiry = { active:false, resolvedAt:serverTimestamp(), resolvedBy:email, resolution:'梱包くんで解除' };
         await setDoc(ordRef(no), { inquiry }, { merge:true });
         f.inquiry = Object.assign({}, f.inquiry || {}, { active:false });
@@ -1218,7 +1239,8 @@ function watchCancels(){
   if (cxWatching || !authUser) return; cxWatching = true;
   onSnapshot(doc(db, 'settings', 'ship_holds'), snap => {
     HOLDS = (snap.exists() && snap.data().holds) || {};
-    if (!state.us && state.items.length) render();
+    if (state.us) usRender();
+    else if (state.items.length) render();
   }, e => console.warn('ship_holds', e));
   onSnapshot(doc(db, 'settings', 'ship_cancels'), snap => {
     CXMAP = (snap.exists() && snap.data().keys) || {};
