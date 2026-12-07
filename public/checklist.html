@@ -149,7 +149,6 @@ button,input,textarea{font:inherit;color:inherit}
 .amazon-order.is-empty .amazon-order-value{color:var(--muted)}
 .bag-sec-badge{margin-left:auto;flex:none;font-size:12px;font-weight:800;padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--muted);white-space:nowrap}
 .bag-sec-badge.is-ok{background:var(--ok-soft);color:var(--ok);border-color:var(--ok)}
-.bag-sec-badge.is-warn{background:var(--danger-soft);color:var(--danger);border-color:var(--danger)}
 .amazon-bag-quota{display:flex;flex-direction:column;gap:10px;margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
 .amazon-bag-today{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .amazon-bag-today-value{flex:1;white-space:pre-wrap;line-height:1.55;color:var(--primary)}
@@ -165,16 +164,14 @@ button,input,textarea{font:inherit;color:inherit}
 .bag-quota-name{font-weight:800}
 .bag-quota-badge{font-size:12px;font-weight:800;padding:2px 8px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);white-space:nowrap}
 .bag-quota-badge.achieved{background:var(--ok-soft);color:var(--ok);border-color:var(--ok)}
-.bag-quota-badge.must_today,.bag-quota-badge.impossible,.bag-quota-badge.missed{background:var(--danger-soft);color:var(--danger);border-color:var(--danger)}
+.bag-quota-badge.missed{background:var(--danger-soft);color:var(--danger);border-color:var(--danger)}
 .bag-quota-badge.ok{color:var(--primary)}
 .bag-progress .bar i{background:var(--primary)}
 .bag-quota-message{font-size:12px;color:var(--muted);margin:6px 0 0}
 .bag-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-top:8px}
 .bag-day-chip{min-width:0;text-align:center;padding:4px 2px;border:1px solid var(--line);border-radius:7px;background:var(--surface-2);font-size:11px}
 .bag-day-chip.is-today{border:2px solid var(--primary);padding:3px 1px;font-weight:800}
-.bag-day-chip.is-over{border-color:var(--danger);color:var(--danger);background:var(--danger-soft)}
 .bag-day-chip small{display:block;color:var(--muted);font-size:10px}
-.bag-warnings{font-size:12px;color:var(--danger);font-weight:700}
 .field{padding:10px 14px;border-top:1px solid var(--line)}
 .field > label{display:block;font-size:13px;font-weight:700;margin-bottom:4px;color:var(--muted)}
 .field.is-filled > label::after{content:" ✓";color:var(--ok)}
@@ -1194,7 +1191,7 @@ function parseBagAndLabelFromText(text) {
 }
 
 function parseAmazonBagOrder(data) {
-  if (!data || typeof data !== 'object') return { bagCases: 0, labelCases: 0, unknownQty: false, text: '' };
+  if (!data || typeof data !== 'object') return { bagCases: 0, labelCases: 0, text: '' };
 
   const item = findAmazonBagSection(data);
   const extractCount = (order, key) => {
@@ -1248,49 +1245,48 @@ function parseAmazonBagOrder(data) {
     bagCases = parsed.bagCases;
     labelCases = parsed.labelCases;
   } else {
-    let structured = { bagCases: 0, labelCases: 0 };
-    let usedStructured = false;
+    let structured = null;
     if (item?.orderDetail && typeof item.orderDetail === 'object') {
       structured = aggregateArray([item.orderDetail]);
-      usedStructured = true;
     } else if (typeof item?.orderDetail === 'string' && item.orderDetail.trim()) {
       structured = parseBagAndLabelFromText(item.orderDetail);
-      usedStructured = true;
-    }
-    for (const key of AMAZON_BAG_ORDER_OBJECT_KEYS) {
-      const value = data[key];
-      if (Array.isArray(value) && value.length > 0) {
-        const parsed = aggregateArray(value);
-        structured.bagCases = roundCases(structured.bagCases + parsed.bagCases);
-        structured.labelCases = roundCases(structured.labelCases + parsed.labelCases);
-        usedStructured = true;
-      } else if (typeof value === 'string' && value.trim()) {
-        const parsed = parseBagAndLabelFromText(value);
-        structured.bagCases = roundCases(structured.bagCases + parsed.bagCases);
-        structured.labelCases = roundCases(structured.labelCases + parsed.labelCases);
-        usedStructured = true;
-      } else if (value && typeof value === 'object') {
-        const parsed = aggregateArray([value]);
-        structured.bagCases = roundCases(structured.bagCases + parsed.bagCases);
-        structured.labelCases = roundCases(structured.labelCases + parsed.labelCases);
-        usedStructured = true;
+    } else {
+      for (const key of AMAZON_BAG_ORDER_OBJECT_KEYS) {
+        const value = data[key];
+        if (Array.isArray(value) && value.length > 0) {
+          structured = aggregateArray(value);
+          break;
+        }
+        if (typeof value === 'string' && value.trim()) {
+          structured = parseBagAndLabelFromText(value);
+          break;
+        }
+        if (value && typeof value === 'object') {
+          structured = aggregateArray([value]);
+          break;
+        }
       }
     }
-    const topBag = extractCount(data, 'bagCount');
-    const topLabel = extractCount(data, 'labelCount');
-    if (topBag != null) {
-      structured.bagCases = roundCases(structured.bagCases + topBag);
-      usedStructured = true;
+    if (!structured) {
+      const topBag = extractCount(data, 'bagCount');
+      const topLabel = extractCount(data, 'labelCount');
+      if (topBag != null || topLabel != null) {
+        let label = 0;
+        if (topLabel != null) {
+          const labelType = String(data.labelType || '');
+          const rawLabel = String(data.labelCount || '');
+          const divideByThree = /部/.test(rawLabel) || /部/.test(labelType) ||
+            ((/じゃばら|感熱紙/.test(rawLabel) || /じゃばら|感熱紙/.test(labelType)) &&
+              !/ケース/.test(rawLabel) && !/ケース/.test(labelType));
+          label = divideByThree ? topLabel / 3 : topLabel;
+        }
+        structured = {
+          bagCases: topBag == null ? 0 : roundCases(topBag),
+          labelCases: roundCases(label)
+        };
+      }
     }
-    if (topLabel != null) {
-      const labelType = String(data.labelType || '');
-      const rawLabel = String(data.labelCount || '');
-      const divideByThree = /部/.test(rawLabel) || /部/.test(labelType) ||
-        ((/じゃばら|感熱紙/.test(rawLabel) || /じゃばら|感熱紙/.test(labelType)) && !/ケース/.test(rawLabel) && !/ケース/.test(labelType));
-      structured.labelCases = roundCases(structured.labelCases + (divideByThree ? topLabel / 3 : topLabel));
-      usedStructured = true;
-    }
-    if (usedStructured) {
+    if (structured) {
       bagCases = structured.bagCases;
       labelCases = structured.labelCases;
     }
@@ -1311,9 +1307,8 @@ function parseAmazonBagOrder(data) {
 
   bagCases = roundCases(Math.max(0, bagCases == null ? 0 : bagCases));
   labelCases = roundCases(Math.max(0, labelCases == null ? 0 : labelCases));
-  const unknownQty = /発注済/.test(text) && bagCases === 0 && labelCases === 0;
   if (!text && (bagCases !== 0 || labelCases !== 0)) text = amazonBagOrderTextFromCounts(bagCases, labelCases);
-  return { bagCases, labelCases, unknownQty, text };
+  return { bagCases, labelCases, text };
 }
 
 function amazonBagOrderTextFromCounts(bagCases, labelCases) {
@@ -1373,65 +1368,43 @@ function getEffectiveBagDay(d) {
   if (d === CL.date && CL.state) {
     const item = CL.state.sections?.evening?.find(it => it.type === 'amazonBagOrder');
     if (item && (typeof item.bagCases === 'number' || typeof item.labelCases === 'number')) {
-      const auto = BAG_WEEK.data[d] || { bagCases: 0, labelCases: 0, unknownQty: false };
+      const auto = BAG_WEEK.data[d] || { bagCases: 0, labelCases: 0 };
       return {
         bagCases: typeof item.bagCases === 'number' && item.bagCases >= 0 ? roundCases(item.bagCases) : roundCases(auto.bagCases || 0),
         labelCases: typeof item.labelCases === 'number' && item.labelCases >= 0 ? roundCases(item.labelCases) : roundCases(auto.labelCases || 0),
-        unknownQty: false,
         manual: true
       };
     }
   }
-  return BAG_WEEK.data[d] || { bagCases: 0, labelCases: 0, unknownQty: false, manual: false };
+  return BAG_WEEK.data[d] || { bagCases: 0, labelCases: 0, manual: false };
 }
 
 function calcBagItemQuota(kind) {
   const w = weekRange(CL.date);
   const weeklyCases = kind === 'bag' ? 30 : 3;
-  const dailyCap = kind === 'bag' ? 10 : 3;
   const today = todayJST();
   const days = [];
   let totalCases = 0;
   let orderCount = 0;
-  let unknownQty = [];
-  let overLimit = [];
   let mon = parseDate(w.start);
   for (let i = 0; i < 7; i++) {
     const date = fmtD(addDays(mon, i));
     const day = getEffectiveBagDay(date);
     const cases = roundCases(kind === 'bag' ? day.bagCases : day.labelCases);
     if (cases > 0.01) orderCount++;
-    if (dailyCap != null && cases > dailyCap + 0.01) overLimit.push({ date, cases });
-    if (day.unknownQty) unknownQty.push(date);
     totalCases += cases;
-    days.push({ date, cases, over: dailyCap != null && cases > dailyCap + 0.01 });
+    days.push({ date, cases });
   }
   totalCases = roundCases(totalCases);
   if (totalCases < 0.01) totalCases = 0;
   let needCases = roundCases(Math.max(0, weeklyCases - totalCases));
   if (needCases < 0.01) needCases = 0;
-  const minDaysNeeded = dailyCap == null ? (needCases > 0 ? 1 : 0) : Math.ceil((needCases - 0.005) / dailyCap);
   const labelParts = n => Math.round(roundCases(n) * 3 * 10) / 10;
   const labelCasesText = n => kind === 'label'
     ? `${fmtCases(n)}ケース（${fmtCases(labelParts(n)).replace(/\.0$/, '')}部）`
     : `${fmtCases(n)}ケース`;
 
-  let remainingCap = null, futureCap = null, remainingOrderableDays = null;
   let status, badge, message;
-  if (dailyCap != null && w.start <= today && today <= w.end) {
-    remainingCap = 0;
-    futureCap = 0;
-    remainingOrderableDays = 0;
-    for (const day of days) {
-      if (day.date >= today && day.date <= w.end) {
-        const rem = Math.max(0, dailyCap - day.cases);
-        remainingCap += rem;
-        if (day.date > today) futureCap += rem;
-        if (rem >= 0.01) remainingOrderableDays++;
-      }
-    }
-  }
-
   if (needCases === 0) {
     status = 'achieved'; badge = '✓ ノルマ達成';
     message = kind === 'label'
@@ -1442,24 +1415,13 @@ function calcBagItemQuota(kind) {
     message = kind === 'label'
       ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / 9部）・あと ${labelCasesText(needCases)}`
       : `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・あと ${fmtCases(needCases)}ケース`;
-  } else if (remainingCap != null && w.start <= today && today <= w.end && needCases > remainingCap + 0.01) {
-    status = 'impossible'; badge = '✕ 今週達成不可';
-    message = kind === 'label'
-      ? `あと ${labelCasesText(needCases)}必要ですが、上限内で最大あと ${labelCasesText(remainingCap)}までです`
-      : `あと ${fmtCases(needCases)}ケース必要ですが、上限内で最大あと ${fmtCases(remainingCap)}ケースまでです`;
-  } else if (futureCap != null && w.start <= today && today <= w.end && needCases > futureCap + 0.01) {
-    status = 'must_today'; badge = '⚠️ 本日発注必須';
-    message = kind === 'label'
-      ? `あと ${labelCasesText(needCases)}必要・残り発注可能日 ${remainingOrderableDays}日（上限考慮）`
-      : `あと ${fmtCases(needCases)}ケース必要・残り発注可能日 ${remainingOrderableDays}日（上限考慮）`;
   } else {
     status = 'ok'; badge = kind === 'label' ? 'あと ' + labelCasesText(needCases) : 'あと ' + fmtCases(needCases) + 'ケース';
     message = kind === 'label'
-      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / 9部）・あと ${labelCasesText(needCases)}・最短あと ${minDaysNeeded}日`
-      : `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・最短あと ${minDaysNeeded}日`;
-    if (remainingOrderableDays != null) message += `・今週発注可能日残り ${remainingOrderableDays}日`;
+      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / 9部）・あと ${labelCasesText(needCases)}`
+      : `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・あと ${fmtCases(needCases)}ケース`;
   }
-  return { kind, weeklyCases, dailyCap, days, totalCases, orderCount, needCases, minDaysNeeded, remainingCap, futureCap, remainingOrderableDays, status, badge, message, overLimit, unknownQty };
+  return { kind, weeklyCases, days, totalCases, orderCount, needCases, status, badge, message };
 }
 
 function paintBagQuota() {
@@ -1481,9 +1443,6 @@ function paintBagQuota() {
     for (const q of [bag, label]) {
       const name = q.kind === 'bag' ? 'オレンジバッグ（集荷バッグ）' : 'ラベル（じゃばら感熱紙）';
       const pct = Math.min(100, Math.round(q.totalCases / q.weeklyCases * 100));
-      const warnings = [];
-      if (q.overLimit.length) warnings.push(`1日の上限${q.dailyCap}ケースを超過: ${q.overLimit.map(x => `${shortDate(x.date)} ${fmtCases(x.cases)}ケース`).join('、')}`);
-      if (q.unknownQty.length) warnings.push(`数量不明の「発注済」: ${q.unknownQty.map(shortDate).join('、')}`);
       const item = h('div', { class: 'bag-quota-item' },
         h('div', { class: 'bag-quota-head' },
           h('span', { class: 'bag-quota-name' }, name),
@@ -1496,9 +1455,8 @@ function paintBagQuota() {
             h('span', {}, `${pct}%`)),
           h('div', { class: 'bar' }, h('i', { style: `width:${pct}%` }))),
         h('p', { class: 'bag-quota-message' }, q.message),
-        warnings.length ? h('p', { class: 'bag-warnings' }, warnings.join(' / ')) : null,
         h('div', { class: 'bag-days' }, ...q.days.map(d =>
-          h('div', { class: 'bag-day-chip' + (d.date === CL.date ? ' is-today' : '') + (d.over ? ' is-over' : '') },
+          h('div', { class: 'bag-day-chip' + (d.date === CL.date ? ' is-today' : '') },
             h('small', {}, DOW[parseDate(d.date).getDay()] + '曜'),
             h('strong', {}, fmtCases(d.cases))))));
       quota.append(item);
@@ -1512,8 +1470,7 @@ function paintBagQuota() {
       badge.className = 'bag-sec-badge is-ok';
     } else {
       badge.textContent = `📦 バッグ ${fmtCases(bag.totalCases)}/${bag.weeklyCases}・ラベル ${fmtCases(label.totalCases)}/${label.weeklyCases}`;
-      const needWarning = ['must_today', 'impossible', 'missed'].includes(bag.status) || ['must_today', 'impossible', 'missed'].includes(label.status);
-      badge.className = 'bag-sec-badge' + (needWarning ? ' is-warn' : '');
+      badge.className = 'bag-sec-badge';
     }
   }
 }
@@ -1674,7 +1631,7 @@ function clItemView(key, it, i) {
   if (it.type === 'amazonBagOrder') {
     const text = String(CL.amazonBagOrder || '').trim();
     const bag = h('input', { type: 'number', class: 'bag-manual-input', min: '0', step: '0.1', inputmode: 'decimal', value: typeof it.bagCases === 'number' ? fmtCases(it.bagCases) : '' });
-    const labelCases = h('input', { type: 'number', class: 'bag-manual-input', min: '0', max: '3', step: '0.1', inputmode: 'decimal', value: typeof it.labelCases === 'number' ? fmtCases(it.labelCases) : '' });
+    const labelCases = h('input', { type: 'number', class: 'bag-manual-input', min: '0', step: '0.1', inputmode: 'decimal', value: typeof it.labelCases === 'number' ? fmtCases(it.labelCases) : '' });
     const thermalParts = h('input', { type: 'number', class: 'bag-manual-input', min: '0', step: '1', inputmode: 'numeric', value: typeof it.labelCases === 'number' ? String(Math.round(roundCases(it.labelCases) * 3)) : '' });
 
     bag.addEventListener('input', e => {
