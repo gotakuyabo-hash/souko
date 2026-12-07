@@ -3046,6 +3046,40 @@ const SG = { TEL: 2, ZIP: 3, ADDR1: 4, ADDR2: 5, ADDR3: 6, NAME1: 7, NAME2: 8, M
 const SG_COOL_TO_B2 = { '002': '2', '003': '1' };                 // 冷蔵→2、冷凍→1、それ以外→0
 const SG_TIME_TO_B2 = { '01': '0812', '14': '1416', '16': '1618', '18': '1820', '19': '1921', '04': '1921' };
 
+// 配送希望日が指定の期間より先の場合は、送り状を出力しない。
+// 佐川は14日前以内、ヤマト冷凍は3日前以内、ヤマト通常は7日前以内。
+function parseShippingDate(raw) {
+  let s = String(raw == null ? '' : raw).trim()
+    .replace(/[年月．]/g, m => m === '年' || m === '．' ? '-' : '-')
+    .replace(/日/g, '')
+    .replace(/[年月]/g, '-');
+  if (/^\d{8}$/.test(s)) return { y: Number(s.slice(0, 4)), m: Number(s.slice(4, 6)), d: Number(s.slice(6, 8)) };
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
+  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (m) return { y: Number(m[3]), m: Number(m[1]), d: Number(m[2]) };
+  m = s.match(/^(\d{1,2})[/-](\d{1,2})$/);
+  if (m) {
+    const today = getTodayString().split('/').map(Number);
+    return { y: today[0], m: Number(m[1]), d: Number(m[2]) };
+  }
+  return null;
+}
+function shippingDateWithinWindow(raw, leadDays) {
+  const wanted = parseShippingDate(raw);
+  if (!wanted) return { ok: true, wanted: '', text: '' };
+  const wantedMs = Date.UTC(wanted.y, wanted.m - 1, wanted.d);
+  if (!Number.isFinite(wantedMs) || new Date(wantedMs).getUTCFullYear() !== wanted.y ||
+      new Date(wantedMs).getUTCMonth() + 1 !== wanted.m || new Date(wantedMs).getUTCDate() !== wanted.d) {
+    return { ok: true, wanted: '', text: '' };
+  }
+  const today = getTodayString().split('/').map(Number);
+  const todayMs = Date.UTC(today[0], today[1] - 1, today[2]);
+  const diffDays = Math.round((wantedMs - todayMs) / 86400000);
+  const text = `${wanted.y}/${String(wanted.m).padStart(2, '0')}/${String(wanted.d).padStart(2, '0')}`;
+  return { ok: diffDays <= leadDays, wanted: text, diffDays };
+}
+
 function initAddrSetting() {
   const cb = document.getElementById('addrToJa');
   let saved = '1';
@@ -3224,12 +3258,19 @@ window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引�
   const todayStr = getTodayString();
   let fromYamato = 0, converted = 0, addrChangedY = 0, addrEditedY = 0;
   const missingOki = [], warnLines = [];
+  const futureExcludedY = [];
 
   uniqueOrderNos.forEach(oNum => {
     const matched = yamatoRows.find(r => r.some(c => cleanOrderNoNormalized(c) === oNum));
     if (matched) {
       const newRow = [...matched];
       while (newRow.length < 42) newRow.push("");
+      const leadDays = String(newRow[B2.COOL] || '').trim() === '1' ? 3 : 7;
+      const deliveryWindow = shippingDateWithinWindow(newRow[B2.DELIV_DATE], leadDays);
+      if (!deliveryWindow.ok) {
+        futureExcludedY.push(`${oNum}（希望日 ${deliveryWindow.wanted}・${leadDays}日前以内のみ）`);
+        return;
+      }
       newRow[4] = todayStr;
       newRow[B2.BILL_CODE] = YAMATO_BILL_CODE;
       newRow[26] = "";
@@ -3274,6 +3315,12 @@ window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引�
       const sRow = sagawaRows.find(r => r.some(c => cleanOrderNoNormalized(c) === oNum));
       if (!sRow) { missingOki.push(oNum); return; }
       const { row, warns } = convertSagawaRowToB2(sRow, template, settings, addrEdits.get(oNum));
+      const leadDays = String(row[B2.COOL] || '').trim() === '1' ? 3 : 7;
+      const deliveryWindow = shippingDateWithinWindow(row[B2.DELIV_DATE], leadDays);
+      if (!deliveryWindow.ok) {
+        futureExcludedY.push(`${oNum}（希望日 ${deliveryWindow.wanted}・${leadDays}日前以内のみ）`);
+        return;
+      }
       if (addrEdits.has(oNum)) addrEditedY++;
       applyTypeOverride(row, oNum, normText(row[B2.NAME]) || oNum, warnLines);
       outputRows.push(row);
@@ -3286,7 +3333,11 @@ window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引�
     }
   });
 
-  if (!outputRows.length) { alert("ヤマトで出力できる注文が見つかりませんでした。"); return; }
+  if (!outputRows.length) {
+    if (futureExcludedY.length) alert(`ヤマトで出力できる注文がありません。配送希望日が先すぎる ${futureExcludedY.length}件は除外しました。\n${futureExcludedY.join('\n')}`);
+    else alert("ヤマトで出力できる注文が見つかりませんでした。");
+    return;
+  }
   const maxLen = Math.max(...outputRows.map(r => r.length));
   outputRows.forEach(r => {
     while (r.length < maxLen) r.push('');
@@ -3297,10 +3348,11 @@ window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引�
   warnLines.push(...exportCsvGeneric(outputRows, "yamato_processed.csv", r => normText(r[B2.NAME]) || normText(r[B2.MGMT])));
   const covLines = coverageWarnLines();
 
-  if (converted || addrEditedY || missingOki.length || warnLines.length || covLines.length) {
+  if (converted || addrEditedY || futureExcludedY.length || missingOki.length || warnLines.length || covLines.length) {
     let msg = `ヤマトCSVを出力しました（${outputRows.length}件）。\n・ヤマトCSVから：${fromYamato}件\n・沖縄宛てを佐川データから書き換え：${converted}件`;
     if (addrChangedY) msg += `\n・英語の住所を日本語にした件数：${addrChangedY}件`;
     if (addrEditedY) msg += `\n・画面で直した住所を使った件数：${addrEditedY}件`;
+    if (futureExcludedY.length) msg += `\n・配送希望日が先すぎるため除外：${futureExcludedY.length}件\n${futureExcludedY.join('\n')}`;
     if (missingOki.length) msg += `\n\n佐川CSVにもヤマトCSVにもない沖縄宛てが ${missingOki.length}件あり、出力できませんでした。`;
     if (warnLines.length) msg += `\n\n確認が必要な行：\n${warnLines.join('\n')}`;
     if (covLines.length) msg += `\n\n${covLines.join('\n\n')}`;
@@ -3331,6 +3383,7 @@ window.exportEhidenCsv = () => withActionLock('ehidenBtn', '佐川CSVを引き�
   const addrOn = isAddrConvertOn();
   const warnLines = [];
   let addrChanged = 0, addrEditedS = 0;
+  const futureExcludedS = [];
 
   const header = sagawaDataHeader();
   const outputRows = header.length > 0 ? [header] : [];
@@ -3342,6 +3395,11 @@ window.exportEhidenCsv = () => withActionLock('ehidenBtn', '佐川CSVを引き�
     if (okiOn && okinawaOrderNos.has(oNum)) { excludedCount++; return; }
     const matched = sagawaRows.find(r => r.some(c => cleanOrderNoNormalized(c) === oNum));
     if (!matched) return;
+    const deliveryWindow = shippingDateWithinWindow(matched[SG.DATE], 14);
+    if (!deliveryWindow.ok) {
+      futureExcludedS.push(`${oNum}（希望日 ${deliveryWindow.wanted}・14日前以内のみ）`);
+      return;
+    }
     const newRow = [...matched];
     for (let c = 0; c < newRow.length; c++) {
       if (String(newRow[c]).startsWith('+81')) newRow[c] = cleanPhone(newRow[c]);
@@ -3389,13 +3447,18 @@ window.exportEhidenCsv = () => withActionLock('ehidenBtn', '佐川CSVを引き�
     if (normText(newRow[SG.COOL]) === '003') frozenNos.push(oNum); // 佐川 003＝冷凍
   });
 
-  if (outputRows.length <= (header.length > 0 ? 1 : 0)) { alert("佐川データと一致する有効なデータがありません。"); return; }
+  if (outputRows.length <= (header.length > 0 ? 1 : 0)) {
+    if (futureExcludedS.length) alert(`佐川で出力できる注文がありません。配送希望日が先すぎる ${futureExcludedS.length}件は除外しました。\n${futureExcludedS.join('\n')}`);
+    else alert("佐川データと一致する有効なデータがありません。");
+    return;
+  }
   warnLines.push(...exportCsvGeneric(outputRows, "ehiden_processed.csv", r => normText(r[SG.NAME1]) || normText(r[SG.MGMT])));
   registerShukka(shippedNos);
   if (shippedNos.length) registerFrozen(frozenNos);
   let msg = `佐川CSVを出力しました（${outputRows.length - (header.length > 0 ? 1 : 0)}件）。`;
   if (okiOn) msg += `\n・沖縄宛て ${excludedCount} 件はヤマトで出すため除外しています。`;
   else if (okinawaOrderNos.size) msg += `\n・沖縄宛ても佐川に含めています（「沖縄宛てはヤマト」の設定がOFFのため）。`;
+  if (futureExcludedS.length) msg += `\n・配送希望日が先すぎるため除外：${futureExcludedS.length}件\n${futureExcludedS.join('\n')}`;
   if (addrOn) msg += `\n・英語の住所を日本語にした件数：${addrChanged}件`;
   if (addrEditedS) msg += `\n・画面で直した住所を使った件数：${addrEditedS}件`;
   if (warnLines.length) msg += `\n\n確認が必要な行：\n${warnLines.join('\n')}`;
