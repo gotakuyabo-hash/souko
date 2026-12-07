@@ -16,6 +16,7 @@ function loadAmazonBagFunctions() {
     const roundCases = n => Math.round((Number(n) || 0) * 1000) / 1000;
     const fmtCases = n => String(roundCases(n));
     const AMAZON_BAG_ORDER_TEXT_KEYS = [];
+    const AMAZON_BAG_ORDER_OBJECT_KEYS = ['amazonBagOrder', 'amazonBagOrderDetails', 'bagOrder', 'amazonBag'];
     function amazonBagOrderTextFromCounts(bagCases, labelCases) {
       const parts = [];
       if (bagCases > 0) parts.push('オレンジバッグ ' + fmtCases(bagCases) + 'ケース');
@@ -71,6 +72,22 @@ test('top-level Amazon bag orders and section details are summed', () => {
   });
   assert.equal(result.bagCases, 5);
   assert.equal(result.labelCases, 5);
+});
+
+test('structured counts accept decimal or string values and deduplicate mirrors', () => {
+  const { parseAmazonBagOrder } = loadAmazonBagFunctions();
+
+  const result = parseAmazonBagOrder({
+    amazonBagOrders: [{ bagCount: '2.5', labelCount: '6', labelType: 'ラベル（ケース）' }],
+    sections: {
+      evening: [{
+        title: 'Amazonバッグ 発注確認',
+        orderDetails: [{ bagCount: '2.5', labelCount: '6', labelType: 'ラベル（ケース）' }]
+      }]
+    }
+  });
+  assert.equal(result.bagCases, 2.5);
+  assert.equal(result.labelCases, 6);
 });
 
 test('text parsing handles bag, label, summary, and delivery date segments', () => {

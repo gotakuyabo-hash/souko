@@ -1175,15 +1175,14 @@ function parseBagAndLabelFromText(text) {
 
   let bagCases = 0;
   let labelCases = 0;
+  const bagRe = /(?:オレンジバッ[グク]|集荷バッグ|回収バッグ|Amazonバッグ)[^\d]{0,20}?([0-9]+(?:\.[0-9]+)?)/gi;
+  let bagMatch;
+  while ((bagMatch = bagRe.exec(source))) bagCases = roundCases(bagCases + Number(bagMatch[1]));
+
   const segments = source.split(/[・／/,\n\r]+/);
   for (const segment of segments) {
-    if (/オレンジバッ[グク]|集荷バッグ|回収バッグ|Amazonバッグ/i.test(segment)) {
-      const match = segment.match(/(?:オレンジバッ[グク]|集荷バッグ|回収バッグ|Amazonバッグ)[^\d]*([0-9]+(?:\.[0-9]+)?)/i);
-      if (match) bagCases = roundCases(bagCases + Number(match[1]));
-    } else if (/ラベル|じゃばら|感熱紙/.test(segment)) {
-      const cases = extractLabelCases(segment);
-      if (cases != null) labelCases = roundCases(labelCases + cases);
-    }
+    const cases = extractLabelCases(segment);
+    if (cases != null) labelCases = roundCases(labelCases + cases);
   }
   return { bagCases: roundCases(Math.max(0, bagCases)), labelCases: roundCases(Math.max(0, labelCases)) };
 }
@@ -1197,23 +1196,41 @@ function parseAmazonBagOrder(data) {
 
   const orders = [];
   if (Array.isArray(data.amazonBagOrders)) orders.push(...data.amazonBagOrders);
+  else if (data.amazonBagOrders && typeof data.amazonBagOrders === 'object') orders.push(data.amazonBagOrders);
   if (Array.isArray(item?.orderDetails)) orders.push(...item.orderDetails);
   if (item?.orderDetail && typeof item.orderDetail === 'object') orders.push(item.orderDetail);
+  for (const key of AMAZON_BAG_ORDER_OBJECT_KEYS) {
+    const value = data[key];
+    if (Array.isArray(value)) orders.push(...value);
+    else if (value && typeof value === 'object') orders.push(value);
+  }
+  if (data.bagCount != null || data.labelCount != null) orders.push(data);
 
   let structuredBag = 0;
   let structuredLabel = 0;
   let hasStructuredBag = false;
   let hasStructuredLabel = false;
+  const seenOrders = new Set();
   for (const order of orders) {
     if (!order || typeof order !== 'object') continue;
-    if (typeof order.bagCount === 'number' && Number.isInteger(order.bagCount) && order.bagCount >= 0) {
-      structuredBag += order.bagCount;
+    const bagCount = Number(order.bagCount);
+    const labelCount = Number(order.labelCount);
+    const duplicateKey = JSON.stringify({
+      bagCount: Number.isFinite(bagCount) && String(order.bagCount).trim() !== '' ? bagCount : null,
+      labelCount: Number.isFinite(labelCount) && String(order.labelCount).trim() !== '' ? labelCount : null,
+      labelType: String(order.labelType || '')
+    });
+    if (seenOrders.has(duplicateKey)) continue;
+    seenOrders.add(duplicateKey);
+
+    if (order.bagCount != null && Number.isFinite(bagCount) && bagCount >= 0) {
+      structuredBag = roundCases(structuredBag + bagCount);
       hasStructuredBag = true;
     }
-    if (typeof order.labelCount === 'number' && Number.isFinite(order.labelCount) && order.labelCount >= 0) {
+    if (order.labelCount != null && Number.isFinite(labelCount) && labelCount >= 0) {
       const labelType = String(order.labelType || '');
       const divideByThree = /部/.test(labelType) || (/じゃばら|感熱紙/.test(labelType) && !/ケース/.test(labelType));
-      structuredLabel = roundCases(structuredLabel + (divideByThree ? order.labelCount / 3 : order.labelCount));
+      structuredLabel = roundCases(structuredLabel + (divideByThree ? labelCount / 3 : labelCount));
       hasStructuredLabel = true;
     }
   }
