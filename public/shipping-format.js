@@ -5200,6 +5200,8 @@ async function rbRenderInfo(){
 async function rbMake(){
   const out = document.getElementById('rbResult');
   const st = rbStatuses(), date = document.getElementById('rbDate').value;
+  const rbOnlyPackedEl = document.getElementById('rbOnlyPacked');
+  const rbOnlyPacked = rbOnlyPackedEl ? rbOnlyPackedEl.checked : true;
   const fs = date ? await rbOrderFiles(date, true) : [];
   if (date && !fs.length) { alert(date + ' に読み込んだ受注CSVがありません。「出荷処理」タブで受注CSVを読み込んでください'); return; }
   if (!issuedUser) { alert('共有の記録を読むには、上の「Googleでログイン」を押してください'); return; }
@@ -5207,7 +5209,7 @@ async function rbMake(){
   const accs = [...new Set(fs.map(f => rbAccOf(f.header)))];
   const noSt = accs.filter(a => !st[a]);
   if (noSt.length) { alert(`${noSt.join('・')}のステータスコードを入れてください（例：${noSt[0]}=212）`); return; }
-  if (!confirm(accs.map(a => `${a}：ステータス ${st[a]}`).join('\n') + `\n\n出荷日 ${date} の送り状で、出荷通知CSVを作ります。よろしいですか？`)) return;
+  if (!confirm(accs.map(a => `${a}：ステータス ${st[a]}`).join('\n') + `\n\n出荷日 ${date} の送り状で、出荷通知CSVを作ります。よろしいですか？` + (rbOnlyPacked ? '\n\n※ 梱包アプリ完了済みの注文のみ出力します' : ''))) return;
   out.textContent = '共有の記録を読み込み中…';
   const rbMultiList = []; document.getElementById('rbMulti').innerHTML = '';
   let ships = [];
@@ -5229,7 +5231,52 @@ async function rbMake(){
   let holdSet = new Set(), holdCarry = {};
   try { const hd = await getDoc(doc(db, 'settings', 'ship_holds')); holdSet = new Set(Object.keys((hd.exists() && hd.data().holds) || {}).map(cleanOrderNoNormalized)); holdCarry = (hd.exists() && hd.data().carry) || {}; }
   catch (e) { out.textContent = '欠品保留の記録を読めませんでした：' + e.message; return; }
+  // 梱包アプリ完了済みの受注番号（packProgress/{YYYY-MM-DD}）
+  const packedSet = new Set();
+  if (rbOnlyPacked) {
+    const shiftYmd = (ymd, amount) => {
+      const d = new Date(ymd + 'T00:00:00');
+      d.setDate(d.getDate() + amount);
+      return rbYmd(d);
+    };
+    const today = rbYmd();
+    const earlier = date < today ? date : today;
+    const later = date > today ? date : today;
+    const fromDate = shiftYmd(earlier, -RB_KEEP_DAYS);
+    const toDate = shiftYmd(later, RB_KEEP_DAYS);
+    try {
+      const ps = await getDocs(query(
+        collection(db, 'packProgress'),
+        where('date', '>=', fromDate),
+        where('date', '<=', toDate)
+      ));
+      ps.forEach(d => {
+        const done = d.data().done || {};
+        Object.keys(done).forEach(k => {
+          const normalized = cleanOrderNoNormalized(k);
+          if (!normalized) return;
+          packedSet.add(normalized);
+          let cancelKey = normalized;
+          if (typeof ShipKeys !== 'undefined' && typeof ShipKeys.cancelKey === 'function') cancelKey = ShipKeys.cancelKey(k);
+          if (cancelKey) packedSet.add(cancelKey);
+        });
+      });
+    } catch (e) {
+      out.textContent = '梱包アプリの完了記録を読めませんでした：' + e.message;
+      return;
+    }
+  }
+  const packedHas = orderNo => {
+    const normalized = cleanOrderNoNormalized(orderNo);
+    if (!normalized) return false;
+    if (packedSet.has(normalized)) return true;
+    if (typeof ShipKeys !== 'undefined' && typeof ShipKeys.cancelKey === 'function') {
+      return packedSet.has(ShipKeys.cancelKey(normalized)) || packedSet.has(ShipKeys.cancelKey(orderNo));
+    }
+    return false;
+  };
   const carryNotes = [];
+  const allNotPacked = new Set();
   const byOrder = new Map();
   // お客様管理番号のほか、品名・記事の欄ひとつずつも照合する
   // 佐川は固定の16桁管理番号を受注番号から生成して紐づける
@@ -5260,6 +5307,7 @@ async function rbMake(){
     const files = fs.filter(f => rbAccOf(f.header) === acc);
     const header = [...files[0].header]; while (header.length <= 56) header.push('');
     const rows = [], none = [], multi = [], done = new Set(), cx = new Set(), held = new Set();
+    const notPacked = new Set();
     let y = 0, sg = 0; const seen = new Set();
     const rowSeen = new Set();
     files.forEach(f => f.rows.forEach(src => {
@@ -5270,6 +5318,12 @@ async function rbMake(){
       if (code === '2' || /^-/.test(code)) { done.add(key); return; }
       if (cxSet.has(key)) { cx.add(String(src[5]).trim()); return; }   // キャンセル済みの受注番号
       if (holdSet.has(key)) { held.add(String(src[5]).trim()); return; }   // 梱包くんで欠品で保留にした注文
+      if (rbOnlyPacked && !packedHas(src[5]) && !packedHas(key)) {
+        const orderNo = String(src[5]).trim();
+        notPacked.add(orderNo);
+        allNotPacked.add(orderNo);
+        return;
+      }
       const list = rbResolveShipmentCandidates(ships, byOrder.get(key), key, src, f.header);
       if (!list || !list.length) { if (!seen.has(key)) none.push(String(src[5]).trim()); seen.add(key); return; }
       const pick = list.slice().sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0))[0];   // 作り直しがあれば、あとから取り込んだほう
@@ -5290,6 +5344,7 @@ async function rbMake(){
     if (done.size) log.push(`  ・発送済み・キャンセルなどのため外した注文：${done.size}件`);
     if (cx.size) log.push(`  ・依頼まとめ管理でキャンセル済みにした注文 ${cx.size}件を外しました：` + [...cx].join('、'));
     if (held.size) log.push(`  ・欠品で保留中の注文 ${held.size}件を外しました：` + [...held].join('、'));
+    if (notPacked.size) log.push(`  ・梱包アプリ未完了のため外した注文 ${notPacked.size}件：` + [...notPacked].slice(0, 30).join('、') + (notPacked.size > 30 ? ' ほか' : ''));
     // 受注CSVはステータスをしぼらずに出してよいので、送り状がない注文は件数だけ出す
     if (none.length) log.push(`  ・この日の送り状がない注文（対象外）：${none.length}件` + (none.length <= 20 ? '（' + none.join('、') + '）' : ''));
     if (!n) log.push('  紐づけできた注文が0件のため、ファイルは作っていません');
@@ -5299,6 +5354,10 @@ async function rbMake(){
   for (const [K, c] of Object.entries(holdCarry)) {
     const key = cleanOrderNoNormalized(K);
     if (cxSet.has(key)) continue;
+    if (rbOnlyPacked && !packedHas(c.orderNo || K) && !packedHas(key)) {
+      carryNotes.push(`${c.orderNo || K}：梱包アプリでの梱包がまだ完了していません`);
+      continue;
+    }
     if (plans.some(p => p.rows.some(r => r.key === key))) { carried.push({ K, key }); continue; }
     let srcFiles = fs.filter(f => f.rows.some(r => cleanOrderNoNormalized(r[5]) === key));
     if (!srcFiles.length && c.date) {
@@ -5349,6 +5408,7 @@ async function rbMake(){
     else if (ck === 'already') log.push('', '✓ チェックリストの「Robot-in 出荷通知」は、もうレ点が付いています');
     else if (ck === 'none') log.push('', '⚠️ チェックリストの記録が見つからず、レ点を付けられませんでした（チェックリストで手で付けてください）');
     else log.push('', '⚠️ チェックリストにレ点を付けられませんでした（' + ck.replace(/^error:/, '') + '）。チェックリストで手で付けてください');
+    if (rbOnlyPacked && allNotPacked.size) log.push('', 'ℹ️ まだ梱包未完了の注文が残っています（あとから梱包完了分だけ追加で出力できます）');
   }
   if (doneKeys.size) {
     try { await setDoc(nref, { date, keys: [...new Set([...prev, ...doneKeys])], at: new Date().toISOString(), by: (issuedUser && issuedUser.email) || '' }, { merge: true }); }
