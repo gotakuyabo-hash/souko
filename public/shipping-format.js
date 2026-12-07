@@ -441,19 +441,34 @@ function getOrderUniqueIds() {
 }
 
 // 検品シートと送り状で共通の並び順
-// ① ネコポスをまとめて先に ② ショップ名順（同じショップ内は受注データの並び順のまま。ショップ名が空のものは最後）
+// ① 通常配送 ② ネコポス ③ 冷凍。各グループ内はショップ名順
 const NEKOPOS_TYPES = new Set(['7', 'A']); // ヤマトB2の送り状種類：ネコポス（クロネコゆうパケット）
+const KIND_RANK = { other: 0, nekopos: 1, frozen: 2 };
 function getOrderKindMap() {
   const map = new Map();
   getAllYamatoRows().forEach(r => {
     const type = String(r[1] || '').trim().toUpperCase();
-    if (!/^[0-9A-Z]$/.test(type)) return; // ヘッダー行など
-    r.forEach(c => { const n = cleanOrderNoNormalized(c); if (n && !map.has(n)) map.set(n, NEKOPOS_TYPES.has(type) ? 'nekopos' : 'other'); });
+    const isFrozen = String(r[B2.COOL] || '').trim() === '1';
+    r.forEach(c => {
+      const n = cleanOrderNoNormalized(c);
+      if (!n) return;
+      if (isFrozen) map.set(n, 'frozen');
+      else if (!map.has(n) && /^[0-9A-Z]$/.test(type)) map.set(n, NEKOPOS_TYPES.has(type) ? 'nekopos' : 'other');
+    });
+  });
+  getAllSagawaRows().forEach(r => {
+    if (String(r[SG.COOL] || '').trim() !== '003') return;
+    r.forEach(c => {
+      const n = cleanOrderNoNormalized(c);
+      if (n) map.set(n, 'frozen');
+    });
   });
   // 送り状種類を画面で変えた注文・沖縄宛てをネコポスで出す注文も、ネコポスとしてまとめる
   const oki = getOkiSettings();
-  if (oki.enabled && oki.invoiceType === 'A') getOkinawaOrderNos().forEach(n => { if (!map.has(n)) map.set(n, 'nekopos'); });
-  typeOverrides.forEach((t, n) => map.set(n, NEKOPOS_TYPES.has(t) ? 'nekopos' : 'other'));
+  if (oki.enabled && oki.invoiceType === 'A') getOkinawaOrderNos().forEach(n => { if (map.get(n) !== 'frozen' && !map.has(n)) map.set(n, 'nekopos'); });
+  typeOverrides.forEach((t, n) => {
+    if (map.get(n) !== 'frozen') map.set(n, NEKOPOS_TYPES.has(t) ? 'nekopos' : 'other');
+  });
   return map;
 }
 
@@ -537,6 +552,8 @@ function compareShipTypes(typeA, typeB) {
 }
 
 function compareShopOrder(a, b) {
+  const kindA = KIND_RANK[a.kind] ?? 0, kindB = KIND_RANK[b.kind] ?? 0;
+  if (kindA !== kindB) return kindA - kindB;
   const shipCmp = compareShipTypes(a.shipType, b.shipType);
   if (shipCmp) return shipCmp;
   const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
@@ -634,6 +651,8 @@ function setPriorityFields(obj, rows, masterMap, totals) {
 
 function comparePriorityOrder(a, b) {
   if (!priorityOrderSort) return compareShopOrder(a, b);
+  const kindA = KIND_RANK[a.kind] ?? 0, kindB = KIND_RANK[b.kind] ?? 0;
+  if (kindA !== kindB) return kindA - kindB;
   // 全体のピック数が多い商品を含む注文を先に。同じ商品の注文はまとめて並べる
   const ga = Number(a.globalPickTotal) || 0, gb = Number(b.globalPickTotal) || 0;
   if (ga !== gb) return gb - ga;
@@ -3863,18 +3882,26 @@ function buildPackItems(rows, masterMap, packHints = null) {
   // kind: ''＝バーコードで照合 / 'nobc'＝マスタにあるがバーコードなし（おまけ等）/ 'unreg'＝マスタ未登録
   // nobc・unreg はスマホで「目視で確認」するので、商品名も一緒に入れる
   const items = new Map();
-  const add = (code, qty, kind, name) => {
+  const add = (code, qty, kind, name, setCode = '', setQty = 0, setName = '') => {
     const k = kind + '|' + code;
-    if (items.has(k)) items.get(k).qty += qty; else items.set(k, { code, qty, kind, name: kind ? String(name || '') : '' });
+    if (items.has(k)) {
+      items.get(k).qty += qty;
+      if (setCode) {
+        items.get(k).setQty = (Number(items.get(k).setQty) || 0) + setQty;
+      }
+    } else {
+      items.set(k, { code, qty, kind, name: kind ? String(name || '') : '', setCode, setQty, setName });
+    }
   };
   skuItems.forEach(s => {
     const m = s.skuCode ? masterMap.get(s.skuCode) : null;
     if (m && m.isSet && Array.isArray(m.components) && m.components.length) {
+      const setName = (m.productName || m.product_name || s.csvName || s.skuCode || '').trim();
       m.components.forEach(c => {
         const bc = currentZaicoCode(c.barcode, c.zaicoItemId, packHints, c.productName);
         const q = s.orderQty * (Number(c.qty) || 1);
-        if (bc) add(bc, q, '');
-        else add(c.productName || s.skuCode || s.csvName, q, 'nobc', c.productName || s.csvName);
+        if (bc) add(bc, q, '', '', s.skuCode || s.csvName, s.orderQty, setName);
+        else add(c.productName || s.skuCode || s.csvName, q, 'nobc', c.productName || s.csvName, s.skuCode || s.csvName, s.orderQty, setName);
       });
       return;
     }
@@ -3924,17 +3951,47 @@ const PACK_QR_MAX_LEN = 120;   // SKUの一覧（k=）を入れてもよいQRの
 function packQrDataUrl(orderNo, items, mats, skus) {
   if (typeof qrcode !== 'function') return '';
   const enc = encodeURIComponent;
-  const list = items.map(x => {
+  const encodeItem = x => {
     const pre = x.kind === 'nobc' ? '?' : x.kind === 'unreg' ? '!' : '';
     const nm = x.kind ? ':' + enc(String(x.name || '').replace(/\s+/g, ' ').trim().slice(0, 12)) : '';
     return pre + enc(String(x.code).slice(0, 40)) + nm + '*' + x.qty;
-  }).join(',');
+  };
+  const list = items.map(encodeItem).join(',');
   // この注文のSKU（k=）は梱包くんの「資材を直す」にしか使わないので、QRが細かくなりすぎるときは入れない
   //   （QRは19mm角で印刷するため、長いと1マスが小さくなって読めなくなる。120文字まで＝1マス約0.4mm以上）
   const base = `${PACK_URL}#o=${enc(String(orderNo).trim())}&i=${list}`;
   const matPart = mats && mats.length ? '&m=' + enc(mats.join('+')) : '';
   const withK = skus && skus.length ? base + '&k=' + skus.map(enc).join(',') + matPart : '';
-  const url = withK && withK.length <= PACK_QR_MAX_LEN ? withK : base + matPart;
+  let url = withK && withK.length <= PACK_QR_MAX_LEN ? withK : base + matPart;
+
+  // セット品の構成部品が多く、i=が長すぎるときはセット本体を1項目に畳む。
+  // 構成部品ごとのバーコード照合が使える通常時は展開表示を維持する。
+  if (url.length > PACK_QR_MAX_LEN) {
+    const compactItems = [];
+    const setEntries = new Map();
+    items.forEach(x => {
+      if (x.setCode) {
+        const setQty = Math.max(
+          Number(x.setQty) || 0,
+          setEntries.has(x.setCode) ? Number(setEntries.get(x.setCode).qty) || 0 : 0
+        );
+        setEntries.set(x.setCode, {
+          code: x.setCode,
+          qty: setQty,
+          kind: 'nobc',
+          name: x.setName || x.setCode
+        });
+      } else {
+        compactItems.push(x);
+      }
+    });
+    setEntries.forEach(x => compactItems.push(x));
+    const compactList = compactItems.map(encodeItem).join(',');
+    const compactBase = `${PACK_URL}#o=${enc(String(orderNo).trim())}&i=${compactList}`;
+    const compactWithK = skus && skus.length ? compactBase + '&k=' + skus.map(enc).join(',') + matPart : '';
+    const compactUrl = compactWithK.length <= PACK_QR_MAX_LEN ? compactWithK : compactBase + matPart;
+    if (compactList !== list && compactUrl.length < url.length) url = compactUrl;
+  }
   try {
     const qr = qrcode(0, 'M');   // 0 = 中身の長さに合わせて自動
     qr.addData(url, 'Byte');
@@ -4098,7 +4155,7 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
     htmlPages.push(`
     <div class="page" style="width:94mm;height:144mm;padding:3mm;box-sizing:border-box;page-break-after:always;font-family:sans-serif;background:#fff;overflow:hidden;">
       <div style="font-size:13pt;font-weight:bold;border-bottom:2px solid #333;padding-bottom:2px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:flex-end;">
-        <span>出荷検品シート${group.kind === 'nekopos' ? '<span class="sheet-kind" style="font-size:8.5pt;font-weight:bold;color:#fff;background:#d35400;padding:1px 6px;border-radius:3px;margin-left:6px;">ネコポス</span>' : ''}</span><span style="font-size:9pt;font-weight:normal;">合計数量: ${totalQty}</span>
+        <span>出荷検品シート${group.kind === 'nekopos' ? '<span class="sheet-kind" style="font-size:8.5pt;font-weight:bold;color:#fff;background:#d35400;padding:1px 6px;border-radius:3px;margin-left:6px;">ネコポス</span>' : group.kind === 'frozen' ? '<span class="sheet-kind" style="font-size:8.5pt;font-weight:bold;color:#fff;background:#2874a6;padding:1px 6px;border-radius:3px;margin-left:6px;">冷凍</span>' : '<span class="sheet-kind" style="font-size:8.5pt;font-weight:bold;color:#fff;background:#5d6b77;padding:1px 6px;border-radius:3px;margin-left:6px;">通常配送</span>'}</span><span style="font-size:9pt;font-weight:normal;">合計数量: ${totalQty}</span>
       </div>
       <table style="width:100%;margin-bottom:6px;"><tr><td style="font-size:11.5pt;font-weight:bold;border-bottom:2px solid #333;padding-bottom:2px;">${escapeHtml(group.name) || '（宛名なし）'} 様</td><td style="text-align:right;font-weight:bold;font-size:10.5pt;color:#c0392b;">${escapeHtml(group.shop) || '（ショップなし）'}<br><span style="font-size:8.5pt;color:#333;font-weight:normal;">このショップの ${shopCountLabel}</span></td>${qrCell}</tr></table>
       <table style="width:100%;border-collapse:collapse;margin-bottom:6px;background:#f8f9fa;border:1px solid #ccc;"><tr><td style="padding:3px 5px;font-size:8.5pt;"><b>受注番号:</b> ${escapeHtml(group.orderNo)}</td><td style="padding:3px 5px;font-size:8.5pt;text-align:right;"><b>受注日時:</b> ${escapeHtml(formatOrderDateShort(group.orderDateText, group.orderDateMs))}</td></tr><tr><td colspan="2" style="padding:3px 5px;font-size:8.5pt;text-align:right;"><b>発行日:</b> ${todayStr}</td></tr></table>
