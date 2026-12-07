@@ -121,7 +121,7 @@ main{ padding:12px 12px 140px; }
 <script src="zaico-cache.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getFirestore, collection, doc, getDoc, getDocs, setDoc, query, where, documentId, serverTimestamp, onSnapshot, deleteField, increment, runTransaction, arrayUnion, FieldPath } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, query, where, documentId, serverTimestamp, onSnapshot, deleteField, increment, runTransaction, FieldPath } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 // 品名・記事の欄から受注番号を取り出す：「No:受注番号」は短くても記号（#など）があってもそのまま（例：No:#1163）。それ以外は欄まるごとが番号のときだけ
 // 送り状の照合キー：中身は ship-keys.js（まとまるくん・USくん・梱包くん・依頼くんで共通）
@@ -248,10 +248,10 @@ async function getZaicoMap(codes) {
    「箱に入れた」で梱包済み（orders/{No}.pack）と入荷日（シート・空のときだけ）を入れる
    =================================================================== */
 const auth = getAuth(app);
-let authUser = null, authReadyResolve;
+let authUser = null, authResolved = false, authReadyResolve;
 const authReady = new Promise(r => authReadyResolve = r);
 onAuthStateChanged(auth, u => {
-  authUser = u; authReadyResolve(); if (state.us && US.needLogin && u) usStart();
+  authUser = u; authResolved = true; authReadyResolve(); if (state.us && US.needLogin && u) usStart();
   // ログイン必須：ログインしていなければ画面を覆う（キャンセル済みの警告・送り状の照合にログインが要るため）
   const g = document.getElementById('loginGate'); if (g) g.style.display = u ? 'none' : 'flex';
   if (u) { const n = document.getElementById('loginNote'); if (n) n.remove(); watchCancels(); watchProgress(); if (!state.us && state.order) checkOrderCanceled(); }
@@ -267,11 +267,13 @@ const US = { cfgId:'', pre:null, labeled:new Set(), cfg:null, rows:{}, flags:{},
    登録のしかた：商品を選んで ① 商品のバーコードを読む ／ ② 「zaicoの商品から選ぶ」で画像を見て選ぶ
    読み取り：箱を開いたとき usItemMaster 1回（zaicoの写しは「選ぶ」を開いたときだけ。端末に6時間保存） */
 const usNameKey = v => normalizeName(v).slice(0, 200);
-async function usLoadCodes(){
+async function usLoadCodes(current = () => true){
+  if (!current()) return;
   US.codeOf = {}; US.codeSrc = {};
   try {
-    if (!US.master) { const md = await getDoc(doc(db, 'usItemMaster', state.us)); US.master = (md.exists() && md.data().items) || {}; }
+    if (!US.master) { const md = await getDoc(doc(db, 'usItemMaster', state.us)); if (!current()) return; US.master = (md.exists() && md.data().items) || {}; }
   } catch (e) { console.warn('usItemMaster', e); US.master = US.master || {}; }
+  if (!current()) return;
   Object.values(US.rows).forEach(r => {
     const k = usNameKey(r.item); if (!k) return;
     const m = US.master[k];
@@ -317,16 +319,17 @@ const oidOf = s => normalizeText(s);
 const NO_OID = o => !o || o === '有在庫用';
 // 同梱の相手が別の荷物（別便）で届いているときは、その注文もシートから取り寄せて一緒に出す
 //   ① 備考の「同梱 No.○○」のNo. ② 同じ注文番号の注文（GASの検索1〜2回。出荷済みは除く）
-async function usLoadBundleExtras(){
+async function usLoadBundleExtras(current = () => true){
   const base = Object.values(US.rows);
   const want = new Set();
   base.forEach(r => { if (/同梱/.test(r.note || '')) noteNos(r.note).forEach(n => { if (!US.rows[n]) want.add(n); }); });
   const oids = [...new Set(base.map(r => oidOf(r.orderId)).filter(o => !NO_OID(o)))];
   const extra = [];
-  try { if (want.size) extra.push(...((await usGas('search', { mode:'no', values:[...want] })).rows || [])); } catch (e) { console.warn('同梱のNo.を探せませんでした', e); }
+  try { if (want.size) { const j = await usGas('search', { mode:'no', values:[...want] }); if (!current()) return; extra.push(...(j.rows || [])); } } catch (e) { console.warn('同梱のNo.を探せませんでした', e); }
   try {
-    if (oids.length) { const j = await usGas('search', { mode:'oid', values:oids }); if (j.mode === 'oid' || !j.mode) extra.push(...(j.rows || [])); }
+    if (oids.length) { const j = await usGas('search', { mode:'oid', values:oids }); if (!current()) return; if (j.mode === 'oid' || !j.mode) extra.push(...(j.rows || [])); }
   } catch (e) { console.warn('同じ注文番号の注文を探せませんでした', e); }
+  if (!current()) return;
   let n = 0;
   extra.forEach(r => {
     if (!r || !r.no || US.rows[r.no] || r.shippedAt) return;
@@ -381,8 +384,13 @@ async function usGas(action, extra){
   if (!j.ok) throw new Error(US_ERR[j.error] || ('エラー：' + j.error));
   return j;
 }
-async function usStart(){
+let usStartSeq = 0;
+async function usStart(seq){
+  seq = seq || ++usStartSeq;
+  usStartSeq = seq;
+  const current = () => seq === usStartSeq;
   US.rows = {}; US.flags = {}; US.sel = null;
+  US.needLogin = false;
   $('scanBtn').textContent = 'バーコードスキャン欄へ';
   $('resetBtn').style.display = 'none';
   $('cacheNote').textContent = '';
@@ -392,43 +400,53 @@ async function usStart(){
   $('bar').style.width = '0';
   window.scrollTo(0, 0);
   await authReady;
+  if (!current()) return;
   if (!authUser) {
     US.needLogin = true;
     $('progress').textContent = 'ログインしてください';
-    $('list').innerHTML = '<div class="err" style="color:var(--ink)">配送管理アプリの検品書です。初回だけ、社内のGoogleアカウントでログインしてください（この端末で一度ログインすれば、次からは不要です）。<br><button class="btn" id="usLogin" style="margin-top:12px;width:100%">Googleでログイン</button></div>';
+    $('list').innerHTML = '<div class="err" style="color:var(--ink)">配送管理アプリの検品書です。初回だけ、画面中央のログイン案内から社内のGoogleアカウントでログインしてください。</div>';
     return;
   }
   US.needLogin = false;
   try{
     try{ localStorage.setItem('pack_us_client', state.us); }catch(e){}
-    if (!US.cfg || US.cfgId !== state.us) { US.cfg = (await getDoc(doc(db, 'deliveryClients', state.us))).data(); US.cfgId = state.us; }
+    if (!US.cfg || US.cfgId !== state.us) { const cfgSnap = await getDoc(doc(db, 'deliveryClients', state.us)); if (!current()) return; US.cfg = cfgSnap.data(); US.cfgId = state.us; }
+    if (!current()) return;
     if (!US.cfg || !US.cfg.gasUrl) throw new Error('配送管理アプリの設定（お客様ID ' + state.us + '）が読めません');
     let list;
-    if (state.nos.length) list = (await usGas('search', { mode:'no', values: state.nos })).rows || [];
+    if (state.nos.length) { const j = await usGas('search', { mode:'no', values: state.nos }); if (!current()) return; list = j.rows || []; }
     else {
       // 倉庫追跡番号をスキャンして開いたとき：その荷物の注文のうち、まだ出荷していないもの
-      const all = (US.pre && US.pre.trk === state.trk) ? US.pre.rows : ((await usGas('search', { mode:'tracking', values:[state.trk] })).rows || []);
+      const j = (US.pre && US.pre.trk === state.trk) ? US.pre : await usGas('search', { mode:'tracking', values:[state.trk] });
+      if (!current()) return;
+      const all = j.rows || [];
       US.pre = null;
       list = all.filter(r => !r.shippedAt);
       if (!list.length) throw new Error(all.length ? '倉庫追跡番号 ' + state.trk + ' の注文は、全部出荷済みです' : '倉庫追跡番号 ' + state.trk + ' の注文がシートにありません');
       state.nos = list.map(r => r.no).sort((a,b) => a - b);
       $('orderNo').textContent = '荷物：' + state.trk + '（' + state.nos.length + '件' + (all.length > list.length ? '・出荷済み ' + (all.length - list.length) + '件は除く' : '') + '）';
     }
+    if (!current()) return;
     US.rows = {}; list.forEach(r => { US.rows[r.no] = r; });
-    await usLoadBundleExtras();   // 別便で届いた同梱の商品も、PKGIDで読めるように
+    await usLoadBundleExtras(current);   // 別便で届いた同梱の商品も、PKGIDで読めるように
+    if (!current()) return;
     US.flags = {};
     const ids = Object.keys(US.rows);
     for (let i = 0; i < ids.length; i += 30) {
       const snap = await getDocs(query(collection(db, 'deliveryClients', state.us, 'orders'), where(documentId(), 'in', ids.slice(i, i + 30))));
+      if (!current()) return;
       snap.forEach(d => { US.flags[Number(d.id)] = d.data(); });
     }
+    if (!current()) return;
     US.sel = null; US.pf = ''; US.labeled = new Set();
     if (!state.trk && state.nos.length === 1 && US.rows[state.nos[0]]) US.sel = state.nos[0];   // No.を1件だけ入れて開いたとき：その注文をそのまま開く
-    await usLoadCodes();
+    await usLoadCodes(current);
+    if (!current()) return;
     const lost = state.nos.filter(n => !US.rows[n]);
     $('cacheNote').textContent = (lost.length ? '※ シートに見つからないNo.：' + lost.join('、') + '　' : '') + (US.extraNote || '');
     usRender();
   }catch(e){
+    if (!current()) return;
     $('progress').textContent = '読み込めませんでした';
     $('list').innerHTML = '<div class="err">' + esc(e.message) + '</div>';
   }
@@ -650,19 +668,27 @@ function trkCode(raw){
   return /^[0-9A-Z]{8,30}$/.test(c) && /\d{6,}/.test(c) ? c : '';
 }
 const usClient = () => state.us || (() => { try{ return localStorage.getItem('pack_us_client'); }catch(e){ return null; } })() || '150';
-async function usTryTracking(raw){
+async function usTryTracking(raw, options){
+  options = options || {};
   const c = trkCode(raw); if (!c) return false;
   const cid = usClient();
   await authReady;
-  if (!authUser) { openOrder('u=' + encodeURIComponent(cid) + '&t=' + c); return true; }   // ログインの案内を出す
+  if (!authUser) {
+    if (options.searchOnly) return false;
+    openOrder('u=' + encodeURIComponent(cid) + '&t=' + c); return true; }   // ログインの案内を出す
   try{
     if (!US.cfg || US.cfgId !== cid) { US.cfg = (await getDoc(doc(db, 'deliveryClients', cid))).data(); US.cfgId = cid; }
     if (!US.cfg || !US.cfg.gasUrl) return false;
+    if (options.navigate && US.pre && US.pre.trk === c) {
+      openOrder('u=' + encodeURIComponent(cid) + '&t=' + c);
+      return true;
+    }
     $('cacheNote').textContent = '倉庫追跡番号 ' + c + ' をシートで探しています…';
     const j = await usGas('search', { mode:'tracking', values:[c] });
     $('cacheNote').textContent = '';
     if (!j.rows || !j.rows.length) return false;
     US.pre = { trk:c, rows:j.rows };
+    if (options.searchOnly) return true;
     openOrder('u=' + encodeURIComponent(cid) + '&t=' + c);
     return true;
   }catch(e){ console.warn(e); $('cacheNote').textContent = ''; return false; }
@@ -762,13 +788,26 @@ function usNosOf(raw){
 // 開いていない注文のNo.なら、そのNo.の注文を開く（梱包済みかどうかの確認にも使う。出荷済みも出る）
 function usOpenNos(nos){ openOrder('u=' + encodeURIComponent(usClient()) + '&n=' + nos.join(',')); }
 function usCheck(raw){
+  const hits = usFindPkg(raw);
+  if (hits.length) {
+    const open = US.sel && hits.find(r => usBundle(US.sel).nos.includes(r.no) && !usPacked(r.no) && !usStop(r.no));
+    if (open) { usPutIn(open.no); return; }
+    const todo = hits.filter(r => !usPacked(r.no) && !usStop(r.no));
+    const r = todo[0] || hits.find(x => usStop(x.no)) || hits[0];
+    US.sel = r.no; usRender(); window.scrollTo({ top:0, behavior:'smooth' });
+    if (usStop(r.no)) { beep(false); flash(false, '⚠ No.' + r.no + 'は' + usStop(r.no), '箱に入れないでください\n（タップ・Escで閉じる）'); return; }
+    if (!todo.length) { beep(false); flash(false, 'この商品は梱包済みです', 'No.' + hits.map(x => x.no).join('、No.') + '\n二重に梱包していないか確かめてください（タップ・Escで閉じる）'); return; }
+    const q = qtyNum(r.qty);
+    beep(true);
+    flash(true, 'No.' + r.no + '\n数量 ' + (q || 1) + '個' + (q >= 2 ? '（⚠ ' + q + '個入れる）' : ''), 'お届け先：' + (r.name || '') + (r.note ? '\n📝 備考：' + String(r.note).slice(0, 80) : '') + '\n送り状を貼って箱に入れたら、もう一度スキャン（または「箱に入れた」）', (q >= 2 || r.note) ? 2500 : 1500);
+    return;
+  }
   const nos = usNosOf(raw);
   if (nos) {
     if (nos.length === 1 && US.rows[nos[0]]) { US.sel = nos[0]; usRender(); window.scrollTo({ top:0, behavior:'smooth' }); return; }
     guardNextSheet(() => usOpenNos(nos), '別の注文'); return;
   }
-  const hits = usFindPkg(raw);
-  if (!hits.length) {
+  {
     // PKGIDでなければ、送り状 → 次の荷物の倉庫追跡番号 の順に探す
     // JANコード（8・13桁）で、選んでいる商品にバーコードがまだないときは、先に「覚えるか」を聞く（送り状・追跡番号の検索を待たない）
     const sel0 = US.sel && US.rows[US.sel], rt = String(raw).trim();
@@ -778,11 +817,15 @@ function usCheck(raw){
     }
     usLabelCheck(raw).then(done => {
       if (done) return true;
-      if (!isCurrentPackComplete() && trkCode(raw)) {
-        guardNextSheet(() => usTryTracking(raw), '次の荷物の伝票');
-        return true;
+      if (trkCode(raw)) {
+        return usTryTracking(raw, { searchOnly:true }).then(found => {
+          if (!found) return false;
+          if (isCurrentPackComplete()) return usTryTracking(raw, { navigate:true });
+          guardNextSheet(() => usTryTracking(raw, { navigate:true }), '次の荷物の伝票');
+          return true;
+        });
       }
-      return usTryTracking(raw);
+      return false;
     }).then(async ok => {
       if (ok) return;
       // 選んでいる商品にバーコードがまだないときは、読んだコードをその商品のバーコードとして覚える
@@ -796,29 +839,19 @@ function usCheck(raw){
     });
     return;
   }
-  // 開いている注文のPKGIDをもう一度読んだ → 箱に入れた
-  const open = US.sel && hits.find(r => usBundle(US.sel).nos.includes(r.no) && !usPacked(r.no) && !usStop(r.no));
-  if (open) { usPutIn(open.no); return; }
-  const todo = hits.filter(r => !usPacked(r.no) && !usStop(r.no));
-  const r = todo[0] || hits.find(x => usStop(x.no)) || hits[0];
-  US.sel = r.no; usRender(); window.scrollTo({ top:0, behavior:'smooth' });
-  if (usStop(r.no)) { beep(false); flash(false, '⚠ No.' + r.no + 'は' + usStop(r.no), '箱に入れないでください\n（タップ・Escで閉じる）'); return; }
-  if (!todo.length) { beep(false); flash(false, 'この商品は梱包済みです', 'No.' + hits.map(x => x.no).join('、No.') + '\n二重に梱包していないか確かめてください（タップ・Escで閉じる）'); return; }
-  const q = qtyNum(r.qty);
-  beep(true);
-  flash(true, 'No.' + r.no + '\n数量 ' + (q || 1) + '個' + (q >= 2 ? '（⚠ ' + q + '個入れる）' : ''), 'お届け先：' + (r.name || '') + (r.note ? '\n📝 備考：' + String(r.note).slice(0, 80) : '') + '\n送り状を貼って箱に入れたら、もう一度スキャン（または「箱に入れた」）', (q >= 2 || r.note) ? 2500 : 1500);
 }
 
 /* ---------- 資材の写真（settings/pack_materials の items.{資材名}.img）----------
    まとまるくんで登録する資材マスタ。QRに資材名（m=）がある注文を開いたときだけ読み、端末に12時間保存して使い回す */
 const MAT_KEY = 'pack_materials_v1', MAT_AGE = 12 * 60 * 60 * 1000;
 let MAT = (() => { try { return JSON.parse(localStorage.getItem(MAT_KEY) || 'null'); } catch (e) { return null; } })();
-async function loadMaterials(names) {
-  const fresh = MAT && Date.now() - MAT.at < MAT_AGE && names.every(n => MAT.items && MAT.items[n]);
+async function loadMaterials(names, force = false) {
+  const fresh = !force && MAT && Date.now() - MAT.at < MAT_AGE && names.every(n => MAT.items && MAT.items[n]);
   if (fresh) return;
   try {
     const d = await getDoc(doc(db, 'settings', 'pack_materials'));
-    MAT = { at: Date.now(), items: (d.exists() && d.data().items) || {} };
+    const nextMat = { at: Date.now(), items: (d.exists() && d.data().items) || {} };
+    MAT = nextMat;
     try { localStorage.setItem(MAT_KEY, JSON.stringify(MAT)); } catch (e) {}
     if (!state.us && state.items.length) render();
   } catch (e) { console.warn('pack_materials', e); }
@@ -833,7 +866,7 @@ async function openMatEdit(){
   if (!skus.length) return;
   let masters;
   try {
-    MAT = null; await loadMaterials(['\u0000']);   // 資材マスタに足したばかりの資材も選べるように、開くたびに読み直す（読み取り1回）
+    await loadMaterials(['\u0000'], true);   // 資材マスタに足したばかりの資材も選べるように、開くたびに読み直す（読み取り1回）
     masters = await Promise.all(skus.map(s => getDoc(doc(db, 'product_masters', s)).then(d => d.exists() ? d.data() : null)));
   } catch (e) { alert('商品マスタを読めませんでした：' + e.message); return; }
   const names = Object.keys((MAT && MAT.items) || {});
@@ -844,7 +877,6 @@ async function openMatEdit(){
     + '<div style="font-weight:800;font-size:17px;margin-bottom:4px">📦 資材を直す</div>'
     + '<div style="font-size:13px;color:#5d6b77;margin-bottom:10px">商品マスタの資材が変わります。次からの検品書もこの資材になります。</div>'
     + skus.map((s, i) => { const m = masters[i];
-        const img = (m && m.material && MAT && MAT.items && MAT.items[m.material] && MAT.items[m.material].img) || '';
         return '<div style="border:1px solid #d3d9d7;border-radius:10px;padding:8px;margin-bottom:8px">'
           + '<div style="font-weight:700;font-size:14px;word-break:break-all">' + esc((m && (m.productName || m.product_name)) || '（商品マスタにありません）') + '</div>'
           + '<div style="font-size:12px;color:#5d6b77;word-break:break-all">SKU ' + esc(s) + (m && m.isSet ? '（セット品）' : '') + '</div>'
@@ -927,10 +959,6 @@ function nameOf(x) {
 /* ---------- 画面 ---------- */
 let state = parseHash();
 let zmap = {};
-
-function hasUnregisteredPackItems() {
-  return (state.items || []).some(x => !!(x && (x.unknown || x.kind === 'unreg')));
-}
 
 function render() {
   $('orderNo').textContent = '受注番号：' + (state.order || '（不明）');
@@ -1269,10 +1297,24 @@ let HOLDS = {};
 /* ---------- 今日の残り件数（packProgress/{日付}） ----------
    plan：まとまるくんで今日印刷した検品シートの注文／done：梱包OKになった注文（端末をまたいで共有）
    読み取り：開いたときに1回＋変更のたび。書き込み：梱包OKになった注文ごとに1回 */
-let PROG = null, progWatching = false;
+let PROG = null, progWatching = false, progInitialReady = false;
 function watchProgress(){
-  if (progWatching || !authUser) return; progWatching = true;
-  onSnapshot(doc(db, 'packProgress', todayStr()), snap => { PROG = snap.exists() ? snap.data() : null; renderDayProg(); },
+  if (!authUser) return;
+  if (progWatching) {
+    if (progInitialReady && state.packChecksReady) {
+      state.packChecksReady.prog = true;
+      maybeCompletePack();
+    }
+    return;
+  }
+  progWatching = true;
+  onSnapshot(doc(db, 'packProgress', todayStr()), snap => {
+    PROG = snap.exists() ? snap.data() : null;
+    progInitialReady = true;
+    if (state.packChecksReady) state.packChecksReady.prog = true;
+    renderDayProg();
+    maybeCompletePack();
+  },
     e => { console.warn('packProgress', e); progWatching = false; });
 }
 /* ---------- 梱包で請求する商品（請求台帳の「梱包料を取り込む」で月ごとに集計） ----------
@@ -1309,21 +1351,36 @@ function renderPlanNote() {
 }
 // QRを読んだとき：予約がまだ有効か確かめる（取り消し済みなら梱包させない）
 async function checkPackPlan() {
-  const id = state.plan; if (!id || state.us) return;
+  const s = state, id = s.plan;
+  if (!id || s.us) {
+    if (s.packChecksReady) s.packChecksReady.plan = true;
+    maybeCompletePack();
+    return;
+  }
   await authReady;
-  if (state.plan !== id) return;
-  if (!authUser) { state.planMsg = '※ 在庫の出庫にはログインが必要です（画面下の「ログイン」から）'; state.planErr = true; render(); return; }
+  if (state !== s || s.plan !== id) return;
+  if (!authUser) {
+    s.planMsg = '※ 在庫の出庫にはログインが必要です（画面下の「ログイン」から）'; s.planErr = true;
+    if (s.packChecksReady) s.packChecksReady.plan = true;
+    render(); maybeCompletePack(); return;
+  }
   try {
     const p = (((await getDoc(PLAN_DOC())).data() || {}).plans || {})[id];
-    if (state.plan !== id) return;
+    if (state !== s || s.plan !== id) return;
     if (!p || p.status === 'canceled') {
-      state.canceled = '（依頼くんで検品書を取り消し済み）';
+      s.canceled = '（依頼くんで検品書を取り消し済み）';
       beep(false); flash(false, '✕ 取り消された検品書です', '依頼くんで取り消された検品書です。梱包しないでください（タップ・Escで閉じる）');
     } else if (p.status === 'done') {
-      state.planDone = true; state.planMsg = '✓ この検品書の在庫は出庫済みです（' + new Date(p.doneAt).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + '）';
+      s.planDone = true; s.planMsg = '✓ この検品書の在庫は出庫済みです（' + new Date(p.doneAt).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + '）';
     }
+    if (s.packChecksReady) s.packChecksReady.plan = true;
     render();
-  } catch (e) { console.warn('hokan_pack', e); }
+    maybeCompletePack();
+  } catch (e) {
+    console.warn('hokan_pack', e);
+    if (state === s && s.packChecksReady) s.packChecksReady.plan = true;
+    if (state === s) maybeCompletePack();
+  }
 }
 async function applyPackPlan() {
   const id = state.plan;
@@ -1363,7 +1420,14 @@ async function applyPackPlan() {
   } finally { state.planBusy = false; renderPlanNote(); }
 }
 document.addEventListener('click', e => { if (e.target && e.target.id === 'planRetry') { state.planErr = false; state.planMsg = ''; applyPackPlan(); } });
+function packChecksReady(){
+  if (!authResolved) return false;
+  if (!authUser) return true;
+  const r = state.packChecksReady;
+  return !!(r && r.cancel && r.plan && r.prog);
+}
 function maybeCompletePack() {
+  if (!packChecksReady()) return;
   if (holdOf()) { holdFlash(); return; }
   markPacked();
   applyPackPlan();
@@ -1480,18 +1544,33 @@ async function holdRelease(){
   } catch (e) { alert('解除できませんでした：' + e.message); }
 }
 async function checkOrderCanceled(){
-  const order = state.order; if (!order || state.us) return;
-  await authReady; if (!authUser) return;
+  const s = state, order = s.order;
+  if (!order || s.us) {
+    if (s.packChecksReady) s.packChecksReady.cancel = true;
+    maybeCompletePack();
+    return;
+  }
+  await authReady;
+  if (state !== s || s.order !== order) return;
+  if (!authUser) {
+    if (s.packChecksReady) s.packChecksReady.cancel = true;
+    maybeCompletePack();
+    return;
+  }
   watchCancels();
-  if (!CXMAP) return;   // 届いたら、もう一度確かめる
   try {
+    const d = await getDoc(doc(db, 'settings', 'ship_cancels'));
+    if (state !== s || s.order !== order) return;
+    CXMAP = (d.exists() && d.data().keys) || {};
     const hit = CXMAP[cxKey(order)];
-    if (state.order !== order || !hit) return;
-    state.canceled = String(hit.at || '').slice(0, 16).replace('T', ' ') + ' ' + (hit.by || '');
-    beep(false);
-    flash(false, '✕ キャンセル済みの注文です', '受注番号 ' + order + '\n梱包しないでください。商品は棚に戻してください（タップ・Escで閉じる）');
-    render();
+    if (hit) {
+      s.canceled = String(hit.at || '').slice(0, 16).replace('T', ' ') + ' ' + (hit.by || '');
+      beep(false);
+      flash(false, '✕ キャンセル済みの注文です', '受注番号 ' + order + '\n梱包しないでください。商品は棚に戻してください（タップ・Escで閉じる）');
+    }
   } catch (e) { console.warn('shipCancels', e); }
+  if (state === s && s.packChecksReady) s.packChecksReady.cancel = true;
+  if (state === s) { render(); maybeCompletePack(); }
 }
 function afterChange() {
   render();
@@ -1505,7 +1584,7 @@ $('resetBtn').onclick = () => { if (confirm('数え直しますか？')) { state
    スキャナの配列設定（US）とパソコン（日本語配列）が違うと、記号が化けて入る（= → ^、& → '、* → ( など）。
    検品シートのQRっぽいのに #o= が見つからないときは、化けた記号を元に戻して読む */
 function fixLayout(v) {
-  if (/#o=.*&i=/.test(v) || /#u=.*&n=/.test(v)) return v;
+  if (/#o=.*&i=/.test(v) || /#u=.*&n=/.test(v) || /#u=.*&t=/.test(v)) return v;
   if (!/pack\.html/i.test(v) && !/#o\^/.test(v) && !/#u\^/.test(v)) return v;
   return v.replace(/\^/g, '=').replace(/'/g, '&').replace(/\(/g, '*').replace(/\+/g, ':');
 }
@@ -1513,7 +1592,7 @@ function handleTyped(v) {
   v = String(v || '').trim();
   if (!v) return;
   const q = fixLayout(v);
-  if (/#o=.*&i=/.test(q) || /#u=.*&n=/.test(q)) {
+  if (/#o=.*&i=/.test(q) || /#u=.*&n=/.test(q) || /#u=.*&t=/.test(q)) {
     const nextHash = q.slice(q.indexOf('#') + 1);
     if (location.hash.replace(/^#/, '') !== nextHash) guardNextSheet(() => openOrder(nextHash), '次の検品書');
   }
@@ -1568,7 +1647,11 @@ document.addEventListener('click', e => {
    ポータルから開いたとき（QRの情報なし）：「検品シートのQRを読む」から始める。
    スキャン中に次の注文の検品シートQRを読むと、そのまま次の注文に切り替わる */
 function openOrder(hash) {
-  if (location.hash.replace(/^#/, '') === hash) return;
+  if (location.hash.replace(/^#/, '') === hash) {
+    beep(true);
+    flash(true, 'すでにこの荷物を開いています', '同じ検品書・荷物のバーコードを読み直しました', 1500);
+    return;
+  }
   location.hash = hash;   // hashchange で読み直す
 }
 window.addEventListener('hashchange', () => { state = parseHash(); start(); });
@@ -1577,6 +1660,7 @@ let startSeq = 0;
 async function start() {
   const seq = ++startSeq;
   const current = () => seq === startSeq;
+  $('allokSub').textContent = '次の検品シートのQRを読むと、次の注文に進みます';
   $('matTag').style.display = 'none';
   $('labelTag').style.display = 'none';
   $('holdBox').style.display = 'none';
@@ -1585,7 +1669,7 @@ async function start() {
   if (state.us) {
     $('resetBtn').style.display = 'none';
     renderDayProg();
-    return usStart();
+    return usStart(seq);
   }
   US.sel = null;
   if (!state.items.length) {
@@ -1603,8 +1687,19 @@ async function start() {
   $('resetBtn').style.display = '';
   window.scrollTo(0, 0);
   render();
-  checkOrderCanceled();
-  checkPackPlan();
+  const packState = state;
+  authReady.then(() => {
+    if (!current() || state !== packState) return;
+    if (!authUser) {
+      packState.packChecksReady = { cancel:true, plan:true, prog:true };
+      maybeCompletePack();
+      return;
+    }
+    packState.packChecksReady = { cancel:false, plan:false, prog:false };
+    checkOrderCanceled();
+    checkPackPlan();
+    watchProgress();
+  });
   if (state.mat) authReady.then(() => loadMaterials(state.mat.split('+').map(s => s.trim()).filter(Boolean)));
   authReady.then(() => {
     if (!current()) return;
