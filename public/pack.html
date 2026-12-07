@@ -351,10 +351,10 @@ function usHoldOf(no){
   const r = US.rows[no] || {};
   const candidates = [r.orderId, r.orderNo, r.no].filter(v => v !== undefined && v !== null && String(v).trim());
   for (const key of Object.keys(HOLDS)) {
-    if (candidates.some(v => ShipKeys.cancelKey(v) === ShipKeys.cancelKey(key))) return [key, HOLDS[key]];
+    if (candidates.some(v => ShipKeys.cancelKey(String(v)) === ShipKeys.cancelKey(key))) return [key, HOLDS[key]];
   }
   for (const [key, h] of Object.entries(HOLDS)) {
-    if (candidates.some(v => h && h.orderNo && ShipKeys.orderMatch(v, h.orderNo))) return [key, h];
+    if (candidates.some(v => h && h.orderNo && ShipKeys.orderMatch(String(v), h.orderNo))) return [key, h];
   }
   return null;
 }
@@ -382,6 +382,7 @@ async function usGas(action, extra){
   return j;
 }
 async function usStart(){
+  US.rows = {}; US.flags = {}; US.sel = null;
   $('scanBtn').textContent = 'バーコードスキャン欄へ';
   $('resetBtn').style.display = 'none';
   $('cacheNote').textContent = '';
@@ -1101,8 +1102,20 @@ function check(code) {
     });
     return;
   }
-  if (state.canceled) { beep(false); flash(false, '✕ キャンセル済みの注文です', '受注番号 ' + state.order + '\n梱包しないでください（次の検品シートのQRを読んでください）'); return; }
-  if (holdOf()) { holdFlash(); return; }
+  if (state.canceled || holdOf()) {
+    const block = () => {
+      if (state.canceled) { beep(false); flash(false, '✕ キャンセル済みの注文です', '受注番号 ' + state.order + '\n梱包しないでください（次の検品シートのQRを読んでください）'); }
+      else holdFlash();
+    };
+    const nos = usNosOf(raw);
+    if (nos && !findItem(raw)) { usOpenNos(nos); return; }
+    if (trkCode(raw) && !findItem(raw)) {
+      usTryTracking(raw).then(ok => { if (!ok) block(); });
+      return;
+    }
+    block();
+    return;
+  }
   const it = findItem(raw);
   if (!it) {
     // 検品書のQRに入っている送り状番号（Shopeeのラベルなど）・注文番号と同じか（読み取りなし）
@@ -1239,7 +1252,7 @@ function watchCancels(){
   if (cxWatching || !authUser) return; cxWatching = true;
   onSnapshot(doc(db, 'settings', 'ship_holds'), snap => {
     HOLDS = (snap.exists() && snap.data().holds) || {};
-    if (state.us) usRender();
+    if (state.us) { if (Object.keys(US.rows).length) usRender(); }
     else if (state.items.length) render();
   }, e => console.warn('ship_holds', e));
   onSnapshot(doc(db, 'settings', 'ship_cancels'), snap => {
@@ -1565,7 +1578,15 @@ async function start() {
   const seq = ++startSeq;
   const current = () => seq === startSeq;
   $('matTag').style.display = 'none';
-  if (state.us) { $('resetBtn').style.display = 'none'; return usStart(); }
+  $('labelTag').style.display = 'none';
+  $('holdBox').style.display = 'none';
+  $('planNote').style.display = 'none';
+  $('planRetry').style.display = 'none';
+  if (state.us) {
+    $('resetBtn').style.display = 'none';
+    renderDayProg();
+    return usStart();
+  }
   US.sel = null;
   if (!state.items.length) {
     $('orderNo').textContent = '梱包チェック';
