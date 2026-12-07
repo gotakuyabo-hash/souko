@@ -147,6 +147,34 @@ button,input,textarea{font:inherit;color:inherit}
 .amazon-order-title{display:block;font-size:13px;font-weight:800;margin-bottom:5px;color:var(--ink)}
 .amazon-order-value{display:block;white-space:pre-wrap;line-height:1.55;color:var(--primary)}
 .amazon-order.is-empty .amazon-order-value{color:var(--muted)}
+.bag-sec-badge{margin-left:auto;flex:none;font-size:12px;font-weight:800;padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--muted);white-space:nowrap}
+.bag-sec-badge.is-ok{background:var(--ok-soft);color:var(--ok);border-color:var(--ok)}
+.bag-sec-badge.is-warn{background:var(--danger-soft);color:var(--danger);border-color:var(--danger)}
+.amazon-bag-quota{display:flex;flex-direction:column;gap:10px;margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
+.amazon-bag-today{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.amazon-bag-today-value{flex:1;white-space:pre-wrap;line-height:1.55;color:var(--primary)}
+.bag-manual-toggle{flex:none}
+.bag-manual-panel{display:grid;gap:8px;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.bag-manual-row{display:grid;grid-template-columns:minmax(120px,1fr) 90px;align-items:center;gap:8px}
+.bag-manual-label{font-size:13px;font-weight:800}
+.bag-manual-input{width:100%;min-height:38px;text-align:right;font-weight:800;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);padding:6px 8px}
+.bag-quick-actions{display:flex;flex-wrap:wrap;gap:5px}
+.bag-quick-actions button{min-height:34px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);font-size:12px;font-weight:800;cursor:pointer}
+.bag-quota-item{padding:8px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.bag-quota-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px}
+.bag-quota-name{font-weight:800}
+.bag-quota-badge{font-size:12px;font-weight:800;padding:2px 8px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);white-space:nowrap}
+.bag-quota-badge.achieved{background:var(--ok-soft);color:var(--ok);border-color:var(--ok)}
+.bag-quota-badge.must_today,.bag-quota-badge.impossible,.bag-quota-badge.missed{background:var(--danger-soft);color:var(--danger);border-color:var(--danger)}
+.bag-quota-badge.ok{color:var(--primary)}
+.bag-progress .bar i{background:var(--primary)}
+.bag-quota-message{font-size:12px;color:var(--muted);margin:6px 0 0}
+.bag-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-top:8px}
+.bag-day-chip{min-width:0;text-align:center;padding:4px 2px;border:1px solid var(--line);border-radius:7px;background:var(--surface-2);font-size:11px}
+.bag-day-chip.is-today{border:2px solid var(--primary);padding:3px 1px;font-weight:800}
+.bag-day-chip.is-over{border-color:var(--danger);color:var(--danger);background:var(--danger-soft)}
+.bag-day-chip small{display:block;color:var(--muted);font-size:10px}
+.bag-warnings{font-size:12px;color:var(--danger);font-weight:700}
 .field{padding:10px 14px;border-top:1px solid var(--line)}
 .field > label{display:block;font-size:13px;font-weight:700;margin-bottom:4px;color:var(--muted)}
 .field.is-filled > label::after{content:" ✓";color:var(--ok)}
@@ -743,7 +771,8 @@ class Saver {
 }
 
 let markFirstLoaded; const firstLoaded = new Promise(r => { markFirstLoaded = r; });
-const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, dutyManual: false, duty: { toiletChecked: false, garbageChecked: false }, amazonBagOrder: '' };
+const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, dutyManual: false, duty: { toiletChecked: false, garbageChecked: false }, amazonBagOrder: '', bagManualOpen: false };
+const BAG_WEEK = { key: '', start: '', end: '', data: {}, unsub: null };
 const MORNING = { date: null, data: null, docUrl: '', checks: {}, loading: false, collapsed: false };
 function mergeRemoteChecks(st, base, remote) {
   if (!base || !remote) return [];
@@ -812,7 +841,11 @@ function normItem(it, key) {
   const o = { type, title: String(it?.title ?? '') };
   if (type === 'checkbox') o.checked = !!it.checked;
   if (type === 'link') o.url = String(it.url ?? '');
-  if (type === 'amazonBagOrder') o.value = String(it.value ?? '');
+  if (type === 'amazonBagOrder') {
+    o.value = String(it.value ?? '');
+    if (typeof it.bagCases === 'number' && it.bagCases >= 0) o.bagCases = it.bagCases;
+    if (typeof it.labelCases === 'number' && it.labelCases >= 0) o.labelCases = it.labelCases;
+  }
   if (type === 'text' || type === 'textarea') {
     o.value = String(it.value ?? '');
     const ph = it.placeholder || DEFAULTS[key].find(d => d.title === o.title)?.placeholder;
@@ -844,6 +877,10 @@ function blankOut(secs) {
   for (const k in c) c[k].forEach(it => {
     if ('value' in it) it.value = '';
     if ('checked' in it) it.checked = false;
+    if (it.type === 'amazonBagOrder') {
+      delete it.bagCases;
+      delete it.labelCases;
+    }
   });
   return c;
 }
@@ -1099,68 +1136,332 @@ const AMAZON_BAG_ORDER_TEXT_KEYS = [
   'bagOrderText', 'amazonBagText', 'amazonBagOrderMessage'
 ];
 const AMAZON_BAG_ORDER_OBJECT_KEYS = ['amazonBagOrder', 'amazonBagOrderDetails', 'bagOrder', 'amazonBag'];
+const roundCases = n => Math.round((Number(n) || 0) * 1000) / 1000;
+const fmtCases = n => {
+  const v = roundCases(n);
+  if (Math.abs(v - Math.round(v)) < 0.01) return String(Math.round(v));
+  return v.toFixed(1).replace(/\.0$/, '');
+};
 
-function amazonBagOrderText(data) {
-  if (!data || typeof data !== 'object') return '';
-  const eveningItems = Array.isArray(data.sections?.evening) ? data.sections.evening : [];
-  const sectionOrder = eveningItems.find(it =>
+function findAmazonBagSection(data) {
+  const eveningItems = Array.isArray(data?.sections?.evening) ? data.sections.evening : [];
+  return eveningItems.find(it =>
     /Amazonバッグ/.test(String(it?.title ?? '')) &&
     /発注/.test(String(it?.title ?? '')) &&
     /確認/.test(String(it?.title ?? '')));
-  if (typeof sectionOrder?.value === 'string' && sectionOrder.value.trim()) return sectionOrder.value.trim();
-  if (typeof sectionOrder?.text === 'string' && sectionOrder.text.trim()) return sectionOrder.text.trim();
-  if (sectionOrder?.checked === true) return '発注済';
-  for (const key of AMAZON_BAG_ORDER_TEXT_KEYS) {
-    if (typeof data[key] === 'string' && data[key].trim()) return data[key].trim();
+}
+
+function parseAmazonBagOrder(data) {
+  if (!data || typeof data !== 'object') return { bagCases: 0, labelCases: 0, unknownQty: false, text: '' };
+  let bagCases = null;
+  let labelCases = null;
+  const item = findAmazonBagSection(data);
+  if (typeof item?.bagCases === 'number' && item.bagCases >= 0) bagCases = roundCases(item.bagCases);
+  if (typeof item?.labelCases === 'number' && item.labelCases >= 0) labelCases = roundCases(item.labelCases);
+
+  let text = '';
+  if (typeof item?.value === 'string' && item.value.trim()) text = item.value.trim();
+  else if (typeof item?.text === 'string' && item.text.trim()) text = item.text.trim();
+  if (!text) {
+    for (const key of AMAZON_BAG_ORDER_TEXT_KEYS) {
+      if (typeof data[key] === 'string' && data[key].trim()) { text = data[key].trim(); break; }
+    }
   }
+
+  if (!text) {
+    for (const key of AMAZON_BAG_ORDER_OBJECT_KEYS) {
+      if (typeof data[key] === 'string' && data[key].trim()) { text = data[key].trim(); break; }
+    }
+  }
+  if (!text) {
+    const nested = data.amazon || data.amazonOrder;
+    if (typeof nested === 'string' && nested.trim()) text = nested.trim();
+  }
+
+  const bagKeyRe = /(?:pickupBag|bagCount|bags?|pickupBags?|collectionBag|bagCases)/i;
+  const labelKeyRe = /(?:label|labels|熱紙|じゃばら|labelCases)/i;
+  const pickNumber = (obj, bagMode) => {
+    if (!obj || typeof obj !== 'object') return null;
+    for (const [k, v] of Object.entries(obj)) {
+      if (typeof v === 'number') {
+        if (bagMode ? bagKeyRe.test(k) : labelKeyRe.test(k)) {
+          if (!bagMode && /(?:熱紙|じゃばら)/.test(k) && !/Cases$/i.test(k)) return roundCases(v / 3);
+          return roundCases(v);
+        }
+      } else if (typeof v === 'string' && /^\d+(?:\.\d+)?(?:\s*(?:ケース|部|枚))?$/.test(v.trim())) {
+        const n = Number(v.replace(/[^\d.]/g, ''));
+        if (Number.isFinite(n) && (bagMode ? bagKeyRe.test(k) : labelKeyRe.test(k))) {
+          if (!bagMode && !/(ケース)/.test(v) && /(?:部|枚|熱紙|じゃばら)/.test(k + v)) return roundCases(n / 3);
+          return roundCases(n);
+        }
+      }
+      if (v && typeof v === 'object') {
+        if (bagMode ? bagKeyRe.test(k) : labelKeyRe.test(k)) {
+          const nested = pickNumber(v, bagMode);
+          if (nested != null) return nested;
+        }
+      }
+    }
+    return null;
+  };
 
   let order = null;
-  for (const key of AMAZON_BAG_ORDER_OBJECT_KEYS) {
-    if (typeof data[key] === 'string' && data[key].trim()) return data[key].trim();
-    if (data[key] && typeof data[key] === 'object') { order = data[key]; break; }
-  }
-  if (!order) {
-    const nested = data.amazon || data.amazonOrder;
-    if (nested && typeof nested === 'object') order = nested;
-  }
-  if (!order) {
-    const topLevelKeys = [
-      'pickupBagCount', 'bagCount', 'bags', 'pickupBags', 'collectionBagCount', 'collectionBags',
-      'labels', 'labelTypes', 'label', 'labelCount',
-      'deliveryDate', 'preferredDeliveryDate', 'desiredDeliveryDate', 'deliveryPreferredDate', 'arrivalDate',
-      'orderStatus', 'status', 'amazonBagOrderStatus'
-    ];
-    if (topLevelKeys.some(key => data[key] != null)) order = data;
-  }
-  if (!order) return '';
-  for (const key of ['text', 'content', 'detail', 'description', 'summary']) {
-    if (typeof order[key] === 'string' && order[key].trim()) return order[key].trim();
+  if (bagCases === null || labelCases === null) {
+    for (const key of AMAZON_BAG_ORDER_OBJECT_KEYS) {
+      if (data[key] && typeof data[key] === 'object') { order = data[key]; break; }
+    }
+    if (!order) {
+      const nested = data.amazon || data.amazonOrder;
+      if (nested && typeof nested === 'object') order = nested;
+    }
+    if (!order) {
+      const topKeys = ['pickupBagCount','bagCount','bags','pickupBags','collectionBagCount','collectionBags','bagCases','labels','labelTypes','label','labelCount','labelCases','ジャバラ','じゃばら','感熱紙','amazonBagOrder','amazonBagOrderDetails','bagOrder','amazonBag','amazon','amazonOrder'];
+      if (topKeys.some(k => data[k] != null)) order = data;
+    }
+    if (order) {
+      if (bagCases === null) bagCases = pickNumber(order, true);
+      if (labelCases === null) labelCases = pickNumber(order, false);
+    }
   }
 
-  const pick = (obj, keys) => {
-    for (const key of keys) {
-      if (obj[key] != null && String(obj[key]).trim()) return String(obj[key]).trim();
-    }
-    return '';
-  };
-  const count = pick(order, ['pickupBagCount', 'bagCount', 'bags', 'pickupBags', 'collectionBagCount', 'collectionBags']);
-  const labels = pick(order, ['labels', 'labelTypes', 'label', 'labelCount']);
-  const deliveryDate = pick(order, ['deliveryDate', 'preferredDeliveryDate', 'desiredDeliveryDate', 'deliveryPreferredDate', 'arrivalDate']);
-  const status = pick(order, ['orderStatus', 'status', 'amazonBagOrderStatus']);
-  const parts = [];
-  if (count) parts.push(`集荷バッグ ${count}枚`);
-  if (labels) {
-    if (typeof order.labels === 'object' && !Array.isArray(order.labels)) {
-      const labelParts = Object.entries(order.labels).filter(([, v]) => v != null && String(v).trim())
-        .map(([k, v]) => `${k} ${v}枚`);
-      parts.push(`ラベル ${labelParts.length ? labelParts.join(' / ') : String(labels)}`);
-    } else {
-      parts.push(/^なし$/u.test(String(labels).trim()) ? 'ラベル なし' : `ラベル ${String(labels)}`);
+  if (bagCases === null || labelCases === null) {
+    if (!text) {
+      for (const key of ['text','content','detail','description','summary']) {
+        if (typeof data[key] === 'string' && data[key].trim()) { text = data[key].trim(); break; }
+        if (typeof data[key] === 'object' && typeof data[key]?.text === 'string') { text = data[key].text.trim(); break; }
+      }
     }
   }
-  if (deliveryDate) parts.push(`配達希望日: ${deliveryDate}`);
-  if (status) parts.push(`発注ステータス: ${status}`);
+  if (text) {
+    if (bagCases === null) {
+      const bagRe = /(?:オレンジバッグ|オレンジバック|集荷バッグ|Amazonバッグ|アマゾンバッグ|バッグ)[^\d]*([0-9]+(?:\.[0-9]+)?)[\s]*(ケース|枚)?/gi;
+      let m; while ((m = bagRe.exec(text)) && bagCases === null) bagCases = roundCases(Number(m[1]));
+    }
+    if (labelCases === null) {
+      const labelRe = /(?:ラベル|じゃばら|感熱紙)[^\d]*([0-9]+(?:\.[0-9]+)?)[\s]*(ケース|部|枚)?/gi;
+      let m; while ((m = labelRe.exec(text)) && labelCases === null) {
+        const n = Number(m[1]);
+        const unit = m[2] || '';
+        const thermal = /じゃばら|感熱紙/.test(m[0]);
+        labelCases = roundCases(unit === 'ケース' ? n : (unit === '部' || thermal ? n / 3 : n));
+      }
+    }
+  }
+
+  bagCases = bagCases == null ? 0 : roundCases(Math.max(0, bagCases));
+  labelCases = labelCases == null ? 0 : roundCases(Math.max(0, labelCases));
+  const unknownQty = /発注済/.test(text) && bagCases === 0 && labelCases === 0;
+  if (!text && (bagCases !== 0 || labelCases !== 0)) {
+    const parts = [];
+    if (bagCases !== 0) parts.push(`オレンジバッグ ${fmtCases(bagCases)}ケース`);
+    if (labelCases !== 0) {
+      let labelPartsRaw = null;
+      const findThermalRaw = (obj) => {
+        if (!obj || typeof obj !== 'object') return null;
+        for (const [k, v] of Object.entries(obj)) {
+          if (typeof v === 'number' && /(?:熱紙|じゃばら|ジャバラ)/.test(k)) return v;
+          if (typeof v === 'string' && /(?:熱紙|じゃばら|ジャバラ)/.test(k + v)) {
+            const n = Number(v.replace(/[^\d.]/g, ''));
+            if (Number.isFinite(n)) return n;
+          }
+          if (v && typeof v === 'object') { const n = findThermalRaw(v); if (n != null) return n; }
+        }
+        return null;
+      };
+      if (order) labelPartsRaw = findThermalRaw(order);
+      if (labelPartsRaw == null) labelPartsRaw = findThermalRaw(data);
+      if (labelPartsRaw != null) parts.push(`ラベル ${fmtCases(labelPartsRaw)}部（${fmtCases(labelCases)}ケース）`);
+      else parts.push(`ラベル ${fmtCases(labelCases)}ケース`);
+    }
+    text = parts.join(' / ');
+  }
+  return { bagCases, labelCases, unknownQty, text };
+}
+
+function amazonBagOrderTextFromCounts(bagCases, labelCases) {
+  const parts = [];
+  if (bagCases > 0) parts.push(`オレンジバッグ ${fmtCases(bagCases)}ケース`);
+  if (labelCases > 0) parts.push(`ラベル ${fmtCases(labelCases)}ケース`);
   return parts.join(' / ');
+}
+
+function amazonBagOrderText(data) {
+  if (!data || typeof data !== 'object') return '';
+  const parsed = parseAmazonBagOrder(data);
+  const item = findAmazonBagSection(data);
+  const manualBag = typeof item?.bagCases === 'number' && item.bagCases >= 0;
+  const manualLabel = typeof item?.labelCases === 'number' && item.labelCases >= 0;
+  if (manualBag || manualLabel) {
+    const parts = [];
+    const bagCases = manualBag ? item.bagCases : parsed.bagCases;
+    const labelCases = manualLabel ? item.labelCases : parsed.labelCases;
+    if (bagCases > 0) parts.push(`オレンジバッグ ${fmtCases(bagCases)}ケース`);
+    if (labelCases > 0) parts.push(`ラベル ${fmtCases(labelCases)}ケース`);
+    return parts.join(' / ');
+  }
+  if (parsed.text) return parsed.text;
+  if (parsed.bagCases || parsed.labelCases) return amazonBagOrderTextFromCounts(parsed.bagCases, parsed.labelCases);
+  return '';
+}
+
+function watchBagWeek(date) {
+  const w = weekRange(date);
+  const key = w.start + ':' + w.end;
+  if (BAG_WEEK.key === key) {
+    paintBagQuota();
+    return;
+  }
+  if (BAG_WEEK.unsub) BAG_WEEK.unsub();
+  BAG_WEEK.key = key;
+  BAG_WEEK.start = w.start;
+  BAG_WEEK.end = w.end;
+  BAG_WEEK.data = {};
+  BAG_WEEK.unsub = onSnapshot(
+    query(collection(db, 'warehouse_reports'), where(documentId(), '>=', w.start), where(documentId(), '<=', w.end)),
+    snap => {
+      const next = {};
+      snap.forEach(docSnap => {
+        const d = docSnap.data();
+        next[docSnap.id] = parseAmazonBagOrder(d);
+      });
+      BAG_WEEK.data = next;
+      paintBagQuota();
+    },
+    err => console.warn('BAG_WEEK watch failed', err)
+  );
+}
+
+function getEffectiveBagDay(d) {
+  if (d === CL.date && CL.state) {
+    const item = CL.state.sections?.evening?.find(it => it.type === 'amazonBagOrder');
+    if (item && (typeof item.bagCases === 'number' || typeof item.labelCases === 'number')) {
+      const auto = BAG_WEEK.data[d] || { bagCases: 0, labelCases: 0, unknownQty: false };
+      return {
+        bagCases: typeof item.bagCases === 'number' && item.bagCases >= 0 ? roundCases(item.bagCases) : roundCases(auto.bagCases || 0),
+        labelCases: typeof item.labelCases === 'number' && item.labelCases >= 0 ? roundCases(item.labelCases) : roundCases(auto.labelCases || 0),
+        unknownQty: false,
+        manual: true
+      };
+    }
+  }
+  return BAG_WEEK.data[d] || { bagCases: 0, labelCases: 0, unknownQty: false, manual: false };
+}
+
+function calcBagItemQuota(kind) {
+  const w = weekRange(CL.date);
+  const weeklyCases = kind === 'bag' ? 30 : 3;
+  const dailyCap = kind === 'bag' ? 10 : 3;
+  const today = todayJST();
+  const days = [];
+  let totalCases = 0;
+  let orderCount = 0;
+  let unknownQty = [];
+  let overLimit = [];
+  let mon = parseDate(w.start);
+  for (let i = 0; i < 7; i++) {
+    const date = fmtD(addDays(mon, i));
+    const day = getEffectiveBagDay(date);
+    const cases = roundCases(kind === 'bag' ? day.bagCases : day.labelCases);
+    if (cases > 0.01) orderCount++;
+    if (cases > dailyCap + 0.01) overLimit.push({ date, cases });
+    if (day.unknownQty) unknownQty.push(date);
+    totalCases += cases;
+    days.push({ date, cases, over: cases > dailyCap + 0.01 });
+  }
+  totalCases = roundCases(totalCases);
+  if (totalCases < 0.01) totalCases = 0;
+  let needCases = roundCases(Math.max(0, weeklyCases - totalCases));
+  if (needCases < 0.01) needCases = 0;
+  const minDaysNeeded = Math.ceil((needCases - 0.005) / dailyCap);
+
+  let remainingCap = null, futureCap = null, remainingOrderableDays = null;
+  let status, badge, message;
+  if (w.start <= today && today <= w.end) {
+    remainingCap = 0;
+    futureCap = 0;
+    remainingOrderableDays = 0;
+    for (const day of days) {
+      if (day.date >= today && day.date <= w.end) {
+        const rem = Math.max(0, dailyCap - day.cases);
+        remainingCap += rem;
+        if (day.date > today) futureCap += rem;
+        if (rem >= 0.01) remainingOrderableDays++;
+      }
+    }
+  }
+
+  if (needCases === 0) {
+    status = 'achieved'; badge = '✓ ノルマ達成';
+    message = `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース`;
+  } else if (w.end < today) {
+    status = 'missed'; badge = '✕ 未達';
+    message = `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・あと ${fmtCases(needCases)}ケース`;
+  } else if (w.start <= today && today <= w.end && needCases > remainingCap + 0.01) {
+    status = 'impossible'; badge = '✕ 今週達成不可';
+    message = `あと ${fmtCases(needCases)}ケース必要ですが、上限内で最大あと ${fmtCases(remainingCap)}ケースまでです`;
+  } else if (w.start <= today && today <= w.end && needCases > futureCap + 0.01) {
+    status = 'must_today'; badge = '⚠️ 本日発注必須';
+    message = `あと ${fmtCases(needCases)}ケース必要・残り発注可能日 ${remainingOrderableDays}日（上限考慮）`;
+  } else {
+    status = 'ok'; badge = 'あと ' + fmtCases(needCases) + 'ケース';
+    message = `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・最短あと ${minDaysNeeded}日`;
+    if (remainingOrderableDays != null) message += `・今週発注可能日残り ${remainingOrderableDays}日`;
+  }
+  return { kind, weeklyCases, dailyCap, days, totalCases, orderCount, needCases, minDaysNeeded, remainingCap, futureCap, remainingOrderableDays, status, badge, message, overLimit, unknownQty };
+}
+
+function paintBagQuota() {
+  if (!CL.date) return;
+  const bag = calcBagItemQuota('bag');
+  const label = calcBagItemQuota('label');
+
+  const todayVal = $('amazonBagTodayVal');
+  if (todayVal) {
+    const day = getEffectiveBagDay(CL.date);
+    const parts = [];
+    if (day.bagCases > 0) parts.push(`オレンジバッグ ${fmtCases(day.bagCases)}ケース`);
+    if (day.labelCases > 0) parts.push(`ラベル ${fmtCases(day.labelCases)}ケース`);
+    if (day.unknownQty) parts.push('発注済（数量不明）');
+    todayVal.textContent = parts.length ? parts.join(' / ') : (String(CL.amazonBagOrder || '').trim() || '未発注（またはメール未受信）');
+  }
+
+  const quota = $('amazonBagQuota');
+  if (quota) {
+    quota.replaceChildren();
+    for (const q of [bag, label]) {
+      const name = q.kind === 'bag' ? 'オレンジバッグ（集荷バッグ）' : 'ラベル（じゃばら感熱紙）';
+      const pct = Math.min(100, Math.round(q.totalCases / q.weeklyCases * 100));
+      const warnings = [];
+      if (q.overLimit.length) warnings.push(`1日の上限${q.dailyCap}ケースを超過: ${q.overLimit.map(x => `${shortDate(x.date)} ${fmtCases(x.cases)}ケース`).join('、')}`);
+      if (q.unknownQty.length) warnings.push(`数量不明の「発注済」: ${q.unknownQty.map(shortDate).join('、')}`);
+      const item = h('div', { class: 'bag-quota-item' },
+        h('div', { class: 'bag-quota-head' },
+          h('span', { class: 'bag-quota-name' }, name),
+          h('span', { class: 'bag-quota-badge ' + q.status }, q.badge)),
+        h('div', { class: 'bag-progress' },
+          h('div', { class: 'progress-head' }, h('span', {}, `実績 ${fmtCases(q.totalCases)} / ${q.weeklyCases}ケース`), h('span', {}, `${pct}%`)),
+          h('div', { class: 'bar' }, h('i', { style: `width:${pct}%` }))),
+        h('p', { class: 'bag-quota-message' }, q.message),
+        warnings.length ? h('p', { class: 'bag-warnings' }, warnings.join(' / ')) : null,
+        h('div', { class: 'bag-days' }, ...q.days.map(d =>
+          h('div', { class: 'bag-day-chip' + (d.date === CL.date ? ' is-today' : '') + (d.over ? ' is-over' : '') },
+            h('small', {}, DOW[parseDate(d.date).getDay()] + '曜'),
+            h('strong', {}, fmtCases(d.cases))))));
+      quota.append(item);
+    }
+  }
+
+  const badge = document.querySelector('[data-bag-sec-badge]');
+  if (badge) {
+    if (bag.status === 'achieved' && label.status === 'achieved') {
+      badge.textContent = '📦 週ノルマ達成';
+      badge.className = 'bag-sec-badge is-ok';
+    } else {
+      badge.textContent = `📦 バッグ ${fmtCases(bag.totalCases)}/${bag.weeklyCases}・ラベル ${fmtCases(label.totalCases)}/${label.weeklyCases}`;
+      const needWarning = ['must_today', 'impossible', 'missed'].includes(bag.status) || ['must_today', 'impossible', 'missed'].includes(label.status);
+      badge.className = 'bag-sec-badge' + (needWarning ? ' is-warn' : '');
+    }
+  }
 }
 
 function clLoad(date) {
@@ -1169,8 +1470,10 @@ function clLoad(date) {
   CL.date = date; CL.state = null; CL.pendingRemote = null; CL.collapsed = {};
   CL.dutyManual = false;
   CL.amazonBagOrder = '';
+  CL.bagManualOpen = false;
   CL.duty = { toiletChecked: false, garbageChecked: false };
   loadMorning(date);
+  watchBagWeek(date);
   if (STAFF.started) watchStaffDone(date);
   CL.saver.reset(null);
   renderChecklist();
@@ -1252,6 +1555,7 @@ function renderChecklist() {
       isNow ? h('span', { class: 'now-tag' }, 'いま') : null,
       fields.length ? h('span', { class: 'sec-count' + (filled === fields.length ? ' is-done' : ''), title: '記入欄' }, `✎ ${filled}/${fields.length}`) : null,
       checks.length ? h('span', { class: 'sec-count' + (done === checks.length ? ' is-done' : ''), title: 'チェック' }, `✓ ${done}/${checks.length}`) : null,
+      sec.key === 'evening' ? h('span', { class: 'bag-sec-badge', 'data-bag-sec-badge': '' }, '📦 集計中') : null,
       h('span', { class: 'chev', 'aria-hidden': 'true' }, collapsed ? '＋' : '－'));
 
     const body = [];
@@ -1280,6 +1584,7 @@ function renderChecklist() {
   paintShip();
   renderDutyBox();
   updateProgress();
+  paintBagQuota();
 }
 
 function autoCollapsed(sec, allDone, nowKey) {
@@ -1314,9 +1619,62 @@ $('clOpenAllBtn').onclick = () => {
 function clItemView(key, it, i) {
   if (it.type === 'amazonBagOrder') {
     const text = String(CL.amazonBagOrder || '').trim();
+    const bag = h('input', { type: 'number', class: 'bag-manual-input', min: '0', max: '10', step: '0.1', inputmode: 'decimal', value: typeof it.bagCases === 'number' ? fmtCases(it.bagCases) : '' });
+    const labelCases = h('input', { type: 'number', class: 'bag-manual-input', min: '0', max: '3', step: '0.1', inputmode: 'decimal', value: typeof it.labelCases === 'number' ? fmtCases(it.labelCases) : '' });
+    const thermalParts = h('input', { type: 'number', class: 'bag-manual-input', min: '0', step: '1', inputmode: 'numeric', value: typeof it.labelCases === 'number' ? String(Math.round(roundCases(it.labelCases) * 3)) : '' });
+
+    bag.addEventListener('input', e => {
+      if (e.target.value === '') delete it.bagCases;
+      else { const n = Number(e.target.value); if (Number.isFinite(n) && n >= 0) it.bagCases = roundCases(n); }
+      clTouched(); paintBagQuota();
+    });
+    labelCases.addEventListener('input', e => {
+      if (e.target.value === '') delete it.labelCases;
+      else { const n = Number(e.target.value); if (Number.isFinite(n) && n >= 0) it.labelCases = roundCases(n); }
+      thermalParts.value = typeof it.labelCases === 'number' ? String(Math.round(it.labelCases * 3)) : '';
+      clTouched(); paintBagQuota();
+    });
+    thermalParts.addEventListener('input', e => {
+      if (e.target.value === '') delete it.labelCases;
+      else { const n = Number(e.target.value); if (Number.isFinite(n) && n >= 0) it.labelCases = roundCases(n / 3); }
+      labelCases.value = typeof it.labelCases === 'number' ? fmtCases(it.labelCases) : '';
+      clTouched(); paintBagQuota();
+    });
+
+    const quick = (label, n, fn) => h('button', { type: 'button', onclick: fn }, label);
+    const manual = h('div', { class: 'bag-manual-panel', hidden: !CL.bagManualOpen },
+      h('div', { class: 'bag-manual-row' },
+        h('span', { class: 'bag-manual-label' }, 'オレンジバッグ（ケース）'), bag),
+      h('div', { class: 'bag-quick-actions' },
+        quick('10ケース', 10, () => { bag.value = '10'; it.bagCases = 10; clTouched(); paintBagQuota(); }),
+        quick('0', 0, () => { bag.value = '0'; it.bagCases = 0; clTouched(); paintBagQuota(); })),
+      h('div', { class: 'bag-manual-row' },
+        h('span', { class: 'bag-manual-label' }, 'ラベル（ケース）'), labelCases),
+      h('div', { class: 'bag-quick-actions' },
+        quick('3ケース', 3, () => { labelCases.value = '3'; thermalParts.value = '9'; it.labelCases = 3; clTouched(); paintBagQuota(); }),
+        quick('0', 0, () => { labelCases.value = '0'; thermalParts.value = '0'; it.labelCases = 0; clTouched(); paintBagQuota(); })),
+      h('div', { class: 'bag-manual-row' },
+        h('span', { class: 'bag-manual-label' }, 'じゃばら感熱紙（部）'), thermalParts),
+      h('div', { class: 'bag-quick-actions' },
+        quick('3部(1ｹｰｽ)', 3, () => { thermalParts.value = '3'; labelCases.value = '1'; it.labelCases = 1; clTouched(); paintBagQuota(); }),
+        quick('9部(3ｹｰｽ)', 9, () => { thermalParts.value = '9'; labelCases.value = '3'; it.labelCases = 3; clTouched(); paintBagQuota(); })),
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => {
+        delete it.bagCases; delete it.labelCases;
+        bag.value = ''; labelCases.value = ''; thermalParts.value = '';
+        clTouched(); paintBagQuota();
+      } }, '自動連携に戻す'));
+
+    const today = h('div', { class: 'amazon-bag-today' },
+      h('div', { class: 'amazon-bag-today-value', id: 'amazonBagTodayVal' }, text || '未発注（またはメール未受信）'),
+      h('button', { type: 'button', class: 'btn btn-sm bag-manual-toggle', onclick: () => { CL.bagManualOpen = !CL.bagManualOpen; renderChecklist(); } },
+        CL.bagManualOpen ? '手動入力を閉じる' : '✏️ 手動入力・修正'));
+
+    const quota = h('div', { class: 'amazon-bag-quota', id: 'amazonBagQuota' });
     return h('div', { class: 'amazon-order' + (text ? '' : ' is-empty') },
       h('span', { class: 'amazon-order-title' }, it.title || 'Amazonバッグ発注確認'),
-      h('span', { class: 'amazon-order-value' }, text || '未発注（またはメール未受信）'));
+      today,
+      manual,
+      quota);
   }
   if (it.type === 'checkbox') {
     return h('label', { class: 'check' + (it.checked ? ' is-on' : '') },
