@@ -47,3 +47,23 @@ test('legacy Yamato CSV uses AG for the order number', () => {
   assert.equal(result.rows.length, 1);
   assert.equal(result.rows[0].orderNo, 'No:ABC-12345');
 });
+
+test('Shopee labels accept TWN OrderID and SPX tracking numbers', () => {
+  const window = loadWindowScript('pack-qr.js');
+
+  assert.equal(window.PackQr.isShopeeOrder('261130MPCMG96F'), true);
+  assert.equal(window.PackQr.isShopeeTracking('SPXTH123456789012'), true);
+
+  assert.equal(
+    window.PackQr.shopeeLabelMatch('261130MPCMG96F', '', '261130MPCMG96F').ok,
+    true
+  );
+  assert.equal(
+    window.PackQr.shopeeLabelMatch('261130MPCMG96F', 'SPXTH123456789012', 'SPXTH123456789012').ok,
+    true
+  );
+  assert.equal(
+    window.PackQr.shopeeLabelMatch('261130MPCMG96F', 'SPXTH123456789012', 'SPXTH999999999999').shape,
+    true
+  );
+});

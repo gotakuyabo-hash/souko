@@ -1185,37 +1185,27 @@ async function orderLabelCheck(raw){
   flash(false, '✕ 別の注文の送り状です', 'この送り状：' + name + '（' + (L.d.name || '') + (L.d.orderNo ? '・' + L.d.orderNo : '') + '）\n開いている注文：' + state.order + '\n貼る送り状を確かめてください（タップ・Escで閉じる）');
   return true;
 }
-// Shopeeのラベル（分割くんの検品書）：ラベルのバーコードは追跡番号（例：SG264349075528U）で、shipments には入っていない
-//   検品書のQRの l=（追跡番号）か o=（OrderID）と同じなら、この注文の送り状。Firestoreは読まない
-const SHOPEE_TRK = /^(?:[A-Z]{2}|SPX[A-Z]{2})\d{8,15}[A-Z]{0,3}$/; // Shopeeの追跡番号の形（SG…U・SPXTH…・MY… など）
-const SHOPEE_SN = /^\d{6}(?=[0-9A-Z]*[A-Z])[0-9A-Z]{8}$/;       // ShopeeのOrderIDの形（例：261130MPCMG96F）
-function shopeeSnCandidates(raw){
-  const s = String(raw || '').normalize('NFKC').toUpperCase();
-  const found = new Set();
-  for (const m of s.matchAll(/[0-9]{6}[0-9A-Z]{8}/g)) {
-    const c = m[0];
-    if (SHOPEE_SN.test(c)) found.add(c);
-  }
-  return [...found];
-}
+// Shopeeのラベル（分割くんの検品書）：TWNはOrderID、ほかの国はSPXで始まる追跡番号。
+// 検品QRの l=（追跡番号）か o=（OrderID）とスキャン値を照合し、Firestoreは読まない。
 function qrLabelCheck(raw){
-  const k = loose(raw); if (!k) return false;
-  const mine = loose(state.lbl), ord = loose(state.order);
-  const snCandidates = shopeeSnCandidates(raw).map(loose);
-  const matchedOrder = ord && snCandidates.includes(ord) ? ord : (ord && k === ord ? ord : '');
-  if ((mine && k === mine) || (matchedOrder && (state.lbl || state.src === 'medi' || SHOPEE_SN.test(ord)))) {
-    state.label = 'Shopee ' + (mine && k === mine ? state.lbl : 'OrderID ' + state.order);
+  const match = PackQr.shopeeLabelMatch(state.order, state.lbl, raw);
+  if (match.ok) {
+    state.label = match.kind === 'tracking'
+      ? 'Shopee ' + match.value
+      : 'Shopee OrderID ' + match.value;
     beep(true);
     const allOk = state.items.every(x => x.scanned === x.qty);
     flash(true, '✓ 送り状OK', state.label + (allOk ? '\n梱包OK・次の検品シートへ' : '\n残りの商品を読んでください'), 1300);
     render(); return true;
   }
-  // Shopeeのラベルらしいが、この注文のものではない
-  const sameShape = mine && /^[A-Z]{2}/.test(mine) && k.slice(0, 2) === mine.slice(0, 2) && Math.abs(k.length - mine.length) <= 1;
-  if (SHOPEE_TRK.test(k) || sameShape || (ord && SHOPEE_SN.test(k) && SHOPEE_SN.test(ord))) {
+  // Shopeeのラベルらしいが、この注文のものではない。
+  if (match.shape) {
     beep(false);
-    if (!mine && !SHOPEE_SN.test(k)) flash(false, '検品書に送り状番号が入っていません', '読んだコード：' + raw + '\nこの検品書では、Shopeeのラベルの追跡番号を照合できません。ラベルのOrderIDのバーコードを読むか、目で確かめてください（タップ・Escで閉じる）');
-    else flash(false, '✕ 別の注文の送り状です', '読んだラベル：' + raw + '\n開いている注文：' + state.order + (state.lbl ? '（' + state.lbl + '）' : '') + '\n貼る送り状を確かめてください（タップ・Escで閉じる）');
+    if (!state.lbl && !PackQr.isShopeeOrder(raw)) {
+      flash(false, '検品書に送り状番号が入っていません', '読んだコード：' + raw + '\nこの検品書では、Shopeeのラベルの追跡番号を照合できません。ラベルのOrderIDのバーコードを読むか、目で確かめてください（タップ・Escで閉じる）');
+    } else {
+      flash(false, '✕ 別の注文の送り状です', '読んだラベル：' + raw + '\n開いている注文：' + state.order + (state.lbl ? '（' + state.lbl + '）' : '') + '\n貼る送り状を確かめてください（タップ・Escで閉じる）');
+    }
     return true;
   }
   return false;

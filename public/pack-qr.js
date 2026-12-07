@@ -89,6 +89,41 @@
     return build(0);
   }
 
+  // Shopeeのラベルは、国によって内容が違う。
+  // TWNはOrderID、ほかの国はSPXで始まる追跡番号。
+  // 検品QRにはo=（OrderID）とl=（追跡番号）が別に入るため、どちらでも照合できる。
+  function shopeeLoose(v) {
+    return String(v ?? '').normalize('NFKC').toUpperCase().replace(/[^0-9A-Z]/g, '');
+  }
+  function isShopeeTracking(v) {
+    return /^SPX[A-Z0-9-]*$/i.test(shopeeLoose(v));
+  }
+  function isShopeeOrder(v) {
+    const s = shopeeLoose(v);
+    return /^\d{6}(?=[0-9A-Z]*[A-Z])[0-9A-Z]{8}$/.test(s);
+  }
+  function shopeeOrderCandidates(v) {
+    const s = String(v ?? '').normalize('NFKC').toUpperCase();
+    const found = new Set();
+    for (const m of s.matchAll(/[0-9]{6}[0-9A-Z]{8}/g)) {
+      if (isShopeeOrder(m[0])) found.add(shopeeLoose(m[0]));
+    }
+    return [...found];
+  }
+  function shopeeLabelMatch(order, label, raw) {
+    const k = shopeeLoose(raw), ord = shopeeLoose(order), mine = shopeeLoose(label);
+    if (!k) return { ok: false, shape: false };
+    if (mine && k === mine) return { ok: true, kind: 'tracking', value: String(label || '').trim() };
+    const candidates = shopeeOrderCandidates(raw);
+    if (ord && (candidates.includes(ord) || k === ord)) {
+      return { ok: true, kind: 'order', value: String(order || '').trim() };
+    }
+    const mineTracking = isShopeeTracking(mine);
+    const sameTrackingPrefix = mineTracking && k.length >= 3 && k.startsWith(mine.slice(0, 3));
+    const shape = isShopeeTracking(k) || sameTrackingPrefix || (ord && isShopeeOrder(k) && isShopeeOrder(ord));
+    return { ok: false, shape };
+  }
+
   function printSheets(sheets, heading, PACK_URL){
     if (!global.qrcode){ alert('QRを作る部品を読み込めませんでした。ページを開き直してください'); return; }
     const e = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -120,5 +155,16 @@
     setTimeout(() => { fr.contentWindow.focus(); fr.contentWindow.print(); setTimeout(() => fr.remove(), 1000); }, 400);
   }
 
-  global.PackQr = { parse, sheetHash, printSheets, safeDecode, VERSION: 1 };
+  global.PackQr = {
+    parse,
+    sheetHash,
+    printSheets,
+    safeDecode,
+    shopeeLoose,
+    isShopeeTracking,
+    isShopeeOrder,
+    shopeeOrderCandidates,
+    shopeeLabelMatch,
+    VERSION: 2
+  };
 })(window);
