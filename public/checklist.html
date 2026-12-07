@@ -1755,9 +1755,23 @@ function clDelete(key, i) {
 }
 
 const FROZEN_SECTION = 'evening';
-const FROZEN = { days: null, error: false };
+const FROZEN = { days: null, error: false, shipCancelKeys: new Set(), shipmentCancelKeys: new Set() };
 function frozenDay() { return FROZEN.days && CL.date ? FROZEN.days[CL.date] : null; }
-function frozenCount() { const d = frozenDay(); return d && Array.isArray(d.orders) ? d.orders.length : 0; }
+function frozenOrderKey(raw) {
+  if (!raw) return '';
+  return String(raw).normalize('NFKC')
+    .replace(/^No:?[\.\s]*/i, '')
+    .replace(/[！-～]/g, s => String.fromCharCode(s.charCodeAt(0) - 0xFEE0))
+    .replace(/[\s\u3000\uFEFF\-\_\u2010-\u2015\u30fc\uff0d\uff3f]/g, '').toUpperCase();
+}
+function frozenCount() {
+  const d = frozenDay();
+  if (!d || !Array.isArray(d.orders)) return 0;
+  return d.orders.filter(order => {
+    const key = frozenOrderKey(order);
+    return key && !FROZEN.shipCancelKeys.has(key) && !FROZEN.shipmentCancelKeys.has(key);
+  }).length;
+}
 function frozenRow() {
   const n = frozenCount();
   if (n > 0) {
@@ -1778,6 +1792,27 @@ function watchFrozen() {
     FROZEN.days = snap.exists() ? snap.data() : {}; FROZEN.error = false;
     if (!isTyping('tab-checklist')) renderChecklist(); else updateProgress();
   }, e => { console.warn('frozen', e); FROZEN.error = true; renderChecklist(); });
+  onSnapshot(doc(db, 'settings', 'ship_cancels'), snap => {
+    const keys = (snap.exists() && snap.data().keys) || {};
+    FROZEN.shipCancelKeys = new Set(Object.keys(keys).map(frozenOrderKey).filter(Boolean));
+    if (!isTyping('tab-checklist')) renderChecklist(); else updateProgress();
+  }, e => { console.warn('ship_cancels', e); });
+  onSnapshot(query(collection(db, 'shipments'), where('canceled', '==', true)), snap => {
+    const canceledKeys = new Set();
+    snap.docs.forEach(d => {
+      const data = d.data();
+      const keys = [
+        ...(Array.isArray(data.keys) ? data.keys : []),
+        data.orderNo, data.managementNo, data.fixedNo
+      ];
+      keys.forEach(key => {
+        const normalized = frozenOrderKey(key);
+        if (normalized) canceledKeys.add(normalized);
+      });
+    });
+    FROZEN.shipmentCancelKeys = canceledKeys;
+    if (!isTyping('tab-checklist')) renderChecklist(); else updateProgress();
+  }, e => { console.warn('canceled shipments', e); });
 }
 
 async function saveDutyCheck(field, checked) {
