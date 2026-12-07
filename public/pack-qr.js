@@ -95,6 +95,13 @@
   function shopeeLoose(v) {
     return String(v ?? '').normalize('NFKC').toUpperCase().replace(/[^0-9A-Z]/g, '');
   }
+  function normalizeShopeeLabel(v) {
+    const s = String(v ?? '').normalize('NFKC').toUpperCase().trim();
+    const spx = s.match(/SPX[A-Z0-9-]+/);
+    if (spx) return spx[0];
+    const order = shopeeOrderCandidates(s)[0];
+    return order || s;
+  }
   function isShopeeTracking(v) {
     return /^SPX[A-Z0-9-]*$/i.test(shopeeLoose(v));
   }
@@ -161,6 +168,7 @@
     printSheets,
     safeDecode,
     shopeeLoose,
+    normalizeShopeeLabel,
     isShopeeTracking,
     isShopeeOrder,
     shopeeOrderCandidates,

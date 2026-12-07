@@ -53,6 +53,8 @@ test('Shopee labels accept TWN OrderID and SPX tracking numbers', () => {
 
   assert.equal(window.PackQr.isShopeeOrder('261130MPCMG96F'), true);
   assert.equal(window.PackQr.isShopeeTracking('SPXTH123456789012'), true);
+  assert.equal(window.PackQr.normalizeShopeeLabel('SPXTH123456789012 / 261130MPCMG96F'), 'SPXTH123456789012');
+  assert.equal(window.PackQr.normalizeShopeeLabel('261130MPCMG96F'), '261130MPCMG96F');
 
   assert.equal(
     window.PackQr.shopeeLabelMatch('261130MPCMG96F', '', '261130MPCMG96F').ok,
