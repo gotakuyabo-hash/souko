@@ -173,7 +173,7 @@ let stockHoldAlerts = [];
 const activeActionLocks = new Set();
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
-let orderSortState = { col: 'shipType', asc: true };
+let orderSortState = { col: 'standard', asc: true };
 let priorityOrderSort = false;
 let masterItemsCache = [];
 let masterRendered = [];
@@ -295,7 +295,7 @@ window.resetAllData = () => {
   uploadedFiles = [];
   pickGroups = []; pickMeta = null; pickStale = false;
   invalidateStockAllocation();
-  orderSortState = { col: 'shipType', asc: true };
+  orderSortState = { col: 'standard', asc: true };
   priorityOrderSort = false;
   const sortPriority = document.getElementById('sortPriority');
   if (sortPriority) sortPriority.classList.remove('on');
@@ -551,30 +551,75 @@ function compareShipTypes(typeA, typeB) {
   return 0;
 }
 
-function compareShopOrder(a, b) {
-  const kindA = KIND_RANK[a.kind] ?? 0, kindB = KIND_RANK[b.kind] ?? 0;
-  if (kindA !== kindB) return kindA - kindB;
-  const shipCmp = compareShipTypes(a.shipType, b.shipType);
-  if (shipCmp) return shipCmp;
-  const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
-  if (da !== db) return da - db;
+function getOrderMemo(rows) {
+  let fallback = '';
+  for (const r of rows || []) {
+    const memo = normText(r[COL.MEMO]);
+    if (!memo) continue;
+    const kb = r[COL.KOBAN] !== undefined ? String(r[COL.KOBAN]).trim() : '';
+    if (kb.endsWith('-0') || kb === '0') return memo;
+    if (!fallback) fallback = memo;
+  }
+  return fallback;
+}
+
+function getCompanyRank(shipType) {
+  const t = String(shipType || '').trim().toUpperCase();
+  if (!t) return 2;
+  if (t === 'SAGAWA') return 1;
+  return 0;
+}
+
+function getTypeRank(kind, shipType) {
+  if (kind === 'frozen') return 900;
+  const t = String(shipType || '').trim().toUpperCase();
+  if (kind === 'nekopos') return 500 + (SHIP_TYPE_RANK[t] || 0);
+  if (t === 'SAGAWA') return 0;
+  return SHIP_TYPE_RANK[t] || 100;
+}
+
+function compareOrders(a, b) {
+  if (orderSortState.col === 27) {
+    const ma = String(a.memo || '').trim();
+    const mb = String(b.memo || '').trim();
+    if (ma === '' && mb !== '') return 1;
+    if (ma !== '' && mb === '') return -1;
+    if (ma !== mb) {
+      const c = ma.localeCompare(mb, 'ja', { numeric: true });
+      return orderSortState.asc ? c : -c;
+    }
+    return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
+  }
+  const ca = getCompanyRank(a.shipType), cb = getCompanyRank(b.shipType);
+  if (ca !== cb) return ca - cb;
+  const ta = getTypeRank(a.kind, a.shipType), tb = getTypeRank(b.kind, b.shipType);
+  if (ta !== tb) return ta - tb;
   const ma = Number(a.materialSize) || 0, mb = Number(b.materialSize) || 0;
   if (ma !== mb) return mb - ma;
+  const ga = Number(a.globalPickTotal) || 0, gb = Number(b.globalPickTotal) || 0;
+  if (ga !== gb) return gb - ga;
+  const ka = String(a.globalPickKey || ''), kb = String(b.globalPickKey || '');
+  if (ka !== kb) {
+    if (!ka && kb) return 1;
+    if (ka && !kb) return -1;
+    return ka < kb ? -1 : 1;
+  }
   const pa = Number(a.pickCount) || 0, pb = Number(b.pickCount) || 0;
   if (pa !== pb) return pb - pa;
-  const na = String(a.productName || '').trim(), nb = String(b.productName || '').trim();
-  if (na !== nb) {
-    if (!na && nb) return 1;
-    if (na && !nb) return -1;
-    const nameCmp = na.localeCompare(nb, 'ja', { numeric: true });
-    if (nameCmp) return nameCmp;
-  }
+  const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
+  if (da !== db) return da - db;
   const sa = String(a.shop || '').trim(), sb = String(b.shop || '').trim();
-  if (!sa && sb) return 1;
-  if (sa && !sb) return -1;
-  const shopCmp = sa.localeCompare(sb, 'ja', { numeric: true });
-  if (shopCmp) return shopCmp;
+  if (sa !== sb) {
+    if (!sa && sb) return 1;
+    if (sa && !sb) return -1;
+    const sc = sa.localeCompare(sb, 'ja', { numeric: true });
+    if (sc) return sc;
+  }
   return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
+}
+
+function compareShopOrder(a, b) {
+  return compareOrders(a, b);
 }
 
 function orderPriorityMetrics(rows, masterMap) {
@@ -684,27 +729,33 @@ function getOrderNosInSheetOrder() {
   const kindMap = getOrderKindMap();
   const shipTypeMap = getOrderShipTypeMap();
   const masterMap = masterMapCache || new Map();
-  const totals = priorityOrderSort ? buildGlobalPickTotals(masterMap) : new Map();
+  const totals = buildGlobalPickTotals(masterMap);
+  const rowsByNo = new Map();
+  getAllOrderRows().forEach(r => {
+    const no = cleanOrderNoNormalized(r[COL.ORDER]);
+    if (!no) return;
+    if (!rowsByNo.has(no)) rowsByNo.set(no, []);
+    rowsByNo.get(no).push(r);
+  });
   return Array.from(shopMap.entries())
     .map(([no, shop], originalIndex) => {
+      const rows = rowsByNo.get(no) || [];
       let orderDateMs = null;
-      let rows = [];
-      getAllOrderRows().forEach(r => {
-        if (cleanOrderNoNormalized(r[COL.ORDER]) !== no) return;
-        rows.push(r);
+      rows.forEach(r => {
         const ms = getOrderDateMs(r);
         if (ms != null && (orderDateMs == null || ms < orderDateMs)) orderDateMs = ms;
       });
       return setPriorityFields({
         no,
         shop,
+        memo: getOrderMemo(rows),
         kind: kindMap.get(no) || 'other',
         shipType: shipTypeMap.get(no) || '',
         orderDateMs,
         originalIndex
       }, rows, masterMap, totals);
     })
-    .sort(comparePriorityOrder)
+    .sort(compareOrders)
     .map(o => o.no);
 }
 
@@ -735,14 +786,21 @@ function renderOrderSection() {
   }
   document.getElementById('shipNotice').innerHTML = notice;
 
-  ['sortAB'].forEach(id => document.getElementById(id)?.classList.remove('on'));
-  if (orderSortState.col === 27) document.getElementById('sortAB')?.classList.add('on');
+  document.getElementById('sortStandard')?.classList.toggle('on', orderSortState.col !== 27);
+  document.getElementById('sortAB')?.classList.toggle('on', orderSortState.col === 27);
   const sortAB = document.getElementById('sortAB');
   if (sortAB) sortAB.textContent = 'AB列（メモ1）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
 
   renderOrderPreview();
   renderCheckSection();
 }
+
+window.sortOrderRowsStandard = () => {
+  if (!uploadedFiles.some(f => f.type === 'order')) return;
+  orderSortState = { col: 'standard', asc: true };
+  applyOrderSort();
+  renderOrderSection();
+};
 
 window.sortOrderRowsByCol = (colIndex) => {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
@@ -783,64 +841,45 @@ window.togglePriorityOrderSort = async () => {
 
 function applyOrderSort() {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
+  const kindMap = getOrderKindMap();
   const shipTypeMap = getOrderShipTypeMap();
+  const masterMap = masterMapCache || new Map();
+  const totals = buildGlobalPickTotals(masterMap);
   orderFiles.forEach(file => {
     const groups = new Map();
     file.rows.forEach(row => {
-      const no = row[COL.ORDER] !== undefined ? String(row[COL.ORDER]) : '';
+      const no = cleanOrderNoNormalized(row[COL.ORDER]) || String(row[COL.ORDER] ?? '');
       if (!groups.has(no)) groups.set(no, []);
       groups.get(no).push(row);
     });
-    const arr = Array.from(groups.values());
-    const prio = new Map();
-    const masterMap = masterMapCache || new Map();
-    const totals = priorityOrderSort ? buildGlobalPickTotals(masterMap) : new Map();
-    arr.forEach(g => prio.set(g, setPriorityFields({}, g, masterMap, totals)));
-    arr.sort((a, b) => {
-      if (priorityOrderSort) {
-        const am = prio.get(a), bm = prio.get(b);
-        if (am.globalPickTotal !== bm.globalPickTotal) return bm.globalPickTotal - am.globalPickTotal;
-        if (am.globalPickKey !== bm.globalPickKey) return am.globalPickKey < bm.globalPickKey ? -1 : 1;
-        if (am.pickCount !== bm.pickCount) return bm.pickCount - am.pickCount;
-        if (am.materialSize !== bm.materialSize) return bm.materialSize - am.materialSize;
-      }
-      if (orderSortState.col === 27 || orderSortState.col === 31) {
-        const va = a[0][orderSortState.col] !== undefined ? String(a[0][orderSortState.col]) : '';
-        const vb = b[0][orderSortState.col] !== undefined ? String(b[0][orderSortState.col]) : '';
-        const c = va.localeCompare(vb, 'ja', { numeric: true });
-        if (c !== 0) return orderSortState.asc ? c : -c;
-      }
-      if (!priorityOrderSort && orderSortState.col === 'shipType') {
-        const noA = cleanOrderNoNormalized(a[0][COL.ORDER]);
-        const noB = cleanOrderNoNormalized(b[0][COL.ORDER]);
-        const shipCmp = compareShipTypes(shipTypeMap.get(noA) || '', shipTypeMap.get(noB) || '');
-        if (shipCmp) return shipCmp;
-      }
-      const dateIdx = findOrderDateHeaderIndex(file.header);
+    const dateIdx = findOrderDateHeaderIndex(file.header);
+    const items = Array.from(groups.entries()).map(([no, rows], originalIndex) => {
+      let orderDateMs = null;
       if (dateIdx >= 0) {
-        const da = parseOrderDateMs(a[0][dateIdx]);
-        const db = parseOrderDateMs(b[0][dateIdx]);
-        if (da == null && db != null) return 1;
-        if (da != null && db == null) return -1;
-        if (da != null && db != null && da !== db) return da - db;
+        rows.forEach(r => {
+          const ms = parseOrderDateMs(r[dateIdx]);
+          if (ms != null && (orderDateMs == null || ms < orderDateMs)) orderDateMs = ms;
+        });
       }
-      if (!priorityOrderSort) {
-        const am = prio.get(a), bm = prio.get(b);
-        const ma = Number(am.materialSize) || 0, mb = Number(bm.materialSize) || 0;
-        if (ma !== mb) return mb - ma;
-        const pa = Number(am.pickCount) || 0, pb = Number(bm.pickCount) || 0;
-        if (pa !== pb) return pb - pa;
-        const na = String(am.productName || '').trim(), nb = String(bm.productName || '').trim();
-        if (na !== nb) {
-          if (!na && nb) return 1;
-          if (na && !nb) return -1;
-          const c = na.localeCompare(nb, 'ja', { numeric: true });
-          if (c) return c;
-        }
-      }
-      return 0;
+      const shopRow = rows.find(r => {
+        const kb = r[COL.KOBAN] !== undefined ? String(r[COL.KOBAN]).trim() : '';
+        return kb.endsWith('-0') || kb === '0';
+      }) || rows[0];
+      return {
+        rows,
+        obj: setPriorityFields({
+          no,
+          shop: shopRow ? (shopRow[COL.SHOP] || '') : '',
+          memo: getOrderMemo(rows),
+          kind: kindMap.get(no) || 'other',
+          shipType: shipTypeMap.get(no) || '',
+          orderDateMs,
+          originalIndex
+        }, rows, masterMap, totals)
+      };
     });
-    file.rows = arr.flat();
+    items.sort((a, b) => compareOrders(a.obj, b.obj));
+    file.rows = items.flatMap(x => x.rows);
   });
 }
 
@@ -1258,8 +1297,9 @@ async function runAutoPick() {
   if (!getAllOrderRows().length) return;
   if (activeActionLocks.has('calcPickBtn')) { autoPickPending = true; return; }   // 計算中なら、終わってからもう一度
   await window.processOrderPickCalculation({ auto: true });
-  // 引当てが終わったので、欠品保留を除いた全体ピック数で並べ直す
-  if (priorityOrderSort) { applyOrderSort(); renderOrderSection(); renderCheckSection(); }
+  // 引当て・資材サイズ反映後に並べ直す
+  try { await loadPackMaterials(); } catch (e) { console.warn(e); }
+  applyOrderSort(); renderOrderSection(); renderCheckSection();
   updateButtons();   // 計算が終わった状態でボタンの表示を直す
   if (autoPickPending) { autoPickPending = false; scheduleAutoPick(); }
 }
@@ -3256,10 +3296,8 @@ function convertSagawaRowToB2(s, template, settings, addrOverride) {
 window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引き当て中…', async () => {
   if (!await safeEnsureStockAllocation()) return;
   if (zipsStillLoading()) return;
-  if (priorityOrderSort) {
-    try { await getMasterMapCached(); } catch (e) { console.warn(e); }
-    try { await loadPackMaterials(); } catch (e) { console.warn(e); }
-  }
+  try { await getMasterMapCached(); } catch (e) { console.warn(e); }
+  try { await loadPackMaterials(); } catch (e) { console.warn(e); }
   const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 検品シートと同じ並び・欠品保留は除外
   const shippedNos = []; // チェックリストの出荷件数に足す注文
   const frozenNos = []; // チェックリストに出す冷凍の注文
@@ -3386,10 +3424,8 @@ window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引�
 window.exportEhidenCsv = () => withActionLock('ehidenBtn', '佐川CSVを引き当て中…', async () => {
   if (!await safeEnsureStockAllocation()) return;
   if (zipsStillLoading()) return;
-  if (priorityOrderSort) {
-    try { await getMasterMapCached(); } catch (e) { console.warn(e); }
-    try { await loadPackMaterials(); } catch (e) { console.warn(e); }
-  }
+  try { await getMasterMapCached(); } catch (e) { console.warn(e); }
+  try { await loadPackMaterials(); } catch (e) { console.warn(e); }
   const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 欠品保留は送り状へ出さない
   const shippedNos = []; // チェックリストの出荷件数に足す注文
   const frozenNos = []; // チェックリストに出す冷凍の注文
@@ -4063,16 +4099,20 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
     group.rows.push(r);
   });
 
-  // ショップ順に並べる（送り状出力と検品シートの基準）
+  // 標準順（配送会社→配送種別→梱包サイズ→総ピック数）またはメモ1欄順で並べる
   const kindMap = getOrderKindMap();
+  const shipTypeMap = getOrderShipTypeMap();
   const groups = Array.from(orderGroupMap.values());
-  const pickTotals = priorityOrderSort ? buildGlobalPickTotals(masterMap) : new Map();
+  const pickTotals = buildGlobalPickTotals(masterMap);
   groups.forEach((g, i) => {
-    g.kind = kindMap.get(cleanOrderNoNormalized(g.orderNo)) || 'other';
+    const no = cleanOrderNoNormalized(g.orderNo);
+    g.kind = kindMap.get(no) || 'other';
+    g.shipType = shipTypeMap.get(no) || '';
+    g.memo = getOrderMemo(g.rows);
     g.originalIndex = i;
     setPriorityFields(g, g.rows, masterMap, pickTotals);
   });
-  groups.sort(comparePriorityOrder);
+  groups.sort(compareOrders);
   // 「1/5」の数え方：ショップごとにネコポスと通常配送をまたいで連番にする
   const shopTotals = new Map();
   groups.forEach(g => { const k = String(g.shop || '').trim(); shopTotals.set(k, (shopTotals.get(k) || 0) + 1); });
