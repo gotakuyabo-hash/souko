@@ -1,7 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, collection, doc, getDoc, getDocs, onSnapshot, setDoc, serverTimestamp, writeBatch, runTransaction, updateDoc, deleteDoc, deleteField, FieldPath, query, where, getCountFromServer } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { LZ, lzCode, lzDelOut, lzLoad, lzReset, lzSelect, lzStock, lzStore, openLzIn, openLzOut, renderLz } from "./irai-lazada.js";
+import { LZ, lzCode, lzDelOut, lzFeeRows, lzLoad, lzLoadBillData, lzReset, lzSelect, lzStock, lzStore, openLzIn, openLzOut, renderLz, smOutDo } from "./irai-lazada.js";
 import { ZC, openZcCart, openZcIn, openZcShopEdit, renderZc, zcAdd, zcKey, zcLoad } from "./irai-zaico.js";
 
 const firebaseConfig = {
@@ -194,8 +194,10 @@ async function openLazadaForSadamono(r, mode) {
     return;
   }
   if (mode === 'in') {
-    openLzIn();
-    toast('定者さんのラザダ在庫画面を開きました。入庫を登録してから依頼を完了にしてください');
+    const orderNo = reqOrderId(r);
+    const onDone = async () => { await writeAction(r, { done: true, doneDate: todayJST() }); };
+    openLzIn({ defaultNote: [orderNo, r.id].filter(Boolean).join(' / '), onDone });
+    toast('定者さんのラザダ在庫画面を開きました。入庫登録後に依頼が自動で完了します');
     return;
   }
   let targetKey = '';
@@ -209,8 +211,13 @@ async function openLazadaForSadamono(r, mode) {
       if (hit) targetKey = hit.key;
     }
   }
-  openLzOut(targetKey);
-  toast('定者さんのラザダ在庫画面を開きました。出庫を登録してから依頼を完了にしてください');
+  const orderNo = reqOrderId(r);
+  let defaultQty = 0;
+  const want = parseItems(r);
+  if (want.length === 1) defaultQty = Number(want[0].qty) || 0;
+  const onDone = async () => { await writeAction(r, { done: true, doneDate: todayJST() }); };
+  openLzOut(targetKey, { defaultNote: [orderNo, r.id].filter(Boolean).join(' / '), defaultQty, onDone });
+  toast('定者さんのラザダ在庫画面を開きました。出庫登録後に依頼が自動で完了します');
 }
 
 const PACK_DOC = () => doc(db, 'settings', 'hokan_pack');
@@ -1827,6 +1834,7 @@ function openNewLotSheet() {
 function billData() {
   const ym = S.billMonth || prevMonth(), cut = monthEnd(ym);
   const rows = new Map();
+  if (!LZ.billLoaded && !LZ.billLoading) lzLoadBillData();
   const get = (k, name) => {
     if (!rows.has(k)) rows.set(k, { seller: k, name: name || sellerInfo(k).name || '', mode: feeMode(k), qty: 0, amount: 0, lots: [] });
     const g = rows.get(k); if (!g.name && name) g.name = name; return g;
@@ -1842,6 +1850,25 @@ function billData() {
     g.qty += billable; g.amount += amount;
     g.lots.push({ product: l.product, jan: l.jan || '', model: l.model || '', orderId: l.orderId || '', inDate: l.inDate, expiry: l.expiry || '', rem, billable, amount });
   });
+  LZ.bySeller.forEach((D, sid) => {
+    const seller = LZ.sellers.find(x => x.id === sid) || {};
+    const teisha = /定者|191|IP191/i.test([seller.name, seller.platform, D.title].filter(Boolean).join(' '));
+    const lzRows = lzFeeRows(D, ym);
+    const qty = lzRows.reduce((s, r) => s + (Number(r.left) || 0), 0);
+    if (!qty) return;
+    const management = teisha ? 'IP191' : sid;
+    const g = get('lz:' + sid, seller.name || D.title || 'ラザダ在庫');
+    g.mode = 'item';
+    g.seller = management;
+    g.source = 'lazada';
+    g.qty += qty;
+    g.amount += qty * HOKAN_RATE;
+    lzRows.forEach(r => g.lots.push({
+      product: r.name || '', jan: r.code || '', model: '', orderId: '', inDate: r.inDate,
+      expiry: '', rem: Number(r.left) || 0, billable: Number(r.left) || 0,
+      amount: (Number(r.left) || 0) * HOKAN_RATE
+    }));
+  });
   S.sellers.forEach(d => { if (d.seller && feeMode(d.seller) === 'pallet' && palletFee(d.seller) > 0) get(d.seller, d.name); });
   rows.forEach(g => { if (g.mode === 'pallet') { const d = sellerInfo(g.seller); g.pallets = Number(d.pallets) || 0; g.palletRate = Number(d.palletRate) || 0; g.amount = palletFee(g.seller); } });
   const list = [...rows.values()].filter(g => g.amount > 0).sort((a, b) => a.seller.localeCompare(b.seller, 'ja'));
@@ -1853,16 +1880,18 @@ function renderBill() {
   const { ym, cut, list } = billData();
   if ($('billMonth').value !== ym) $('billMonth').value = ym;
   $('billRule').textContent = `${cut} 時点で、保管日から${HOKAN_FREE_MONTHS}ヶ月以上たっている在庫の残り点数 × ${HOKAN_RATE}円 で計算しています。パレット契約のセラーは「枚数 × 単価」の月額で、「保管料なし」のセラーは含みません（金額はすべて税抜・月ごとの請求）。`;
+  if (LZ.billLoading) { $('billBody').innerHTML = '<div class="loading">ラザダ在庫を読み込み中…</div>'; return; }
+  if (LZ.billErr) { $('billBody').innerHTML = `<div class="alert">${esc(LZ.billErr)}</div>`; return; }
   if (S.lotsErr) { $('billBody').innerHTML = `<div class="alert">${esc(S.lotsErr)}</div>`; return; }
   if (!list.length) { $('billBody').innerHTML = `<div class="empty">${esc(ym)} の保管料の対象はありません。</div>`; return; }
   const ta = list.reduce((s, g) => s + g.amount, 0);
   $('billBody').innerHTML = `<div class="tbl"><table class="bill">
       <thead><tr><th>管理番号</th><th>セラー名</th><th class="n">対象</th><th class="n">保管料（税抜）</th></tr></thead>
-      <tbody>${list.map(g => `<tr><td>${esc(g.seller)}</td><td>${esc(g.name)}${g.mode === 'pallet' ? '<span class="badge cancel">パレット契約</span>' : ''}</td>
+      <tbody>${list.map(g => `<tr><td>${esc(g.seller)}</td><td>${esc(g.name)}${g.source === 'lazada' ? '<span class="badge lz">ラザダ在庫</span>' : ''}${g.mode === 'pallet' ? '<span class="badge cancel">パレット契約</span>' : ''}</td>
         <td class="n">${billQty(g)}</td><td class="n">${yen(g.amount)}</td></tr>`).join('')}</tbody>
       <tfoot><tr><td colspan="3">合計（${list.length}セラー）</td><td class="n">${yen(ta)}</td></tr></tfoot>
     </table></div>
-    ${list.map(g => `<details class="bd"><summary>${esc(g.name || g.seller)} の内訳${g.mode === 'pallet' ? `（パレット${g.pallets}枚 × ${yen(g.palletRate)}）` : `（${g.lots.length}件）`}</summary>
+    ${list.map(g => `<details class="bd"><summary>${esc(g.name || g.seller)} の内訳${g.source === 'lazada' ? '<span class="badge lz">ラザダ在庫</span>' : ''}${g.mode === 'pallet' ? `（パレット${g.pallets}枚 × ${yen(g.palletRate)}）` : `（${g.lots.length}件）`}</summary>
       ${g.lots.length ? `<div class="tbl"><table class="bill"><thead><tr><th>商品名</th><th>保管日</th><th class="n">月末の残り</th><th class="n">保管料</th></tr></thead>
       <tbody>${g.lots.map(x => `<tr><td>${esc(x.product)}</td><td>${esc(x.inDate)}</td><td class="n">${x.rem}点</td><td class="n">${g.mode === 'pallet' ? '-' : yen(x.amount)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="hint">月末時点の在庫はありません。</p>'}</details>`).join('')}`;
 }
@@ -1872,7 +1901,7 @@ function billCopy() {
   const tsv = [['請求月', '管理番号', 'セラー名', '契約', '数量', '単位', '単価（税抜）', '保管料（税抜）'].join('\t'),
     ...list.map(g => g.mode === 'pallet'
       ? [ym, g.seller, g.name, 'パレット契約', g.pallets, 'パレット', g.palletRate, g.amount].join('\t')
-      : [ym, g.seller, g.name, '1点ごと', g.qty, '点', HOKAN_RATE, g.amount].join('\t'))].join('\n');
+      : [ym, g.seller, g.name, g.source === 'lazada' ? 'ラザダ在庫（1点ごと）' : '1点ごと', g.qty, '点', HOKAN_RATE, g.amount].join('\t'))].join('\n');
   copy(tsv);
 }
 function billCsv() {
@@ -1882,7 +1911,7 @@ function billCsv() {
   const lines = [['請求月', '管理番号', 'セラー名', '契約', '商品名', 'JAN', '型番', 'キャンセル品のOrder ID', '保管日', '月末の残り', '単価（税抜）', '保管料（税抜）', '賞味期限'].map(q).join(',')];
   list.forEach(g => {
     if (g.mode === 'pallet') lines.push([ym, g.seller, g.name, `パレット契約（${g.pallets}枚）`, '（月額）', '', '', '', '', '', g.palletRate, g.amount, ''].map(q).join(','));
-    g.lots.forEach(x => lines.push([ym, g.seller, g.name, g.mode === 'pallet' ? 'パレット契約' : '1点ごと', x.product, x.jan, x.model, x.orderId, x.inDate, x.rem,
+    g.lots.forEach(x => lines.push([ym, g.seller, g.name, g.mode === 'pallet' ? 'パレット契約' : (g.source === 'lazada' ? 'ラザダ在庫（1点ごと）' : '1点ごと'), x.product, x.jan, x.model, x.orderId, x.inDate, x.rem,
       g.mode === 'pallet' ? '' : HOKAN_RATE, g.mode === 'pallet' ? '' : x.amount, x.expiry].map(q).join(',')));
   });
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv' });
@@ -2058,6 +2087,7 @@ $('lzfilter').onclick = e => { const b = e.target.closest('button'); if (!b) ret
   document.querySelectorAll('#lzfilter button').forEach(x => x.setAttribute('aria-pressed', x === b)); renderLz(); };
 $('lzList').onclick = e => { const b = e.target.closest('[data-lzkey]'); if (b) openLzOut(b.dataset.lzkey); };
 $('lzHist').onclick = e => { const b = e.target.closest('[data-lzdel]'); if (b) lzDelOut(b.dataset.lzdel); };
+$('lzView').onclick = e => { const b = e.target.closest('[data-sm-out]'); if (b) smOutDo(b.dataset.smOut); };
 $('zcShop').onchange = e => { ZC.shop = e.target.value; lzStore('zcShop', ZC.shop); ZC.limit = 200; renderZc(); };
 $('zcReload').onclick = () => zcLoad(true);
 $('zcInBtn').onclick = () => openZcIn('');
