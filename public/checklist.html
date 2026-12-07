@@ -1835,18 +1835,49 @@ const teishaCodeKey = v => normCode(v).toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 function teishaLines(x) {
   const remark = String(x.remark || '');
-  const re = /(?:[A-Za-z0-9]+-[A-Za-z0-9-]+|\d{8,14})/g, hits = [];
+  const text = remark + '\n' + String(x.product || '');
+  const hits = [];
+  const seen = new Set();
+  const addHit = (code, at) => {
+    const clean = teishaCodeKey(code);
+    if (clean.length >= 4 && !seen.has(clean)) {
+      seen.add(clean);
+      hits.push({ code: clean, at: at == null ? 0 : at, end: at == null ? 0 : at + String(code).length });
+    }
+  };
+
+  // JAN/JAN-like digits take priority. 型番 (CV-T) must not become an extra stock code.
+  const janRe = /\d{8,14}/g;
   let m;
-  while ((m = re.exec(remark))) {
-    const code = normCode(m[0]).toUpperCase();
-    if (code.length >= 4 && !/^\d{4}-\d{2}-\d{2}$/.test(code)) {
-      hits.push({ code, at: m.index, end: re.lastIndex });
+  while ((m = janRe.exec(text))) addHit(m[0], m.index);
+
+  // 商品名だけでも在庫マスタの商品名からJANを特定する。
+  if (!hits.length && TEISHA.stockData) {
+    const textKey = teishaCodeKey(text);
+    (TEISHA.stockData.stock || []).forEach(r => {
+      const name = String(r.name || '').trim();
+      if (!name) return;
+      const nameKey = teishaCodeKey(name);
+      if (nameKey && textKey.includes(nameKey)) addHit(r.code || '', text.indexOf(name));
+    });
+  }
+
+  // 在庫マスタで確認できるハイフン付きSKUだけフォールバックとして使う。
+  if (!hits.length) {
+    const skuRe = /(?:[A-Za-z0-9]+-[A-Za-z0-9-]+)/g;
+    while ((m = skuRe.exec(text))) {
+      const code = normCode(m[0]).toUpperCase();
+      if (TEISHA.stockData) {
+        const exists = (TEISHA.stockData.stock || []).some(r => teishaCodeKey(r.code) === teishaCodeKey(code));
+        if (exists) addHit(code, m.index);
+      }
     }
   }
-  const seen = new Set();
-  return hits.filter(hh => !seen.has(hh.code) && seen.add(hh.code)).map((hh, i, arr) => {
-    const guess = remark.slice(hh.end, arr[i + 1] ? arr[i + 1].at : undefined).trim();
-    const def = teishaQtyIn(guess) || (arr.length === 1 ? (Number(x.qty) || 1) : 1);
+
+  hits.sort((a, b) => a.at - b.at);
+  return hits.map((hh, i) => {
+    const guess = remark.slice(hh.end, hits[i + 1] ? hits[i + 1].at : undefined).trim();
+    const def = teishaQtyIn(guess) || (hits.length === 1 ? (Number(x.qty) || 1) : 1);
     const edited = TEISHA.qty[x.orderNo + '|' + hh.code];
     return { code: hh.code, guess: guess.slice(0, 60), qty: edited || def };
   });
@@ -1858,6 +1889,13 @@ function teishaQtyIn(t) {
 }
 function teishaShelfOf(r) {
   if (!r) return '';
+  if (Array.isArray(r)) return String(r[5] || '').trim();
+  for (const [key, value] of Object.entries(r)) {
+    const normalized = String(key).replace(/[\s_\-]/g, '').toLowerCase();
+    if (normalized === '棚番号' || normalized === '棚番' || normalized === 'shelfnumber' || normalized === 'shelfno') {
+      return String(value || '').trim();
+    }
+  }
   return String(r.shelfNumber || r.shelf_number || r.shelfNo || r.shelf_no || r.shelf || r.tanaban || r.location || r.place || '').trim();
 }
 function teishaShelfMap(data) {

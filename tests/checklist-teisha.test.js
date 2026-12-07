@@ -48,3 +48,19 @@ test('商品選択モーダルに重複する出庫数欄を作らない', () =>
   assert.match(picker[0], /上の依頼欄で設定/);
   assert.match(source, /teishaQtyIn|TEISHA\.qty/);
 });
+
+test('JANを優先し型番を別商品として抽出しない', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  const match = source.match(/function teishaLines\(x\) \{[\s\S]*?\n\}\nfunction teishaQtyIn/);
+  assert.ok(match);
+  assert.match(match[0], /const janRe/);
+  assert.match(match[0], /\\d\{8,14\}/);
+  assert.match(match[0], /型番/);
+  assert.match(match[0], /hits\.length === 1/);
+});
+
+test('棚番号列名と在庫行のF列を棚番として認識する', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  assert.match(source, /normalized === '棚番号'/);
+  assert.match(source, /Array\.isArray\(r\).*r\[5\]/);
+});
