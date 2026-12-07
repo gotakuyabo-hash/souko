@@ -859,6 +859,35 @@ function morningItemLevel(item) {
   return Number.isFinite(n) ? Math.max(1, n) : 1;
 }
 
+function isMorningTaskBlock(section, block) {
+  const labels = [section?.title, block?.subtitle, block?.title, block?.kind];
+  return labels.some(value => /決定事項|アクション(?:アイテム)?|ToDo|TODO|タスク/i.test(String(value || '').replace(/\s/g, '')));
+}
+
+function morningTaskKey(data, prefix, taskId) {
+  return `${String(data.id || MORNING.date || '')}_${prefix}_${String(taskId)}`;
+}
+
+function morningTasksInData(data) {
+  const tasks = [];
+  if (!data) return tasks;
+  (Array.isArray(data.sections) ? data.sections : []).forEach((section, sectionIndex) => {
+    (Array.isArray(section?.tasks) ? section.tasks : []).forEach((task, taskIndex) => {
+      const taskId = String(task?.id ?? taskIndex);
+      tasks.push({ key: `${String(data.id || MORNING.date || '')}_${taskId}`, task });
+    });
+    (Array.isArray(section?.blocks) ? section.blocks : []).forEach((block, blockIndex) => {
+      if (!isMorningTaskBlock(section, block)) return;
+      (Array.isArray(block?.items) ? block.items : []).forEach((item, itemIndex) => {
+        const text = typeof item === 'string' ? item : (item?.text ?? '');
+        if (!String(text).trim()) return;
+        tasks.push({ key: morningTaskKey(data, 'block', `${sectionIndex}_${blockIndex}_${itemIndex}`), task: item });
+      });
+    });
+  });
+  return tasks;
+}
+
 function renderMorning() {
   const body = $('clMorningBody');
   const meta = $('clMorningMeta');
@@ -885,25 +914,45 @@ function renderMorning() {
   const data = MORNING.data;
   const metaDate = data.meta?.updatedAt || data.meta?.updated_at || data.meta?.date || data.meta?.lastUpdated || MORNING.date || '';
   meta.textContent = [data.title || '', metaDate ? `更新日：${metaDate}` : ''].filter(Boolean).join(' ／ ');
-  const morningTasks = (Array.isArray(data.sections) ? data.sections : []).flatMap(s => Array.isArray(s?.tasks) ? s.tasks : []);
-  const docId = String(data.id || MORNING.date || '');
-  const unchecked = morningTasks.filter((task, index) => MORNING.checks[`${docId}_${String(task?.id ?? index)}`] !== true).length;
+  const morningTasks = morningTasksInData(data);
+  const unchecked = morningTasks.filter(({ key }) => MORNING.checks[key] !== true).length;
   MORNING.metaCollapsed = unchecked ? `未完了タスク ${unchecked}件` : '朝礼タスク完了';
   if (MORNING.collapsed) meta.textContent = MORNING.metaCollapsed;
 
   const sections = [];
-  for (const section of (Array.isArray(data.sections) ? data.sections : [])) {
+  for (const [sectionIndex, section] of (Array.isArray(data.sections) ? data.sections : []).entries()) {
     const sectionNode = h('section', { class: 'morning-section' });
     if (section?.title) sectionNode.append(h('h3', { class: 'morning-section-title' }, section.title));
 
-    for (const block of (Array.isArray(section?.blocks) ? section.blocks : [])) {
+    for (const [blockIndex, block] of (Array.isArray(section?.blocks) ? section.blocks : []).entries()) {
       if (block?.subtitle) sectionNode.append(h('h4', { class: 'morning-subtitle' }, block.subtitle));
-      const list = h('ul', { class: 'morning-items' });
-      for (const item of (Array.isArray(block?.items) ? block.items : [])) {
+      const taskBlock = isMorningTaskBlock(section, block);
+      const list = h('ul', { class: taskBlock ? 'morning-tasks' : 'morning-items' });
+      for (const [itemIndex, item] of (Array.isArray(block?.items) ? block.items : []).entries()) {
         const text = typeof item === 'string' ? item : (item?.text ?? '');
         if (!String(text).trim()) continue;
         const level = typeof item === 'string' ? 1 : morningItemLevel(item);
-        list.append(h('li', { class: 'morning-item', style: `padding-left:${(level - 1) * 16}px` }, String(text)));
+        if (taskBlock) {
+          const key = morningTaskKey(data, 'block', `${sectionIndex}_${blockIndex}_${itemIndex}`);
+          const checked = MORNING.checks[key] === true;
+          const label = h('span', {
+            class: 'morning-task-text',
+            style: `padding-left:${(level - 1) * 16}px`
+          }, String(text));
+          const badges = h('span', { class: 'morning-badges' });
+          if (typeof item === 'object' && item?.assignee) badges.append(h('span', { class: 'morning-badge' }, `担当：${item.assignee}`));
+          if (typeof item === 'object' && item?.limit) badges.append(h('span', { class: 'morning-badge' }, `期限：${item.limit}`));
+          if (badges.childElementCount) label.append(badges);
+          list.append(h('li', { class: 'morning-task' + (checked ? ' is-checked' : '') },
+            h('input', {
+              type: 'checkbox',
+              checked,
+              onchange: e => saveMorningTask(key, e.target.checked)
+            }),
+            label));
+        } else {
+          list.append(h('li', { class: 'morning-item', style: `padding-left:${(level - 1) * 16}px` }, String(text)));
+        }
       }
       if (list.childElementCount) sectionNode.append(list);
     }
@@ -913,8 +962,7 @@ function renderMorning() {
       const taskList = h('ul', { class: 'morning-tasks' });
       for (const [index, task] of tasks.entries()) {
         const taskId = String(task?.id ?? index);
-        const docId = String(data.id || MORNING.date || '');
-        const key = `${docId}_${taskId}`;
+        const key = `${String(data.id || MORNING.date || '')}_${taskId}`;
         const checked = MORNING.checks[key] === true;
         const label = h('span', { class: 'morning-task-text' }, String(task?.text || '（内容なし）'));
         const badges = h('span', { class: 'morning-badges' });
