@@ -25,3 +25,11 @@ test('stock out can be undone and records the created sheet rows', () => {
   assert.match(source, /'deleteManualOut'/);
   assert.match(source, /rows: createdRows/);
 });
+
+test('定者さんの依頼に在庫シートの棚番を表示する', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  assert.match(source, /function teishaShelfOf\(r\)/);
+  assert.match(source, /r\.shelfNumber \|\| r\.shelf_number \|\| r\.shelf \|\| r\.location \|\| r\.place/);
+  assert.match(source, /teishaShelfBadge\(l\.code\)/);
+  assert.match(source, /棚番 \$\{shelf\}/);
+});
