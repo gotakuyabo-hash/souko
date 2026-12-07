@@ -61,7 +61,7 @@ test('JANを優先し型番を別商品として抽出しない', () => {
 
 test('棚番号列名と在庫行のF列を棚番として認識する', () => {
   const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
-  assert.match(source, /normalized === '棚番号'/);
+  assert.match(source, /\/棚番号\|棚番\/\.test\(normalized\)/);
   assert.match(source, /Array\.isArray\(r\).*r\[5\]/);
 });
 
@@ -69,4 +69,28 @@ test('URL内のgidをJANとして誤抽出しない', () => {
   const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
   assert.match(source, /const codeText = text\.replace/);
   assert.match(source, /janRe\.exec\(codeText\)/);
+});
+
+test('棚番号を列名のゆれ・JAN・商品名のどれでも照合する', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  assert.match(source, /r\.barcode \|\| r\.jan \|\| r\.ean/);
+  assert.match(source, /r\.productName \|\| r\.product_name/);
+  assert.match(source, /\/棚番号\|棚番\/\.test\(normalized\)/);
+});
+
+test('指定商品のJANと棚番号LZ-1を照合できる', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  const start = source.indexOf('const teishaCodeKey');
+  const end = source.indexOf('function teishaShelfFind(code)', start);
+  assert.ok(start >= 0 && end > start);
+  const part = source.slice(start, end);
+  const vm = require('node:vm');
+  const context = vm.createContext({
+    Array, Object, String, Map,
+    normCode: v => String(v == null ? '' : v).replace(/[０-９Ａ-Ｚａ-ｚ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\s/g, '')
+  });
+  vm.runInContext(part, context);
+  const data = { stock: [{ code: '4991551047193', name: 'フォード ウォーターマトリックス CV-T トリートメント', '棚番号': 'LZ-1' }] };
+  const shelfMap = context.teishaShelfMap(data);
+  assert.equal(shelfMap.get('4991551047193'), 'LZ-1');
 });
