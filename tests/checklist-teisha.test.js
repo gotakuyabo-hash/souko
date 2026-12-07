@@ -29,7 +29,22 @@ test('stock out can be undone and records the created sheet rows', () => {
 test('定者さんの依頼に在庫シートの棚番を表示する', () => {
   const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
   assert.match(source, /function teishaShelfOf\(r\)/);
-  assert.match(source, /r\.shelfNumber \|\| r\.shelf_number \|\| r\.shelf \|\| r\.location \|\| r\.place/);
+  assert.match(source, /r\.shelfNumber \|\| r\.shelf_number \|\| r\.shelfNo \|\| r\.shelf_no \|\| r\.shelf/);
   assert.match(source, /teishaShelfBadge\(l\.code\)/);
   assert.match(source, /棚番 \$\{shelf\}/);
+});
+
+test('棚番をキャッシュだけでなく最新の在庫データから再取得する', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  assert.match(source, /lzRun\(user, seller\.sheetId, 'getData', \[\]\)/);
+  assert.match(source, /const loadFresh = async/);
+});
+
+test('商品選択モーダルに重複する出庫数欄を作らない', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  const picker = source.match(/function pickTeishaProducts\(ng, data\) \{[\s\S]*?\n\}/);
+  assert.ok(picker);
+  assert.doesNotMatch(picker[0], /type: 'number'/);
+  assert.match(picker[0], /上の依頼欄で設定/);
+  assert.match(source, /teishaQtyIn|TEISHA\.qty/);
 });

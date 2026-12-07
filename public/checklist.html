@@ -1831,6 +1831,7 @@ const LZ_API_URL = 'https://script.google.com/macros/s/AKfycbzY5useeP498fwPPMOqw
 const TEISHA_SELLER_WORD = '定者';
 const TEISHA = { data: null, loaded: false, readError: false, refreshing: false, refreshMessage: '', refreshError: false, refreshNeedsLogin: false, outs: {}, busy: '', qty: {}, stockData: null, stockSid: '', stockVer: null, stockUnsub: null, collapsed: true };
 const normCode = v => String(v == null ? '' : v).replace(/[０-９Ａ-Ｚａ-ｚ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\s/g, '');
+const teishaCodeKey = v => normCode(v).toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 function teishaLines(x) {
   const remark = String(x.remark || '');
@@ -1857,27 +1858,40 @@ function teishaQtyIn(t) {
 }
 function teishaShelfOf(r) {
   if (!r) return '';
-  return String(r.shelfNumber || r.shelf_number || r.shelf || r.location || r.place || '').trim();
+  return String(r.shelfNumber || r.shelf_number || r.shelfNo || r.shelf_no || r.shelf || r.tanaban || r.location || r.place || '').trim();
 }
 function teishaShelfMap(data) {
   const map = new Map();
   if (!data) return map;
   const nameMap = new Map();
   (data.inbound || []).concat(data.stock || []).forEach(r => {
-    const c = normCode(r.code).toUpperCase();
+    const c = teishaCodeKey(r.code);
     const name = String(r.name || '').trim();
     if (c) nameMap.set(name, c);
   });
   (data.stock || []).concat(data.inbound || []).forEach(r => {
-    const c = normCode(r.code).toUpperCase() || nameMap.get(String(r.name || '').trim()) || '';
+    const c = teishaCodeKey(r.code) || nameMap.get(String(r.name || '').trim()) || '';
     const shelf = teishaShelfOf(r);
     if (c && shelf) map.set(c, shelf);
   });
   return map;
 }
+function teishaShelfFind(code) {
+  return teishaShelfFindIn(TEISHA.stockData, code);
+}
+function teishaShelfFindIn(data, code) {
+  if (!data) return '';
+  const key = teishaCodeKey(code);
+  const direct = teishaShelfMap(data).get(key);
+  if (direct) return direct;
+  for (const [c, shelf] of teishaShelfMap(data)) {
+    if (teishaCodeKey(c) === key) return shelf;
+  }
+  return '';
+}
 function teishaShelfBadge(code) {
   if (!TEISHA.stockData) return null;
-  const shelf = teishaShelfMap(TEISHA.stockData).get(code);
+  const shelf = teishaShelfFind(code);
   return h('span', { class: 't-sub' }, shelf ? `棚番 ${shelf}` : '棚番 未設定');
 }
 
@@ -2006,13 +2020,24 @@ function watchTeishaStock() {
   if (TEISHA.stockUnsub) { TEISHA.stockUnsub(); TEISHA.stockUnsub = null; }
   TEISHA.stockSid = sid; TEISHA.stockData = null; TEISHA.stockVer = null;
   if (!sid) return;
+  const loadFresh = async () => {
+    try {
+      const user = await signedInUser();
+      const fresh = await lzRun(user, seller.sheetId, 'getData', []);
+      if (TEISHA.stockSid === sid && fresh) { TEISHA.stockData = fresh; renderTeisha(); }
+    } catch (e) {
+      console.warn('teisha stock latest', e);
+    }
+  };
   TEISHA.stockUnsub = onSnapshot(doc(db, 'delivery_cache', sid), snap => {
     const v = snap.exists() ? snap.data().v : null;
     if (v == null || v === TEISHA.stockVer) return;
     TEISHA.stockVer = v;
     lzReadCache(sid).then(d => { if (TEISHA.stockSid === sid && d) { TEISHA.stockData = d; renderTeisha(); } })
       .catch(e => console.warn('teisha stock', e));
+    loadFresh();
   }, e => console.warn('delivery_cache', e));
+  loadFresh();
 }
 
 async function lzRun(user, sheetId, fn, args) {
@@ -2044,11 +2069,10 @@ function pickTeishaProducts(ng, data) {
       const select = h('select', { 'aria-label': `${line.code}に対応する商品` },
         h('option', { value: '' }, '商品を選択してください'),
         ...options.map(p => h('option', { value: p.code }, `${p.name}（${p.code}）`)));
-      const qty = h('input', { type: 'number', min: '1', step: '1', inputmode: 'numeric', value: String(line.qty), 'aria-label': `${line.code}の出庫数` });
       return h('div', { class: 'teisha-picker-row' },
         h('div', { class: 'teisha-picker-code' }, `備考の商品コード：${line.code || '（コードなし）'}`),
         select,
-        h('div', { class: 'teisha-picker-qty' }, h('span', {}, '出庫数'), qty));
+        h('div', { class: 'teisha-picker-qty' }, h('span', {}, '出庫数'), h('span', { class: 't-sub' }, `${line.qty}個（上の依頼欄で設定）`)));
     }));
 
     const close = value => {
@@ -2065,7 +2089,7 @@ function pickTeishaProducts(ng, data) {
         const code = String(row.querySelector('select')?.value || '').trim();
         if (!code) return;
         const product = products.get(code);
-        const qty = parseInt(row.querySelector('input')?.value, 10);
+        const qty = ng[i]?.qty;
         if (!product || !(qty > 0)) return;
         selected.push({ code: product.code, name: product.name, qty, ngIndex: i });
       });
@@ -2130,9 +2154,8 @@ async function teishaOut(orderNo) {
     }
 
     const sm = teishaStockMap(data);
-    const shelfMap = teishaShelfMap(data);
     const stTxt = c => { const n = sm.get(c); return n == null ? '' : n <= 0 ? '・無在庫' : `・在庫 ${n}`; };
-    const shelfTxt = c => { const shelf = shelfMap.get(c); return shelf ? `・棚番 ${shelf}` : '・棚番 未設定'; };
+    const shelfTxt = c => { const shelf = teishaShelfFindIn(data, c); return shelf ? `・棚番 ${shelf}` : '・棚番 未設定'; };
     const msg = `注文 ${orderNo} の分を、定者さんの在庫から出庫します。\n\n` + pending.map(l => `・${l.name} ×${l.qty}（${l.code}${shelfTxt(l.code)}${stTxt(l.code)}）`).join('\n')
       + (alreadyDone.length ? `\n\nすでに出庫済みのためスキップ：${alreadyDone.map(l => l.code).join('・')}` : '')
       + (ng.length ? '\n\n※在庫に見つからないコードは出庫しません：' + ng.map(l => l.code).join('、') : '')
