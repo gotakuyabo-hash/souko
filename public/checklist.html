@@ -1350,7 +1350,7 @@ function getEffectiveBagDay(d) {
 function calcBagItemQuota(kind) {
   const w = weekRange(CL.date);
   const weeklyCases = kind === 'bag' ? 30 : 3;
-  const dailyCap = kind === 'bag' ? 10 : 3;
+  const dailyCap = kind === 'bag' ? null : 3;
   const today = todayJST();
   const days = [];
   let totalCases = 0;
@@ -1363,20 +1363,20 @@ function calcBagItemQuota(kind) {
     const day = getEffectiveBagDay(date);
     const cases = roundCases(kind === 'bag' ? day.bagCases : day.labelCases);
     if (cases > 0.01) orderCount++;
-    if (cases > dailyCap + 0.01) overLimit.push({ date, cases });
+    if (dailyCap != null && cases > dailyCap + 0.01) overLimit.push({ date, cases });
     if (day.unknownQty) unknownQty.push(date);
     totalCases += cases;
-    days.push({ date, cases, over: cases > dailyCap + 0.01 });
+    days.push({ date, cases, over: dailyCap != null && cases > dailyCap + 0.01 });
   }
   totalCases = roundCases(totalCases);
   if (totalCases < 0.01) totalCases = 0;
   let needCases = roundCases(Math.max(0, weeklyCases - totalCases));
   if (needCases < 0.01) needCases = 0;
-  const minDaysNeeded = Math.ceil((needCases - 0.005) / dailyCap);
+  const minDaysNeeded = dailyCap == null ? (needCases > 0 ? 1 : 0) : Math.ceil((needCases - 0.005) / dailyCap);
 
   let remainingCap = null, futureCap = null, remainingOrderableDays = null;
   let status, badge, message;
-  if (w.start <= today && today <= w.end) {
+  if (dailyCap != null && w.start <= today && today <= w.end) {
     remainingCap = 0;
     futureCap = 0;
     remainingOrderableDays = 0;
@@ -1396,10 +1396,10 @@ function calcBagItemQuota(kind) {
   } else if (w.end < today) {
     status = 'missed'; badge = '✕ 未達';
     message = `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・あと ${fmtCases(needCases)}ケース`;
-  } else if (w.start <= today && today <= w.end && needCases > remainingCap + 0.01) {
+  } else if (remainingCap != null && w.start <= today && today <= w.end && needCases > remainingCap + 0.01) {
     status = 'impossible'; badge = '✕ 今週達成不可';
     message = `あと ${fmtCases(needCases)}ケース必要ですが、上限内で最大あと ${fmtCases(remainingCap)}ケースまでです`;
-  } else if (w.start <= today && today <= w.end && needCases > futureCap + 0.01) {
+  } else if (futureCap != null && w.start <= today && today <= w.end && needCases > futureCap + 0.01) {
     status = 'must_today'; badge = '⚠️ 本日発注必須';
     message = `あと ${fmtCases(needCases)}ケース必要・残り発注可能日 ${remainingOrderableDays}日（上限考慮）`;
   } else {
@@ -1432,8 +1432,10 @@ function paintBagQuota() {
       const name = q.kind === 'bag' ? 'オレンジバッグ（集荷バッグ）' : 'ラベル（じゃばら感熱紙）';
       const pct = Math.min(100, Math.round(q.totalCases / q.weeklyCases * 100));
       const warnings = [];
-      if (q.overLimit.length) warnings.push(`1日の上限${q.dailyCap}ケースを超過: ${q.overLimit.map(x => `${shortDate(x.date)} ${fmtCases(x.cases)}ケース`).join('、')}`);
-      if (q.unknownQty.length) warnings.push(`数量不明の「発注済」: ${q.unknownQty.map(shortDate).join('、')}`);
+      if (q.kind === 'label') {
+        if (q.overLimit.length) warnings.push(`1日の上限${q.dailyCap}ケースを超過: ${q.overLimit.map(x => `${shortDate(x.date)} ${fmtCases(x.cases)}ケース`).join('、')}`);
+        if (q.unknownQty.length) warnings.push(`数量不明の「発注済」: ${q.unknownQty.map(shortDate).join('、')}`);
+      }
       const item = h('div', { class: 'bag-quota-item' },
         h('div', { class: 'bag-quota-head' },
           h('span', { class: 'bag-quota-name' }, name),
@@ -1619,7 +1621,7 @@ $('clOpenAllBtn').onclick = () => {
 function clItemView(key, it, i) {
   if (it.type === 'amazonBagOrder') {
     const text = String(CL.amazonBagOrder || '').trim();
-    const bag = h('input', { type: 'number', class: 'bag-manual-input', min: '0', max: '10', step: '0.1', inputmode: 'decimal', value: typeof it.bagCases === 'number' ? fmtCases(it.bagCases) : '' });
+    const bag = h('input', { type: 'number', class: 'bag-manual-input', min: '0', step: '0.1', inputmode: 'decimal', value: typeof it.bagCases === 'number' ? fmtCases(it.bagCases) : '' });
     const labelCases = h('input', { type: 'number', class: 'bag-manual-input', min: '0', max: '3', step: '0.1', inputmode: 'decimal', value: typeof it.labelCases === 'number' ? fmtCases(it.labelCases) : '' });
     const thermalParts = h('input', { type: 'number', class: 'bag-manual-input', min: '0', step: '1', inputmode: 'numeric', value: typeof it.labelCases === 'number' ? String(Math.round(roundCases(it.labelCases) * 3)) : '' });
 
@@ -1646,7 +1648,6 @@ function clItemView(key, it, i) {
       h('div', { class: 'bag-manual-row' },
         h('span', { class: 'bag-manual-label' }, 'オレンジバッグ（ケース）'), bag),
       h('div', { class: 'bag-quick-actions' },
-        quick('10ケース', 10, () => { bag.value = '10'; it.bagCases = 10; clTouched(); paintBagQuota(); }),
         quick('0', 0, () => { bag.value = '0'; it.bagCases = 0; clTouched(); paintBagQuota(); })),
       h('div', { class: 'bag-manual-row' },
         h('span', { class: 'bag-manual-label' }, 'ラベル（ケース）'), labelCases),
