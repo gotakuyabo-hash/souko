@@ -1168,19 +1168,25 @@ function parseBagAndLabelFromText(text) {
   let source = String(text || '').trim();
   if (!source) return { bagCases: 0, labelCases: 0 };
 
-  if (/合計[:：]/.test(source)) {
-    const totalMatch = source.match(/合計[:：]([\s\S]*?)(?=\s*[／/]\s*[①②③④⑤⑥⑦⑧⑨⑩]|$)/);
+  source = source
+    .replace(/配達希望日[:：][^\n\r・／/,①②③④⑤⑥⑦⑧⑨⑩]*|回答ID[:：]\S+|固有識別番号[:：]\S+/g, '')
+    .replace(/\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|[0-9]{1,2}\/[0-9]{1,2}|[0-9]{1,2}月[0-9]{1,2}日/g, '');
+
+  if (/合計[:：]/.test(source) && /\/\s*①|／\s*①/.test(source)) {
+    const totalMatch = source.match(/合計[:：]([\s\S]*?)(?=\s*[／/]\s*①|$)/);
     if (totalMatch) source = totalMatch[1].trim();
   }
 
   let bagCases = 0;
   let labelCases = 0;
-  const bagRe = /(?:オレンジバッ[グク]|集荷バッグ|回収バッグ|Amazonバッグ)[^\d]{0,20}?([0-9]+(?:\.[0-9]+)?)/gi;
-  let bagMatch;
-  while ((bagMatch = bagRe.exec(source))) bagCases = roundCases(bagCases + Number(bagMatch[1]));
-
   const segments = source.split(/[・／/,\n\r]+/);
   for (const segment of segments) {
+    if (/配達希望日|発注ステータス|ご注文内容/.test(segment)) continue;
+    if (/オレンジバッ[グク]|集荷バッグ|回収バッグ|Amazonバッグ/.test(segment) && !/なし|無|不要/.test(segment)) {
+      const bagMatch = segment.match(/(?:オレンジバッ[グク]|集荷バッグ|回収バッグ|Amazonバッグ)[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
+      if (bagMatch) bagCases = roundCases(bagCases + Number(bagMatch[1]));
+    }
+    if (!/ラベル|じゃばら|感熱紙/.test(segment) || /なし|無|不要/.test(segment)) continue;
     const cases = extractLabelCases(segment);
     if (cases != null) labelCases = roundCases(labelCases + cases);
   }
@@ -1191,61 +1197,106 @@ function parseAmazonBagOrder(data) {
   if (!data || typeof data !== 'object') return { bagCases: 0, labelCases: 0, unknownQty: false, text: '' };
 
   const item = findAmazonBagSection(data);
-  let bagCases = typeof item?.bagCases === 'number' && item.bagCases >= 0 ? roundCases(item.bagCases) : null;
-  let labelCases = typeof item?.labelCases === 'number' && item.labelCases >= 0 ? roundCases(item.labelCases) : null;
-
-  const orders = [];
-  if (Array.isArray(data.amazonBagOrders)) orders.push(...data.amazonBagOrders);
-  else if (data.amazonBagOrders && typeof data.amazonBagOrders === 'object') orders.push(data.amazonBagOrders);
-  if (Array.isArray(item?.orderDetails)) orders.push(...item.orderDetails);
-  if (item?.orderDetail && typeof item.orderDetail === 'object') orders.push(item.orderDetail);
-  for (const key of AMAZON_BAG_ORDER_OBJECT_KEYS) {
-    const value = data[key];
-    if (Array.isArray(value)) orders.push(...value);
-    else if (value && typeof value === 'object') orders.push(value);
-  }
-  if (data.bagCount != null || data.labelCount != null) orders.push(data);
-
-  let structuredBag = 0;
-  let structuredLabel = 0;
-  let hasStructuredBag = false;
-  let hasStructuredLabel = false;
-  const seenOrders = new Set();
-  for (const order of orders) {
-    if (!order || typeof order !== 'object') continue;
-    const bagCount = Number(order.bagCount);
-    const labelCount = Number(order.labelCount);
-    const duplicateKey = JSON.stringify({
-      bagCount: Number.isFinite(bagCount) && String(order.bagCount).trim() !== '' ? bagCount : null,
-      labelCount: Number.isFinite(labelCount) && String(order.labelCount).trim() !== '' ? labelCount : null,
-      labelType: String(order.labelType || '')
-    });
-    if (seenOrders.has(duplicateKey)) continue;
-    seenOrders.add(duplicateKey);
-
-    if (order.bagCount != null && Number.isFinite(bagCount) && bagCount >= 0) {
-      structuredBag = roundCases(structuredBag + bagCount);
-      hasStructuredBag = true;
+  const extractCount = (order, key) => {
+    const raw = order?.[key];
+    if (raw == null) return null;
+    const trimmed = String(raw).trim();
+    if (!trimmed) return null;
+    if (/なし|無|不要/.test(trimmed)) return 0;
+    const match = trimmed.match(/([0-9]+(?:\.[0-9]+)?)/);
+    if (!match) return null;
+    const n = Number(match[1]);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  const aggregateArray = orders => {
+    let bag = 0, label = 0;
+    for (const order of orders) {
+      if (typeof order === 'string') {
+        const parsed = parseBagAndLabelFromText(order);
+        bag = roundCases(bag + parsed.bagCases);
+        label = roundCases(label + parsed.labelCases);
+      } else if (order && typeof order === 'object') {
+        const bagCount = extractCount(order, 'bagCount');
+        if (bagCount != null) bag = roundCases(bag + bagCount);
+        const labelCount = extractCount(order, 'labelCount');
+        if (labelCount != null) {
+          const labelType = String(order.labelType || '');
+          const divideByThree = /部/.test(String(order.labelCount || '')) ||
+            /部/.test(labelType) ||
+            ((/じゃばら|感熱紙/.test(String(order.labelCount || '')) || /じゃばら|感熱紙/.test(labelType)) && !/ケース/.test(String(order.labelCount || '')) && !/ケース/.test(labelType));
+          label = roundCases(label + (divideByThree ? labelCount / 3 : labelCount));
+        }
+      }
     }
-    if (order.labelCount != null && Number.isFinite(labelCount) && labelCount >= 0) {
-      const labelType = String(order.labelType || '');
-      const divideByThree = /部/.test(labelType) || (/じゃばら|感熱紙/.test(labelType) && !/ケース/.test(labelType));
-      structuredLabel = roundCases(structuredLabel + (divideByThree ? labelCount / 3 : labelCount));
-      hasStructuredLabel = true;
-    }
-  }
-  if (bagCases === null && hasStructuredBag) bagCases = roundCases(structuredBag);
-  if (labelCases === null && hasStructuredLabel) labelCases = roundCases(structuredLabel);
+    return { bagCases: roundCases(bag), labelCases: roundCases(label) };
+  };
 
+  let bagCases = null;
+  let labelCases = null;
   let text = '';
-  if (typeof item?.value === 'string' && item.value.trim()) text = item.value.trim();
-  else if (typeof item?.text === 'string' && item.text.trim()) text = item.text.trim();
-  else if (typeof item?.orderDetail === 'string' && item.orderDetail.trim()) text = item.orderDetail.trim();
-  else if (item?.orderDetail?.value && typeof item.orderDetail.value === 'string') text = item.orderDetail.value.trim();
-  else if (Array.isArray(item?.orderDetails)) {
-    const detailText = item.orderDetails.map(v => typeof v === 'string' ? v : v?.value).find(v => typeof v === 'string' && v.trim());
-    if (detailText) text = detailText.trim();
+  const manualBag = typeof item?.bagCases === 'number' && item.bagCases >= 0;
+  const manualLabel = typeof item?.labelCases === 'number' && item.labelCases >= 0;
+  if (manualBag || manualLabel) {
+    bagCases = manualBag ? roundCases(item.bagCases) : 0;
+    labelCases = manualLabel ? roundCases(item.labelCases) : 0;
+  } else if (Array.isArray(data.amazonBagOrders) && data.amazonBagOrders.length > 0) {
+    const parsed = aggregateArray(data.amazonBagOrders);
+    bagCases = parsed.bagCases;
+    labelCases = parsed.labelCases;
+  } else if (Array.isArray(item?.orderDetails) && item.orderDetails.length > 0) {
+    const parsed = aggregateArray(item.orderDetails);
+    bagCases = parsed.bagCases;
+    labelCases = parsed.labelCases;
+  } else {
+    let structured = { bagCases: 0, labelCases: 0 };
+    let usedStructured = false;
+    if (item?.orderDetail && typeof item.orderDetail === 'object') {
+      structured = aggregateArray([item.orderDetail]);
+      usedStructured = true;
+    } else if (typeof item?.orderDetail === 'string' && item.orderDetail.trim()) {
+      structured = parseBagAndLabelFromText(item.orderDetail);
+      usedStructured = true;
+    }
+    for (const key of AMAZON_BAG_ORDER_OBJECT_KEYS) {
+      const value = data[key];
+      if (Array.isArray(value) && value.length > 0) {
+        const parsed = aggregateArray(value);
+        structured.bagCases = roundCases(structured.bagCases + parsed.bagCases);
+        structured.labelCases = roundCases(structured.labelCases + parsed.labelCases);
+        usedStructured = true;
+      } else if (typeof value === 'string' && value.trim()) {
+        const parsed = parseBagAndLabelFromText(value);
+        structured.bagCases = roundCases(structured.bagCases + parsed.bagCases);
+        structured.labelCases = roundCases(structured.labelCases + parsed.labelCases);
+        usedStructured = true;
+      } else if (value && typeof value === 'object') {
+        const parsed = aggregateArray([value]);
+        structured.bagCases = roundCases(structured.bagCases + parsed.bagCases);
+        structured.labelCases = roundCases(structured.labelCases + parsed.labelCases);
+        usedStructured = true;
+      }
+    }
+    const topBag = extractCount(data, 'bagCount');
+    const topLabel = extractCount(data, 'labelCount');
+    if (topBag != null) {
+      structured.bagCases = roundCases(structured.bagCases + topBag);
+      usedStructured = true;
+    }
+    if (topLabel != null) {
+      const labelType = String(data.labelType || '');
+      const rawLabel = String(data.labelCount || '');
+      const divideByThree = /部/.test(rawLabel) || /部/.test(labelType) ||
+        ((/じゃばら|感熱紙/.test(rawLabel) || /じゃばら|感熱紙/.test(labelType)) && !/ケース/.test(rawLabel) && !/ケース/.test(labelType));
+      structured.labelCases = roundCases(structured.labelCases + (divideByThree ? topLabel / 3 : topLabel));
+      usedStructured = true;
+    }
+    if (usedStructured) {
+      bagCases = structured.bagCases;
+      labelCases = structured.labelCases;
+    }
   }
+
+  if (typeof item?.value === 'string' && item.value.trim()) text = item.value.trim();
   if (!text) {
     for (const key of AMAZON_BAG_ORDER_TEXT_KEYS) {
       if (typeof data[key] === 'string' && data[key].trim()) { text = data[key].trim(); break; }
@@ -1337,7 +1388,7 @@ function getEffectiveBagDay(d) {
 function calcBagItemQuota(kind) {
   const w = weekRange(CL.date);
   const weeklyCases = kind === 'bag' ? 30 : 3;
-  const dailyCap = kind === 'bag' ? null : 3;
+  const dailyCap = kind === 'bag' ? 10 : 3;
   const today = todayJST();
   const days = [];
   let totalCases = 0;
@@ -1360,6 +1411,10 @@ function calcBagItemQuota(kind) {
   let needCases = roundCases(Math.max(0, weeklyCases - totalCases));
   if (needCases < 0.01) needCases = 0;
   const minDaysNeeded = dailyCap == null ? (needCases > 0 ? 1 : 0) : Math.ceil((needCases - 0.005) / dailyCap);
+  const labelParts = n => Math.round(roundCases(n) * 3 * 10) / 10;
+  const labelCasesText = n => kind === 'label'
+    ? `${fmtCases(n)}ケース（${fmtCases(labelParts(n)).replace(/\.0$/, '')}部）`
+    : `${fmtCases(n)}ケース`;
 
   let remainingCap = null, futureCap = null, remainingOrderableDays = null;
   let status, badge, message;
@@ -1379,19 +1434,29 @@ function calcBagItemQuota(kind) {
 
   if (needCases === 0) {
     status = 'achieved'; badge = '✓ ノルマ達成';
-    message = `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース`;
+    message = kind === 'label'
+      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / 9部）`
+      : `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース`;
   } else if (w.end < today) {
     status = 'missed'; badge = '✕ 未達';
-    message = `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・あと ${fmtCases(needCases)}ケース`;
+    message = kind === 'label'
+      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / 9部）・あと ${labelCasesText(needCases)}`
+      : `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・あと ${fmtCases(needCases)}ケース`;
   } else if (remainingCap != null && w.start <= today && today <= w.end && needCases > remainingCap + 0.01) {
     status = 'impossible'; badge = '✕ 今週達成不可';
-    message = `あと ${fmtCases(needCases)}ケース必要ですが、上限内で最大あと ${fmtCases(remainingCap)}ケースまでです`;
+    message = kind === 'label'
+      ? `あと ${labelCasesText(needCases)}必要ですが、上限内で最大あと ${labelCasesText(remainingCap)}までです`
+      : `あと ${fmtCases(needCases)}ケース必要ですが、上限内で最大あと ${fmtCases(remainingCap)}ケースまでです`;
   } else if (futureCap != null && w.start <= today && today <= w.end && needCases > futureCap + 0.01) {
     status = 'must_today'; badge = '⚠️ 本日発注必須';
-    message = `あと ${fmtCases(needCases)}ケース必要・残り発注可能日 ${remainingOrderableDays}日（上限考慮）`;
+    message = kind === 'label'
+      ? `あと ${labelCasesText(needCases)}必要・残り発注可能日 ${remainingOrderableDays}日（上限考慮）`
+      : `あと ${fmtCases(needCases)}ケース必要・残り発注可能日 ${remainingOrderableDays}日（上限考慮）`;
   } else {
-    status = 'ok'; badge = 'あと ' + fmtCases(needCases) + 'ケース';
-    message = `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・最短あと ${minDaysNeeded}日`;
+    status = 'ok'; badge = kind === 'label' ? 'あと ' + labelCasesText(needCases) : 'あと ' + fmtCases(needCases) + 'ケース';
+    message = kind === 'label'
+      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / 9部）・あと ${labelCasesText(needCases)}・最短あと ${minDaysNeeded}日`
+      : `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・最短あと ${minDaysNeeded}日`;
     if (remainingOrderableDays != null) message += `・今週発注可能日残り ${remainingOrderableDays}日`;
   }
   return { kind, weeklyCases, dailyCap, days, totalCases, orderCount, needCases, minDaysNeeded, remainingCap, futureCap, remainingOrderableDays, status, badge, message, overLimit, unknownQty };
@@ -1405,11 +1470,9 @@ function paintBagQuota() {
   const todayVal = $('amazonBagTodayVal');
   if (todayVal) {
     const day = getEffectiveBagDay(CL.date);
-    const parts = [];
-    if (day.bagCases > 0) parts.push(`オレンジバッグ ${fmtCases(day.bagCases)}ケース`);
-    if (day.labelCases > 0) parts.push(`ラベル ${fmtCases(day.labelCases)}ケース`);
-    if (day.unknownQty) parts.push('発注済（数量不明）');
-    todayVal.textContent = parts.length ? parts.join(' / ') : (String(CL.amazonBagOrder || '').trim() || '未発注（またはメール未受信）');
+    const original = String(CL.amazonBagOrder || '').trim() || '未発注（またはメール未受信）';
+    const labelParts = Math.round(roundCases(day.labelCases) * 3 * 10) / 10;
+    todayVal.textContent = `${original}\n集計: バッグ ${fmtCases(day.bagCases)}ケース / ラベル ${fmtCases(day.labelCases)}ケース（${fmtCases(labelParts).replace(/\.0$/, '')}部）`;
   }
 
   const quota = $('amazonBagQuota');
@@ -1419,16 +1482,18 @@ function paintBagQuota() {
       const name = q.kind === 'bag' ? 'オレンジバッグ（集荷バッグ）' : 'ラベル（じゃばら感熱紙）';
       const pct = Math.min(100, Math.round(q.totalCases / q.weeklyCases * 100));
       const warnings = [];
-      if (q.kind === 'label') {
-        if (q.overLimit.length) warnings.push(`1日の上限${q.dailyCap}ケースを超過: ${q.overLimit.map(x => `${shortDate(x.date)} ${fmtCases(x.cases)}ケース`).join('、')}`);
-        if (q.unknownQty.length) warnings.push(`数量不明の「発注済」: ${q.unknownQty.map(shortDate).join('、')}`);
-      }
+      if (q.overLimit.length) warnings.push(`1日の上限${q.dailyCap}ケースを超過: ${q.overLimit.map(x => `${shortDate(x.date)} ${fmtCases(x.cases)}ケース`).join('、')}`);
+      if (q.unknownQty.length) warnings.push(`数量不明の「発注済」: ${q.unknownQty.map(shortDate).join('、')}`);
       const item = h('div', { class: 'bag-quota-item' },
         h('div', { class: 'bag-quota-head' },
           h('span', { class: 'bag-quota-name' }, name),
           h('span', { class: 'bag-quota-badge ' + q.status }, q.badge)),
         h('div', { class: 'bag-progress' },
-          h('div', { class: 'progress-head' }, h('span', {}, `実績 ${fmtCases(q.totalCases)} / ${q.weeklyCases}ケース`), h('span', {}, `${pct}%`)),
+          h('div', { class: 'progress-head' },
+            h('span', {}, q.kind === 'label'
+              ? `実績 ${fmtCases(q.totalCases)} / ${q.weeklyCases}ケース（${fmtCases(Math.round(q.totalCases * 3 * 10) / 10).replace(/\.0$/, '')} / 9部）`
+              : `実績 ${fmtCases(q.totalCases)} / ${q.weeklyCases}ケース`),
+            h('span', {}, `${pct}%`)),
           h('div', { class: 'bar' }, h('i', { style: `width:${pct}%` }))),
         h('p', { class: 'bag-quota-message' }, q.message),
         warnings.length ? h('p', { class: 'bag-warnings' }, warnings.join(' / ')) : null,
@@ -1635,6 +1700,7 @@ function clItemView(key, it, i) {
       h('div', { class: 'bag-manual-row' },
         h('span', { class: 'bag-manual-label' }, 'オレンジバッグ（ケース）'), bag),
       h('div', { class: 'bag-quick-actions' },
+        quick('10ケース', 10, () => { bag.value = '10'; it.bagCases = 10; clTouched(); paintBagQuota(); }),
         quick('0', 0, () => { bag.value = '0'; it.bagCases = 0; clTouched(); paintBagQuota(); })),
       h('div', { class: 'bag-manual-row' },
         h('span', { class: 'bag-manual-label' }, 'ラベル（ケース）'), labelCases),
