@@ -164,6 +164,7 @@ let pickGroups = [];        // バーコード単位でまとめたピック行
 let masterMapCache = null;  // 商品マスタ（SKU → マスタ）。ピック数算出か検品シート印刷で1回だけ読む
 let pickMeta = null;
 let pickStale = false;
+let dataLoadGeneration = 0;
 let stockAllocationReady = false;
 let stockAllocationStale = true;
 let stockAllocationPromise = null;
@@ -237,9 +238,11 @@ function initDropZone() {
 }
 
 function handleFiles(files) {
+  const generation = dataLoadGeneration;
   Array.from(files).forEach(file => {
     const reader = new FileReader();
     reader.onload = function (e) {
+      if (generation !== dataLoadGeneration) return;
       const buffer = e.target.result;
       let text = '';
       try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer); }
@@ -293,8 +296,17 @@ window.removeFile = (fileId) => {
 
 window.resetAllData = () => {
   if (!confirm("読み込んだCSVとピックリストをすべてリセットしますか？\n（商品マスタは消えません）")) return;
+  dataLoadGeneration++;
+  if (autoPickTimer) {
+    clearTimeout(autoPickTimer);
+    autoPickTimer = null;
+  }
+  autoPickPending = false;
   uploadedFiles = [];
   pickGroups = []; pickMeta = null; pickStale = false;
+  masterMapCache = null;
+  masterRendered = [];
+  rbCloudCache = null;
   invalidateStockAllocation();
   orderSortState = { col: 'standard', asc: true };
   priorityOrderSort = false;
@@ -306,6 +318,17 @@ window.resetAllData = () => {
   enOpen = false;
   zipPending.clear();
   zipFailed.clear();
+  const fileInput = document.getElementById('fileInput');
+  if (fileInput) fileInput.value = '';
+  const bulkPaste = document.getElementById('bulkPaste');
+  if (bulkPaste) bulkPaste.value = '';
+  const bulkPreview = document.getElementById('bulkPreviewArea');
+  if (bulkPreview) bulkPreview.innerHTML = '';
+  if (typeof window.clearBulk === 'function') window.clearBulk();
+  const orderArea = document.getElementById('orderArea');
+  const orderEmpty = document.getElementById('orderEmpty');
+  if (orderArea) orderArea.classList.add('hidden');
+  if (orderEmpty) orderEmpty.classList.remove('hidden');
   const enBlock = document.getElementById('enBlock');
   const jpBlock = document.getElementById('jpBlock');
   const checkEmpty = document.getElementById('checkEmpty');
