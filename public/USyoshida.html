@@ -400,8 +400,8 @@ dialog{border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,.25)}
           <div id="shInfo" class="muted small"></div>
         </div>
         <div class="scope-box">
-          <label class="chk"><input type="checkbox" id="onlySearched" checked> 作業タブで検索した注文だけ紐づける（翌日以降に出す送り状は書き込まない）</label>
-          <div id="scopeInfo" class="muted small"></div>
+          <b class="small">紐づけ対象：梱包くんで本日梱包完了にした注文</b>
+          <div id="scopeInfo" class="muted small">検索せず、本日完了した注文だけを自動で紐づけます。</div>
         </div>
         <div class="search-row"><button id="btnLink" class="primary">紐づけを確認する</button></div>
         <div id="linkResult"></div>
@@ -2617,20 +2617,31 @@ $('#inqList').addEventListener('click', e => { const b=e.target.closest('.inqoff
 /* ===== 発行済みデータ・出荷通知 ===== */
 const files = { yamato:null, sagawa:null, order:null, orderName:'', yamatoName:'', sagawaName:'', shared:null, canceled:new Set() };   // canceled：依頼まとめ管理で取り消した送り状（yamato_伝票番号）
 let linkPlan = null;
-// 作業タブの検索結果に出ている注文（No.の一覧）
-const searchedNos = () => Object.keys(state.rows || {}).map(Number).filter(Boolean);
-const onlySearched = () => $('#onlySearched').checked && searchedNos().length > 0;
-function updateScopeInfo(){
-  const nos = searchedNos().sort((a,b)=>a-b);
-  const el = $('#scopeInfo');
-  if (!el) return;
-  if (!nos.length) { el.innerHTML = '<span class="st-ng">作業タブで検索していないため、CSVの送り状すべてが対象になります。</span>'; return; }
-  const show = nos.length > 12 ? nos.slice(0,12).join('、')+' …ほか'+(nos.length-12)+'件' : nos.join('、');
-  el.textContent = $('#onlySearched').checked
-    ? '今の検索結果：'+nos.length+'件（No.'+show+'）。これ以外の送り状は書き込まず、出荷通知CSVにも入れません。'
-    : 'チェックを外しているので、CSVの送り状すべてが対象です（今の検索結果：'+nos.length+'件）。';
+async function loadTodayPacked(){
+  const packed = new Set();
+  try{
+    const snap = await db.collection('packProgress').doc(todayStr()).get();
+    if (snap.exists) Object.keys((snap.data() && snap.data().done) || {}).forEach(k => {
+      const normalized = cleanOrderNoNormalized(k);
+      if (!normalized) return;
+      packed.add(normalized);
+      const cancelKey = typeof ShipKeys !== 'undefined' && typeof ShipKeys.cancelKey === 'function'
+        ? cleanOrderNoNormalized(ShipKeys.cancelKey(k)) : '';
+      if (cancelKey) packed.add(cancelKey);
+    });
+  }catch(e){ throw new Error('本日の梱包完了記録を読めませんでした：'+e.message); }
+  return packed;
 }
-$('#onlySearched').addEventListener('change', () => { updateScopeInfo(); linkPlan = null; $('#linkActions').hidden = true; $('#linkResult').innerHTML = ''; });
+function packedHas(packed, values){
+  return (values || []).some(v => {
+    const normalized = cleanOrderNoNormalized(v);
+    if (!normalized) return false;
+    if (packed.has(normalized)) return true;
+    if (typeof ShipKeys !== 'undefined' && typeof ShipKeys.cancelKey === 'function')
+      return packed.has(cleanOrderNoNormalized(ShipKeys.cancelKey(normalized)));
+    return false;
+  });
+}
 
 function readCsvFile(file){
   return new Promise((resolve, reject) => {
@@ -2903,6 +2914,7 @@ $('#btnLink').onclick = async () => {
   if (!files.yamato && !files.sagawa && !(files.shared && files.shared.length)) { toast('ヤマトか佐川の発行済みCSVを読み込むか、共有の記録から読んでください'); return; }
   const btn = $('#btnLink'); btn.disabled = true; btn.textContent = '確認中…';
   try{
+    const packed = await loadTodayPacked();
     const crows = carrierRows();
     // (No.○○) がない行は、アプリに記録済みの受注番号で探す
     const oidMap = await ordersByOrderIds(crows.filter(c=>!c.nos.length).map(c=>c.orderNo));
@@ -2934,7 +2946,6 @@ $('#btnLink').onclick = async () => {
     }
 
     await checkPastHolds(Object.values(cur));
-    const scoped = onlySearched(), inScope = new Set(searchedNos());
     // 送り状を作った注文番号（なければ、1件だけの送り状は送り状の注文番号）
     const wantOf = (no, c) => {
       const rec = recs[no] || {};
@@ -2946,9 +2957,6 @@ $('#btnLink').onclick = async () => {
       if (!r) return Object.assign(p, { status:'nf' });
       // 注文番号の確認を先にする（No.が変わった注文は、このあと受注番号で探し直す）
       if (p.want && !matches(r, p.want)) return Object.assign(p, { status:'oid' });
-      // 検索した注文だけ紐づける設定のとき、検索結果にないNo.は書き込まない
-      // （No.が変わっていた注文は、元のNo.か新しいNo.のどちらかを検索していればよい）
-      if (scoped && !inScope.has(no) && !(base.movedFrom && inScope.has(base.movedFrom))) return Object.assign(p, { status:'outside' });
       if (state.inq[no]) return Object.assign(p, { status:'inq' });
       if (state.hold[no] || HOLD_RE.test(r.note || '')) return Object.assign(p, { status:'stop', stopT:'出荷保留' });
       if (p.unsure) return Object.assign(p, { status:'unsure' }); // 問い合わせ中は追跡番号も出荷日も書き込まない
@@ -2985,10 +2993,18 @@ $('#btnLink').onclick = async () => {
         if (!/unsupported|unknown/i.test(e.message)) toast('受注番号での探し直しができませんでした：'+e.message, 6000);
       }
     }
-    // 探し直しても見つからず、検索結果にもないものは「検索結果にない」にまとめる（翌日以降の送り状など）
-    if (scoped) plan.forEach(p => { if ((p.status==='oid' || p.status==='nf') && !inScope.has(p.no) && p.refind !== 'taken') { p.status = 'outside'; } });
-    // 検索結果にない注文と、同じ追跡番号がすでにシートへ反映済みの注文は、確認対象と書き込み対象から除外する
-    plan = plan.filter(p => p.status !== 'outside' && p.status !== 'same');
+    // 作業タブの検索結果ではなく、梱包くんで本日完了にした注文だけを対象にする
+    plan = plan.filter(p =>
+      p.status !== 'same' &&
+      packedHas(packed, [
+        p.r && p.r.orderId,
+        p.r && keyOf(p.r),
+        p.want,
+        p.c && p.c.orderNo,
+        recs[p.no] && recs[p.no].procOrderId,
+        recs[p.no] && recs[p.no].procKey
+      ])
+    );
     linkPlan = { plan, unlinked };
     renderLinkPlan();
   }catch(e){ toast(e.message, 6000); }
@@ -3243,6 +3259,7 @@ $('#btnNotifyCsv').onclick = async () => {
 async function notifyCsvRun(acc){
   if (files.shared) await shLoad(true);   // あとから追加で取り込まれた分も入れる
   if (!files.yamato && !files.sagawa && !(files.shared && files.shared.length)) { linkLog('❌ ヤマトか佐川の発行済みCSVを読み込むか、共有の記録から読んでください'); toast('ヤマトか佐川の発行済みCSVを読み込むか、共有の記録から読んでください', 6000); return; }
+  const packed = await loadTodayPacked();
   const crows = carrierRows();
 
   // 送り状が複数ある注文だけ、アプリで最後に作った送り状の記録を読む
@@ -3273,12 +3290,6 @@ async function notifyCsvRun(acc){
   } catch(e){ linkLog('⚠️ キャンセル済みの受注番号を読めませんでした：'+e.message); }
   const skippedCx = [];
 
-  // 検索した注文だけにする場合は、その注文番号だけを対象にする
-  let scopeOids = null;
-  if (onlySearched()) {
-    scopeOids = new Set(searchedNos().map(no => cleanOrderNoNormalized(oidOf(state.rows[no].orderId))).filter(Boolean));
-  }
-  const skippedScope = [];
   const header = [...files.order[0]];
   while (header.length <= 56) header.push('');
   const out = [header];
@@ -3295,7 +3306,7 @@ async function notifyCsvRun(acc){
     entry = resolved.entry;
     if (entry) carrier = entry.carrier;
     if (resolved.ambiguous) ambiguous.push(String(src[5]).trim() + '（候補：' + [...new Set(resolved.ambiguous)].join('、') + '）');
-    if (scopeOids && !scopeOids.has(key)) { if (entry) { entry.used = true; skippedScope.push(String(src[5]).trim()); } continue; }
+    if (!packedHas(packed, [key, String(src[5]).trim()])) { if (entry) entry.used = true; continue; }
     if (!entry) { if (!resolved.ambiguous) unmatched.push(String(src[5]).trim()); continue; }
     entry.used = true;
     if (inqOids.has(key)) { skippedInq.push(String(src[5]).trim()); continue; }
@@ -3314,7 +3325,6 @@ async function notifyCsvRun(acc){
   logList('⚠️ 送り状が複数あり、どれが新しいか判断できないため外した注文（手で確認してください）', cmap.unsure);
   logList('⚠️ 問い合わせ中・出荷保留・保管のため外した注文', skippedInq);
   logList('⚠️ 依頼まとめ管理でキャンセル済みにしたため外した注文', [...new Set(skippedCx)]);
-  if (scopeOids) linkLog('ℹ️ 作業タブで検索した注文だけを対象にしました（検索結果にない送り状 '+skippedScope.length+'件は外しています）');
   logList('⚠️ 前方一致で複数の送り状候補があり、配送先氏名・電話番号・郵便番号でも一意に特定できなかった注文', ambiguous);
   logList('⚠️ 受注CSVにあるが、追跡番号が見つからなかった注文', unmatched);
   logList('⚠️ ヤマトCSVにあるが、受注CSVに見当たらない注文番号', [...cmap.map.values()].filter(e=>!e.used && e.carrier==='ヤマト運輸').map(e=>e.rawOrderNo));
