@@ -2011,6 +2011,7 @@ async function updateScopeInfo(){
       ? '本日梱包完了にした注文：'+nos.length+'件（'+nos.map(no => 'No.'+no).join('、')+'）'
       : '本日梱包完了にした注文は未完了です';
   }catch(e){
+    console.error(e);
     el.textContent = '本日梱包完了にした注文：読み込めませんでした（'+(e.message || e)+'）';
   }
 }
@@ -2641,7 +2642,7 @@ async function loadTodayPacked(){
     ]);
     ordersSnap.forEach(d => {
       const v = d.data();
-      if (!v.pack || !v.pack.done) return;
+      if (!v || !v.pack || !v.pack.done) return;
       const oid = oidOf(v.orderId);
       if (!NO_OID(oid)){
         const normalized = cleanOrderNoNormalized(oid);
@@ -2653,8 +2654,10 @@ async function loadTodayPacked(){
         nos.add(no);
       }
     });
-    if (progressSnap.exists) Object.entries((progressSnap.data() && progressSnap.data().done) || {}).forEach(([k, rec]) => {
-      [k, rec && rec.orderNo, rec && rec.no].forEach(v => {
+    const doneMap = (progressSnap.exists && progressSnap.data() && progressSnap.data().done) || {};
+    Object.entries(doneMap).forEach(([k, rec]) => {
+      const r = (rec && typeof rec === 'object') ? rec : {};
+      [k, r.orderNo, r.no].forEach(v => {
         const normalized = cleanOrderNoNormalized(v);
         if (!normalized) return;
         packed.add(normalized);
@@ -2663,13 +2666,13 @@ async function loadTodayPacked(){
           if (typeof ShipKeys.orderKey === 'function') packed.add(cleanOrderNoNormalized(ShipKeys.orderKey(v)));
         }
       });
-      const noCandidates = [rec && rec.no, /^No\.?\d{1,7}$/i.test(String(k || '').trim()) ? k : '', /^No\.?\d{1,7}$/i.test(String(rec && rec.orderNo || '').trim()) ? rec.orderNo : ''];
+      const noCandidates = [r.no, /^No\.?\d{1,7}$/i.test(String(k ?? '').trim()) ? k : '', /^No\.?\d{1,7}$/i.test(String(r.orderNo ?? '').trim()) ? r.orderNo : ''];
       noCandidates.forEach(v => {
         const m = String(v == null ? '' : v).trim().match(/^(?:No\.?)?(\d{1,7})$/i);
         if (m) nos.add(Number(m[1]));
       });
     });
-  }catch(e){ throw new Error('本日の梱包完了記録を読めませんでした：'+e.message); }
+  }catch(e){ console.error(e); throw new Error('本日の梱包完了記録を読めませんでした：'+(e.message || e)); }
   packed._nos = [...nos].filter(Boolean).sort((a,b) => a-b);
   return packed;
 }
@@ -2746,6 +2749,7 @@ function normDate(s){
 // 佐川：1行目は見出し。A列=お問い合せ送り状No.、C列=出荷日、AN列=品名2、AO列=品名3（注文番号）
 function issuedRows(kind, rows, fileName){
   const out = [], t = v => String(v == null ? '' : v).trim();
+  rows = Array.isArray(rows) ? rows : [];
   if (kind === 'yamato') {
     const head = (rows[0] || []).map(t);
     const headed = head.some(h => /伝票番号|お問い合わせ送り状|問合せ送り状|お問合せ送り状|お客様管理番号|送り状種類/.test(h));
@@ -2830,6 +2834,11 @@ function carrierRows(){
   // 読み込んだCSVを先に（共有の記録と同じ送り状なら、CSVのほうを使う）
   [...issuedRows('yamato', files.yamato, files.yamatoName), ...issuedRows('sagawa', files.sagawa, files.sagawaName), ...(files.shared || [])]
     .forEach(c => {
+      if (!c || typeof c !== 'object') return;
+      c.nos = Array.isArray(c.nos) ? c.nos : [];
+      c.carrier = String(c.carrier ?? '');
+      c.tracking = String(c.tracking ?? '');
+      c.orderNo = String(c.orderNo ?? '');
       const k = c.carrier + '_' + String(c.tracking).replace(/\D/g, ''); if (seen.has(k)) return; seen.add(k);
       if (files.canceled.has((SHIP_CODE[c.carrier] || '') + '_' + String(c.tracking).replace(/\D/g, ''))) return;   // キャンセルで取り消した送り状は使わない
       out.push(Object.assign({}, c));
@@ -2905,20 +2914,21 @@ async function shLoad(quiet){
   const to = $('#shTo').value;
   if (!from || !to) { toast('開始日と終了日を選んでください'); return; }
   if (from > to) { toast('開始日は終了日以前にしてください'); return; }
-  const btn = $('#btnShLoad'); btn.disabled = true;
-  const before = files.shared ? files.shared.length : 0;
-  const sigOf = list => (list || []).map(c => c.carrier + c.tracking + '|' + c.orderNo).sort().join(',');
+  const btn = $('#btnShLoad');
+  if (btn) btn.disabled = true;
+  const before = Array.isArray(files.shared) ? files.shared.length : 0;
+  const sigOf = list => (Array.isArray(list) ? list : []).filter(c => c && typeof c === 'object').map(c => String(c.carrier ?? '') + String(c.tracking ?? '') + '|' + String(c.orderNo ?? '')).sort().join(',');
   const beforeSig = sigOf(files.shared);
   try{
     const snap = await db.collection('shipments')
       .where('date', '>=', from)
       .where('date', '<=', to)
       .get();
-    snap.docs.forEach(x => { if (x.data().canceled) files.canceled.add(x.id); });
-    const cxN = snap.docs.filter(x => x.data().canceled).length;
-    files.shared = snap.docs.map(x => x.data()).filter(x => SHIP_NAME[x.carrier] && !x.canceled).map(x => ({
-      carrier:SHIP_NAME[x.carrier], type:x.type || '', tracking:String(x.tracking || ''), orderNo:String(x.orderNo || ''),
-      nos: (Array.isArray(x.nos) && x.nos.length) ? x.nos.map(Number) : parseNos(x.items), date:x.date || '' }));
+    snap.docs.forEach(x => { const v = x.data(); if (v && v.canceled) files.canceled.add(x.id); });
+    const cxN = snap.docs.filter(x => { const v = x.data(); return !!(v && v.canceled); }).length;
+    files.shared = snap.docs.map(x => x.data()).filter(x => x && SHIP_NAME[x.carrier] && !x.canceled).map(x => ({
+      carrier:SHIP_NAME[String(x.carrier ?? '')], type:String(x.type ?? ''), tracking:String(x.tracking ?? ''), orderNo:String(x.orderNo ?? ''),
+      nos: (Array.isArray(x.nos) && x.nos.length) ? x.nos.map(Number) : parseNos(String(x.items ?? '')), date:String(x.date ?? '') }));
     // 中身が変わったときだけ、確認済みの紐づけ（シートへの反映ボタン）を消す
     if (sigOf(files.shared) !== beforeSig) { linkPlan = null; $('#linkActions').hidden = true; $('#linkResult').innerHTML = ''; }
     const y = files.shared.filter(c => c.carrier === 'ヤマト運輸').length;
@@ -2926,8 +2936,8 @@ async function shLoad(quiet){
     $('#shInfo').textContent = md(from)+(from===to?'': '～'+md(to))+'出荷の共有データ '+files.shared.length+'件（ヤマト '+y+'・佐川 '+(files.shared.length - y)+'）を読みました'+(cxN ? '（キャンセルで取り消した '+cxN+'件は除いています）' : '')+added+'。「紐づけを確認する」に進んでください。あとから追加で取り込まれた分は、もう一度「共有の記録から読む」か「紐づけを確認する」を押すと入ります';
     $('#btnShClear').hidden = !files.shared.length;
     if (!files.shared.length && !quiet) toast(md(from)+(from===to?'': '～'+md(to))+'の共有データはまだありません');
-  }catch(e){ toast('共有の発行済みデータを読めませんでした（Firestoreのルールで shipments の読み取りを許可してください）：'+e.message, 8000); }
-  finally{ btn.disabled = false; }
+  }catch(e){ console.error(e); toast('共有の発行済みデータを読めませんでした（Firestoreのルールで shipments の読み取りを許可してください）：'+(e.message || e), 8000); }
+  finally{ if (btn) btn.disabled = false; }
 }
 $('#btnShLoad').onclick = () => shLoad(false);
 $('#btnShClear').onclick = () => { files.shared = null; $('#shInfo').textContent = ''; $('#btnShClear').hidden = true; linkPlan = null; $('#linkActions').hidden = true; $('#linkResult').innerHTML = ''; };
@@ -2966,57 +2976,76 @@ function pickNewest(list, rec){
 $('#btnLink').onclick = async () => {
   if (files.shared) await shLoad(true);   // あとから追加で取り込まれた分も入れる
   if (!files.yamato && !files.sagawa && !(files.shared && files.shared.length)) { toast('ヤマトか佐川の発行済みCSVを読み込むか、共有の記録から読んでください'); return; }
-  const btn = $('#btnLink'); btn.disabled = true; btn.textContent = '確認中…';
+  const btn = $('#btnLink');
+  if (btn) { btn.disabled = true; btn.textContent = '確認中…'; }
   try{
     const packed = await loadTodayPacked();
-    const crows = carrierRows();
+    const crows = (carrierRows() || []).filter(c => c && typeof c === 'object').map(c => {
+      c.nos = Array.isArray(c.nos) ? c.nos : [];
+      c.carrier = String(c.carrier ?? '');
+      c.tracking = String(c.tracking ?? '');
+      c.orderNo = String(c.orderNo ?? '');
+      return c;
+    });
     // (No.○○) がない行は、アプリに記録済みの受注番号で探す
-    const oidMap = await ordersByOrderIds(crows.filter(c=>!c.nos.length).map(c=>c.orderNo));
+    const oidMap = (await ordersByOrderIds(crows.filter(c=>!c.nos.length).map(c=>c.orderNo))) || {};
     crows.forEach(c => {
+      c.nos = Array.isArray(c.nos) ? c.nos : [];
       if (c.nos.length) return;
+      const orderNo = String(c.orderNo ?? '');
       const candidates = [
-        oidMap[c.orderNo],
-        oidMap[oidOf(c.orderNo)],
-        oidMap[String(c.orderNo || '').normalize('NFKC').replace(/[\s_-]+/g,'').toUpperCase()]
-      ].find(v => v && v.length);
+        oidMap[orderNo],
+        oidMap[oidOf(orderNo)],
+        oidMap[String(orderNo).normalize('NFKC').replace(/[\s_-]+/g,'').toUpperCase()]
+      ].find(v => Array.isArray(v) && v.length);
       c.nos = (candidates || []).map(x=>x.no);
     });
 
     const byNo = {}, unlinked = [];
     crows.forEach(c => {
-      if (!c.nos.length) { unlinked.push(c.carrier+' '+c.tracking+'（'+(c.orderNo||'注文番号なし')+'）'); return; }
+      c.nos = Array.isArray(c.nos) ? c.nos : [];
+      if (!c.nos.length) { unlinked.push(String(c.carrier ?? '')+' '+String(c.tracking ?? '')+'（'+(String(c.orderNo ?? '')||'注文番号なし')+'）'); return; }
       c.nos.forEach(no => (byNo[no] = byNo[no] || []).push(c));
     });
     const nos = Object.keys(byNo).map(Number).sort((a,b)=>a-b);
     const recs = (await loadInquiryFlags(nos)) || {};
     const pickNo = {};
-    nos.forEach(no => { pickNo[no] = pickNewest(byNo[no], recs[no]); byNo[no] = pickNo[no].pick; });
+    nos.forEach(no => {
+      const rec = (recs && recs[no] && typeof recs[no] === 'object') ? recs[no] : {};
+      pickNo[no] = pickNewest(Array.isArray(byNo[no]) ? byNo[no] : [], rec);
+      byNo[no] = pickNo[no].pick;
+    });
     const cur = {};
     if (nos.length) {
       for (const part of chunk(nos, 200)) {
         const j = await gas('search', { mode:'no', values:part });
-        j.rows.forEach(r => cur[r.no] = r);
+        (Array.isArray(j && j.rows) ? j.rows : []).forEach(r => { if (r) cur[r.no] = r; });
       }
     }
 
     await checkPastHolds(Object.values(cur));
     // 送り状を作った注文番号（なければ、1件だけの送り状は送り状の注文番号）
     const wantOf = (no, c) => {
-      const rec = recs[no] || {};
+      const rec = (recs && recs[no] && typeof recs[no] === 'object') ? recs[no] : {};
+      c = c && typeof c === 'object' ? c : {};
+      c.nos = Array.isArray(c.nos) ? c.nos : [];
       return oidOf(rec.procKey || rec.procOrderId) || (c.nos.length === 1 && !NO_OID(oidOf(c.orderNo)) ? oidOf(c.orderNo) : '');
     };
     // 1件ずつ、書き込めるかを判断する
     const judge = (no, c, r, base) => {
+      c = c && typeof c === 'object' ? c : {};
+      c.nos = Array.isArray(c.nos) ? c.nos : [];
+      c.tracking = String(c.tracking ?? '');
       const p = Object.assign({ no, c, r }, base);
       if (!r) return Object.assign(p, { status:'nf' });
       // 注文番号の確認を先にする（No.が変わった注文は、このあと受注番号で探し直す）
       if (p.want && !matches(r, p.want)) return Object.assign(p, { status:'oid' });
       if (state.inq[no]) return Object.assign(p, { status:'inq' });
-      if (state.hold[no] || HOLD_RE.test(r.note || '')) return Object.assign(p, { status:'stop', stopT:'出荷保留' });
+      if (state.hold[no] || HOLD_RE.test(String(r.note ?? ''))) return Object.assign(p, { status:'stop', stopT:'出荷保留' });
       if (p.unsure) return Object.assign(p, { status:'unsure' }); // 問い合わせ中は追跡番号も出荷日も書き込まない
       const ex = normTracking(r.tracking);
       // シートに古い送り状の番号が入っているだけなら、新しい番号で上書きする
-      if (ex && ex !== normTracking(c.tracking) && !p.old.some(o => normTracking(o.tracking)===ex)) return Object.assign(p, { status:'conflict' });
+      if (ex && ex !== normTracking(c.tracking) && !(Array.isArray(p.old) ? p.old : []).some(o => normTracking(o && o.tracking)===ex)) return Object.assign(p, { status:'conflict' });
       return Object.assign(p, { fromStor: !!state.stor[no], status: ex===normTracking(c.tracking) ? 'same' : (ex ? 'replace' : 'ok') });
     };
     let plan = nos.map(no => judge(no, byNo[no], cur[no],
@@ -3030,7 +3059,7 @@ $('#btnLink').onclick = async () => {
         const j = await gas('search', { mode:'oid', values:[...new Set(lost.map(p => p.want))] });
         if (j.mode !== 'oid') throw new Error('unsupported mode');   // 古い連携GASは受注番号で探せない
         const byOidRows = {};
-        (j.rows || []).forEach(r => { const o = oidOf(r.orderId); (byOidRows[o] = byOidRows[o] || []).push(r); });
+        (Array.isArray(j && j.rows) ? j.rows : []).forEach(r => { if (!r) return; const o = oidOf(r.orderId); (byOidRows[o] = byOidRows[o] || []).push(r); });
         const taken = new Set(plan.filter(p => p.status!=='oid' && p.status!=='nf').map(p => p.no));
         lost.forEach(p => {
           const rows = byOidRows[p.want] || [];
@@ -3043,6 +3072,7 @@ $('#btnLink').onclick = async () => {
         });
       } catch(e) {
         // 連携GASが古く、受注番号で探せないときは、今までどおり止める
+        console.error(e);
         lost.forEach(p => { p.refind = 'unsupported'; });
         if (!/unsupported|unknown/i.test(e.message)) toast('受注番号での探し直しができませんでした：'+e.message, 6000);
       }
@@ -3056,15 +3086,15 @@ $('#btnLink').onclick = async () => {
         p.r && keyOf(p.r),
         p.want,
         p.c && p.c.orderNo,
-        ...((p.c && p.c.nos) || []).map(String),
-        recs[p.no] && recs[p.no].procOrderId,
-        recs[p.no] && recs[p.no].procKey
+        ...(Array.isArray(p.c && p.c.nos) ? p.c.nos : []).map(String),
+        (recs && recs[p.no] && recs[p.no].procOrderId) || '',
+        (recs && recs[p.no] && recs[p.no].procKey) || ''
       ])
     );
     linkPlan = { plan, unlinked };
     renderLinkPlan();
-  }catch(e){ toast(e.message, 6000); }
-  finally{ btn.disabled = false; btn.textContent = '紐づけを確認する'; }
+  }catch(e){ console.error(e); toast(e.message || e, 6000); }
+  finally{ if (btn) { btn.disabled = false; btn.textContent = '紐づけを確認する'; } }
 };
 
 // 出荷日＝紐づけた日（今日）。すでに同じ追跡番号で反映済みの注文は、シートの出荷日をそのまま使う
@@ -3074,8 +3104,18 @@ function linkShipDate(p, today){
 }
 
 function renderLinkPlan(){
-  const { unlinked } = linkPlan;
-  const plan = linkPlan.plan.slice().sort((a,b) => (a.status==='outside') - (b.status==='outside') || a.no-b.no);
+  const unlinked = Array.isArray(linkPlan && linkPlan.unlinked) ? linkPlan.unlinked : [];
+  const plan = (Array.isArray(linkPlan && linkPlan.plan) ? linkPlan.plan : []).filter(p => p && typeof p === 'object').map(p => {
+    p.c = p.c && typeof p.c === 'object' ? p.c : {};
+    p.c.nos = Array.isArray(p.c.nos) ? p.c.nos : [];
+    p.c.carrier = String(p.c.carrier ?? '');
+    p.c.tracking = String(p.c.tracking ?? '');
+    p.c.orderNo = String(p.c.orderNo ?? '');
+    p.r = p.r && typeof p.r === 'object' ? p.r : null;
+    p.old = Array.isArray(p.old) ? p.old : [];
+    p.no = Number(p.no || 0);
+    return p;
+  }).sort((a,b) => (a.status==='outside') - (b.status==='outside') || a.no-b.no);
   const w = plan.filter(p => p.status==='ok' || p.status==='same' || p.status==='replace');
   const outN = plan.filter(p => p.status==='outside').length;
   const label = p => {
@@ -3086,7 +3126,7 @@ function renderLinkPlan(){
     if (p.status==='inq') return '<span class="st-ng">問い合わせ中のため書き込みません</span>';
     if (p.status==='stop') return '<span class="st-ng">'+p.stopT+'のため書き込みません</span>';
     if (p.status==='oid') return '<span class="st-ng">シートの注文（'+esc(keyLabel(keyOf(p.r)))+'）が送り状の注文（'+esc(keyLabel(p.want))+'）と違うため書き込みません'+refind+'</span>';
-    if (p.status==='conflict') return '<span class="st-ng">別の追跡番号が入っています（'+esc(p.r.tracking)+'）</span>';
+    if (p.status==='conflict') return '<span class="st-ng">別の追跡番号が入っています（'+esc(p.r ? p.r.tracking : '')+'）</span>';
     if (p.status==='unsure') return '<span class="st-ng">送り状が複数あり、どれが新しいか判断できません（アプリで作った記録がありません）。シートに手で入れてください</span>';
     if (p.status==='replace') return '<span class="st-ok">古い追跡番号（'+esc(p.r.tracking)+'）を新しい番号に書き換えます</span>';
     return '<span class="st-ok">'+(p.status==='same' ? '反映済み（同じ追跡番号）' : '書き込みます')+'</span>'
