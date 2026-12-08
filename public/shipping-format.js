@@ -426,7 +426,12 @@ function updateButtons() {
   setBtn('yamatoBtn', hasOrder && (yCount > 0 || okiConvertible), 'yamatoHint', yHint);
   setBtn('ehidenBtn', hasOrder && sCount > 0, 'sagawaHint', !hasOrder ? '受注CSVが必要です' : (!sCount ? '佐川CSVが必要です' : (okiOn && okiCount ? `沖縄 ${okiCount}件はヤマトへ` : '')));
   const canSend = pickGroups.length > 0 && !pickStale;
-  setBtn('zaicoBtn', canSend, 'zaicoHint', canSend ? `${pickGroups.filter(g => g.barcode && g.shelfNumber).length}明細` : !hasOrder ? '受注CSVが必要です' : (pickMeta && !pickStale && !pickGroups.length && !activeActionLocks.has('calcPickBtn')) ? 'ピック対象がありません' : 'ピック数を計算しています…');
+  let zaicoHint = 'ピック数を計算しています…';
+  if (!hasOrder) zaicoHint = '受注CSVが必要です';
+  else if (canSend) zaicoHint = `${pickGroups.filter(g => g.barcode && g.shelfNumber).length}明細`;
+  else if (!activeActionLocks.has('calcPickBtn') && !pickGroups.length && !pickMeta) zaicoHint = 'ピック数を再計算してください';
+  else if (pickMeta && !pickStale && !pickGroups.length && !activeActionLocks.has('calcPickBtn')) zaicoHint = 'ピック対象がありません';
+  setBtn('zaicoBtn', canSend, 'zaicoHint', zaicoHint);
 }
 function setBtn(id, enabled, hintId, hint) {
   const button = document.getElementById(id);
@@ -822,11 +827,14 @@ function getOrderNosInSheetOrder() {
   return Array.from(shopMap.entries())
     .map(([no, shop], originalIndex) => {
       const rows = rowsByNo.get(no) || [];
+      rows.sort((ra, rb) => compareShelfLists(getShelfKeysForRow(ra, masterMap), getShelfKeysForRow(rb, masterMap)));
       let orderDateMs = null;
       rows.forEach(r => {
         const ms = getOrderDateMs(r);
         if (ms != null && (orderDateMs == null || ms < orderDateMs)) orderDateMs = ms;
       });
+      const shelfKeys = [...new Set(rows.flatMap(r => getShelfKeysForRow(r, masterMap)))]
+        .sort((a, b) => compareShelfText(a, b));
       return setPriorityFields({
         no,
         shop,
@@ -834,6 +842,7 @@ function getOrderNosInSheetOrder() {
         kind: kindMap.get(no) || 'other',
         shipType: shipTypeMap.get(no) || '',
         orderDateMs,
+        shelfKeys,
         originalIndex
       }, rows, masterMap, totals);
     })
@@ -1032,20 +1041,20 @@ async function withActionLock(buttonId, runningText, action) {
   if (button && button.disabled) return;
   activeActionLocks.add(buttonId);
   if (button) {
-    button.dataset.originalText = button.textContent;
-    button.dataset.originalDisabled = String(button.disabled);
+    button.dataset.originalInnerHTML = button.innerHTML;
     button.disabled = true;
-    button.textContent = runningText;
+    const hint = button.querySelector('.hint');
+    if (hint) hint.textContent = runningText;
+    else button.textContent = runningText;
   }
   try {
     await action();
   } finally {
     activeActionLocks.delete(buttonId);
     if (button) {
-      button.textContent = button.dataset.originalText || button.textContent;
-      button.disabled = button.dataset.originalDisabled === 'true';
-      delete button.dataset.originalText;
-      delete button.dataset.originalDisabled;
+      button.innerHTML = button.dataset.originalInnerHTML || button.innerHTML;
+      delete button.dataset.originalInnerHTML;
+      updateButtons();
     }
   }
 }
@@ -1224,7 +1233,7 @@ async function calculateStockAllocation(version) {
         if (!code) return;
         const inv = findInventory(skuCode, barcode);
         const ent = demand.get(code) || { code, skuCode, barcode, name: m ? (m.productName || m.product_name || r[COL.ITEM]) : (r[COL.ITEM] || skuCode), qty: 0, inv };
-        ent.qty += qty;
+        ent.qty += qty * (Number(m.multiplier) || 1);
         demand.set(code, ent);
       }
     });
@@ -4131,7 +4140,7 @@ function packQrDataUrl(orderNo, items, mats, skus) {
     const compactList = compactItems.map(encodeItem).join(',');
     const compactBase = `${PACK_URL}#o=${enc(String(orderNo).trim())}&i=${compactList}`;
     const compactWithK = skus && skus.length ? compactBase + '&k=' + skus.map(enc).join(',') + matPart : '';
-    const compactUrl = compactWithK.length <= PACK_QR_MAX_LEN ? compactWithK : compactBase + matPart;
+    const compactUrl = compactWithK && compactWithK.length <= PACK_QR_MAX_LEN ? compactWithK : compactBase + matPart;
     if (compactList !== list && compactUrl.length < url.length) url = compactUrl;
   }
   try {
@@ -4162,13 +4171,12 @@ function askInPrintWin(win, msg){
   });
 }
 window.openPrintPreview = () => withActionLock('printBtn', '検品シート作成中…', async () => {
-  if (!await safeEnsureStockAllocation()) return;
-  const allOrders = getAllOrderRows().filter(r => !isOrderExcluded(r[COL.ORDER]));
-  if (!allOrders.length) { alert('受注データがありません。'); return; }
-
-  // 先にウィンドウを開いておく（マスタを読んだあとに開くと、ポップアップがブロックされることがある）
   const printWin = window.open('', '_blank');
   if (!printWin) { alert('印刷用のウィンドウを開けませんでした。ポップアップを許可してください。'); return; }
+  if (!await safeEnsureStockAllocation()) { printWin.close(); return; }
+  const allOrders = getAllOrderRows().filter(r => !isOrderExcluded(r[COL.ORDER]));
+  if (!allOrders.length) { alert('受注データがありません。'); printWin.close(); return; }
+
   printWin.document.write('<p style="font-family:sans-serif;padding:20px;">検品シートを作っています…</p>');
   let masterMap = new Map();
   try { masterMap = await getMasterMapCached(); }
@@ -4212,6 +4220,9 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
   const pickTotals = buildGlobalPickTotals(masterMap);
   groups.forEach((g, i) => {
     const no = cleanOrderNoNormalized(g.orderNo);
+    g.rows.sort((ra, rb) => compareShelfLists(getShelfKeysForRow(ra, masterMap), getShelfKeysForRow(rb, masterMap)));
+    g.shelfKeys = [...new Set(g.rows.flatMap(r => getShelfKeysForRow(r, masterMap)))]
+      .sort((a, b) => compareShelfText(a, b));
     g.kind = kindMap.get(no) || 'other';
     g.shipType = shipTypeMap.get(no) || '';
     g.memo = getOrderMemo(g.rows);
@@ -4980,6 +4991,7 @@ window.importCwRequest = async function (i) {
     const row = [...tpl];
     // お届け先・品名・クール・日時はいったん空に（荷姿・個数・便種などの設定値は見本のまま）
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 22, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, SG.COOL, SG.DATE, SG.TIME].forEach(c => { if (c < row.length) row[c] = ''; });
+    row[SG.MGMT] = orderNo;
     row[SG.TEL] = cleanPhone(rc.tel);
     row[SG.ZIP] = String(rc.zip || '').replace(/[^0-9]/g, '');
     const a = fitAddressFields([rc.address, rc.building].filter(Boolean).join(' '), [32, 32, 32]);
@@ -5069,6 +5081,7 @@ let issuedUser = null;
 onAuthStateChanged(issuedAuth, u => {
   issuedUser = u; issuedRenderLogin(); if (typeof rbRenderInfo === 'function') rbRenderInfo();
   if (u) {
+    if (!masterItemsCache.length) loadMasterItems().then(() => loadCwRequests());
     loadShipCancelSet(true).then(() => {
       if (getAllOrderRows().length) updateAccumulatedData(true);
     });

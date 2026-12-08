@@ -19,3 +19,17 @@ test('shipping format standard sort uses delivery, shelf, and received-date prio
   assert.match(source, /compareShelfLists\(a\.shelfKeys,\s*b\.shelfKeys\)/);
   assert.match(source, /a\.orderDateMs \?\? Infinity/);
 });
+
+test('shipping format fixes shelf keys, QR compacting, and popup timing', () => {
+  assert.match(source, /rows\.flatMap\(r => getShelfKeysForRow\(r, masterMap\)\)/);
+  assert.match(source, /compactWithK && compactWithK\.length <= PACK_QR_MAX_LEN/);
+  assert.match(source, /const printWin = window\.open\('', '_blank'\);[\s\S]*?if \(!await safeEnsureStockAllocation\(\)\)/);
+  assert.match(source, /g\.rows\.flatMap\(r => getShelfKeysForRow\(r, masterMap\)\)/);
+});
+
+test('shipping format preserves button hints and normal SKU multipliers', () => {
+  assert.match(source, /button\.dataset\.originalInnerHTML = button\.innerHTML/);
+  assert.match(source, /ent\.qty \+= qty \* \(Number\(m\.multiplier\) \|\| 1\)/);
+  assert.match(source, /row\[SG\.MGMT\] = orderNo/);
+  assert.match(source, /if \(!masterItemsCache\.length\) loadMasterItems\(\)\.then\(\(\) => loadCwRequests\(\)\)/);
+});
