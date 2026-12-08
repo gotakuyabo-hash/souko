@@ -176,7 +176,6 @@ const activeActionLocks = new Set();
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
 let orderSortState = { col: 'standard', asc: true };
-let priorityOrderSort = false;
 let masterItemsCache = [];
 let masterRendered = [];
 let draggedIndex = null;
@@ -309,9 +308,6 @@ window.resetAllData = () => {
   rbCloudCache = null;
   invalidateStockAllocation();
   orderSortState = { col: 'standard', asc: true };
-  priorityOrderSort = false;
-  const sortPriority = document.getElementById('sortPriority');
-  if (sortPriority) sortPriority.classList.remove('on');
   addrEdits.clear();
   addrChecked.clear();
   typeOverrides.clear();
@@ -676,6 +672,10 @@ function compareShelfLists(a, b) {
 }
 
 function compareOrders(a, b) {
+  return compareShopOrder(a, b);
+}
+
+function compareShopOrder(a, b) {
   if (orderSortState.col === 27) {
     const ma = String(a.memo || '').trim();
     const mb = String(b.memo || '').trim();
@@ -695,106 +695,7 @@ function compareOrders(a, b) {
   if (sc) return sc;
   const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
   if (da !== db) return da - db;
-  const sa = String(a.shop || '').trim(), sb = String(b.shop || '').trim();
-  if (sa !== sb) {
-    if (!sa && sb) return 1;
-    if (sa && !sb) return -1;
-    const sc = sa.localeCompare(sb, 'ja', { numeric: true });
-    if (sc) return sc;
-  }
   return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
-}
-
-function compareShopOrder(a, b) {
-  return compareOrders(a, b);
-}
-
-function orderPriorityMetrics(rows, masterMap) {
-  const parentKeys = new Set();
-  const productNames = [];
-  rows.forEach(r => {
-    const k = parseKoban(r[COL.KOBAN]);
-    if (k && k.sub !== '0') parentKeys.add(cleanOrderNoNormalized(r[COL.ORDER]) + '|' + k.main);
-    const itemName = String(r[COL.ITEM] || '').trim();
-    if (itemName) productNames.push(itemName);
-  });
-
-  let pickCount = 0;
-  let materialSize = 0;
-  const items = new Map();   // 商品ごとのピック数（全体のピック数の集計に使う）
-  const addItem = (key, n) => { if (key) items.set(key, (items.get(key) || 0) + n); };
-  rows.forEach(r => {
-    const k = parseKoban(r[COL.KOBAN]);
-    if (k && k.sub === '0' && parentKeys.has(cleanOrderNoNormalized(r[COL.ORDER]) + '|' + k.main)) return;
-    const qty = r[COL.QTY] !== undefined && String(r[COL.QTY]).trim() !== '' ? Number(r[COL.QTY]) || 0 : 1;
-    const sku = r[COL.SKU] !== undefined ? String(r[COL.SKU]).trim() : '';
-    const m = sku ? masterMap.get(sku) : null;
-    if (m && m.isSet && Array.isArray(m.components) && m.components.length) {
-      m.components.forEach(c => {
-        const n = qty * (Number(c.qty) || 1);
-        pickCount += n;
-        addItem(String(c.barcode || c.productName || '').trim() || ('SET:' + sku), n);
-      });
-    } else {
-      const n = qty * (m ? (Number(m.multiplier) || 1) : 1);
-      pickCount += n;
-      addItem(String((m && m.barcode) || sku || r[COL.ITEM] || '').trim(), n);
-    }
-    if (m && m.material) {
-      const size = Number(packMaterialSize[String(m.material).trim()]) || 0;
-      if (size > materialSize) materialSize = size;
-    }
-  });
-  productNames.sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
-  return { pickCount, materialSize, items, productName: productNames[0] || '' };
-}
-
-// 全注文を通した商品ごとのピック数（その日の受注データ全体で、その商品を何個ピックするか）
-function buildGlobalPickTotals(masterMap) {
-  const byOrder = new Map();
-  getAllOrderRows().forEach(r => {
-    const no = cleanOrderNoNormalized(r[COL.ORDER]);
-    if (isOrderExcluded(no)) return;   // 欠品保留・キャンセル済み・出荷保留の注文は出荷しないので数えない
-    if (!byOrder.has(no)) byOrder.set(no, []);
-    byOrder.get(no).push(r);
-  });
-  const totals = new Map();
-  byOrder.forEach(rows => {
-    orderPriorityMetrics(rows, masterMap).items.forEach((n, k) => totals.set(k, (totals.get(k) || 0) + n));
-  });
-  return totals;
-}
-
-// 注文に並べ替え用の値をつける：いちばんよく出る商品の全体ピック数、その商品、注文のピック数、資材サイズ
-function setPriorityFields(obj, rows, masterMap, totals) {
-  const metrics = orderPriorityMetrics(rows, masterMap);
-  let topTotal = 0, topKey = '';
-  metrics.items.forEach((n, k) => {
-    const t = totals.get(k) || 0;
-    if (t > topTotal || (t === topTotal && k < topKey)) { topTotal = t; topKey = k; }
-  });
-  obj.globalPickTotal = topTotal;
-  obj.globalPickKey = topKey;
-  obj.pickCount = metrics.pickCount;
-  obj.materialSize = metrics.materialSize;
-  obj.productName = metrics.productName;
-  return obj;
-}
-
-function comparePriorityOrder(a, b) {
-  if (!priorityOrderSort) return compareShopOrder(a, b);
-  const kindA = KIND_RANK[a.kind] ?? 0, kindB = KIND_RANK[b.kind] ?? 0;
-  if (kindA !== kindB) return kindA - kindB;
-  // 全体のピック数が多い商品を含む注文を先に。同じ商品の注文はまとめて並べる
-  const ga = Number(a.globalPickTotal) || 0, gb = Number(b.globalPickTotal) || 0;
-  if (ga !== gb) return gb - ga;
-  const ka = String(a.globalPickKey || ''), kb = String(b.globalPickKey || '');
-  if (ka !== kb) return ka < kb ? -1 : 1;
-  const pa = Number(a.pickCount) || 0, pb = Number(b.pickCount) || 0;
-  if (pa !== pb) return pb - pa;
-  const ma = Number(a.materialSize) || 0, mb = Number(b.materialSize) || 0;
-  if (ma !== mb) return mb - ma;
-  return compareShopOrder(a, b);
 }
 
 // 受注番号ごとのショップ名（検品シートと同じ決め方：N-0行か最初の行のショップ名）
@@ -816,7 +717,6 @@ function getOrderNosInSheetOrder() {
   const kindMap = getOrderKindMap();
   const shipTypeMap = getOrderShipTypeMap();
   const masterMap = masterMapCache || new Map();
-  const totals = buildGlobalPickTotals(masterMap);
   const rowsByNo = new Map();
   getAllOrderRows().forEach(r => {
     const no = cleanOrderNoNormalized(r[COL.ORDER]);
@@ -835,7 +735,7 @@ function getOrderNosInSheetOrder() {
       });
       const shelfKeys = [...new Set(rows.flatMap(r => getShelfKeysForRow(r, masterMap)))]
         .sort((a, b) => compareShelfText(a, b));
-      return setPriorityFields({
+      return {
         no,
         shop,
         memo: getOrderMemo(rows),
@@ -844,7 +744,7 @@ function getOrderNosInSheetOrder() {
         orderDateMs,
         shelfKeys,
         originalIndex
-      }, rows, masterMap, totals);
+      };
     })
     .sort(compareOrders)
     .map(o => o.no);
@@ -911,9 +811,6 @@ window.sortOrderRowsStandard = () => {
 window.sortOrderRowsByCol = (colIndex) => {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   if (!orderFiles.length) return;
-  priorityOrderSort = false;
-  const sortPriority = document.getElementById('sortPriority');
-  if (sortPriority) sortPriority.classList.remove('on');
   if (orderSortState.col === colIndex) orderSortState.asc = !orderSortState.asc;
   else { orderSortState.col = colIndex; orderSortState.asc = true; }
   applyOrderSort();
@@ -929,28 +826,11 @@ window.sortOrderRowsByShipType = () => {
   renderOrderSection();
 };
 
-window.togglePriorityOrderSort = async () => {
-  try {
-    await getMasterMapCached();
-    await loadPackMaterials();
-  } catch (e) {
-    console.warn(e);
-  }
-  priorityOrderSort = !priorityOrderSort;
-  const button = document.getElementById('sortPriority');
-  if (button) button.classList.toggle('on', priorityOrderSort);
-  applyOrderSort();
-  renderOrderSection();
-  renderCheckSection();
-  toast(priorityOrderSort ? '全体のピック数が多い商品の注文から並べました' : '全体ピック数順を解除しました');
-};
-
 function applyOrderSort() {
   const orderFiles = uploadedFiles.filter(f => f.type === 'order');
   const kindMap = getOrderKindMap();
   const shipTypeMap = getOrderShipTypeMap();
   const masterMap = masterMapCache || new Map();
-  const totals = buildGlobalPickTotals(masterMap);
   orderFiles.forEach(file => {
     const groups = new Map();
     file.rows.forEach(row => {
@@ -979,7 +859,7 @@ function applyOrderSort() {
       }) || rows[0];
       return {
         rows,
-        obj: setPriorityFields({
+        obj: {
           no,
           shop: shopRow ? (shopRow[COL.SHOP] || '') : '',
           memo: getOrderMemo(rows),
@@ -988,7 +868,7 @@ function applyOrderSort() {
           orderDateMs,
           shelfKeys,
           originalIndex
-        }, rows, masterMap, totals)
+        }
       };
     });
     items.sort((a, b) => compareOrders(a.obj, b.obj));
@@ -4213,11 +4093,10 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
     group.rows.push(r);
   });
 
-  // 標準順（配送会社→配送種別→梱包サイズ→総ピック数）またはメモ1欄順で並べる
+  // 標準順（配送会社→配送種別→梱包サイズ→ピック数）またはメモ1欄順で並べる
   const kindMap = getOrderKindMap();
   const shipTypeMap = getOrderShipTypeMap();
   const groups = Array.from(orderGroupMap.values());
-  const pickTotals = buildGlobalPickTotals(masterMap);
   groups.forEach((g, i) => {
     const no = cleanOrderNoNormalized(g.orderNo);
     g.rows.sort((ra, rb) => compareShelfLists(getShelfKeysForRow(ra, masterMap), getShelfKeysForRow(rb, masterMap)));
@@ -4227,7 +4106,6 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
     g.shipType = shipTypeMap.get(no) || '';
     g.memo = getOrderMemo(g.rows);
     g.originalIndex = i;
-    setPriorityFields(g, g.rows, masterMap, pickTotals);
   });
   groups.sort(compareOrders);
   // 「1/5」の数え方：ショップごとにネコポスと通常配送をまたいで連番にする
