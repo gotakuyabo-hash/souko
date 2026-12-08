@@ -682,6 +682,20 @@ function compareOrders(a, b) {
     }
     return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
   }
+  if (orderSortState.col === 'orderDate') {
+    const da = a.orderDateMs, db = b.orderDateMs;
+    const aMissing = da == null, bMissing = db == null;
+    if (aMissing !== bMissing) return aMissing ? 1 : -1;
+    if (!aMissing && da !== db) return orderSortState.asc ? da - db : db - da;
+    return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
+  }
+  if (orderSortState.col === 'shipType') {
+    const ca = getCompanyRank(a.shipType), cb = getCompanyRank(b.shipType);
+    if (ca !== cb) return orderSortState.asc ? ca - cb : cb - ca;
+    const ta = getTypeRank(a.kind, a.shipType), tb = getTypeRank(b.kind, b.shipType);
+    if (ta !== tb) return orderSortState.asc ? ta - tb : tb - ta;
+    return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
+  }
   const ca = getCompanyRank(a.shipType), cb = getCompanyRank(b.shipType);
   if (ca !== cb) return ca - cb;
   const ta = getTypeRank(a.kind, a.shipType), tb = getTypeRank(b.kind, b.shipType);
@@ -876,8 +890,11 @@ function renderOrderSection() {
   }
   document.getElementById('shipNotice').innerHTML = notice;
 
-  document.getElementById('sortStandard')?.classList.toggle('on', orderSortState.col !== 27);
+  document.getElementById('sortStandard')?.classList.toggle('on', orderSortState.col === 'standard');
   document.getElementById('sortAB')?.classList.toggle('on', orderSortState.col === 27);
+  const sortOrderDate = document.getElementById('sortOrderDate');
+  if (sortOrderDate) sortOrderDate.classList.toggle('on', orderSortState.col === 'orderDate');
+  if (sortOrderDate) sortOrderDate.textContent = '受注日時で並べ替え' + (orderSortState.col === 'orderDate' ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
   const sortAB = document.getElementById('sortAB');
   if (sortAB) sortAB.textContent = 'メモ1で並べ替え（AB列）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
 
@@ -907,6 +924,18 @@ window.sortOrderRowsByCol = (colIndex) => {
   if (sortPriority) sortPriority.classList.remove('on');
   if (orderSortState.col === colIndex) orderSortState.asc = !orderSortState.asc;
   else { orderSortState.col = colIndex; orderSortState.asc = true; }
+  applyOrderSort();
+  renderOrderSection();
+};
+
+window.sortOrderRowsByDate = () => {
+  const orderFiles = uploadedFiles.filter(f => f.type === 'order');
+  if (!orderFiles.length) return;
+  priorityOrderSort = false;
+  const sortPriority = document.getElementById('sortPriority');
+  if (sortPriority) sortPriority.classList.remove('on');
+  if (orderSortState.col === 'orderDate') orderSortState.asc = !orderSortState.asc;
+  else { orderSortState.col = 'orderDate'; orderSortState.asc = true; }
   applyOrderSort();
   renderOrderSection();
 };
