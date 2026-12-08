@@ -130,6 +130,19 @@
     const shape = isShopeeTracking(k) || sameTrackingPrefix || (ord && isShopeeOrder(k) && isShopeeOrder(ord));
     return { ok: false, shape };
   }
+  function restorePackedItems(items) {
+    if (!Array.isArray(items)) return false;
+    let changed = false;
+    items.forEach(item => {
+      const qty = Math.max(0, parseInt(item && item.qty, 10) || 0);
+      if (item && item.scanned !== qty) {
+        item.scanned = qty;
+        if (item.manual !== undefined) item.manual = 0;
+        changed = true;
+      }
+    });
+    return changed;
+  }
 
   function printSheets(sheets, heading, PACK_URL){
     if (!global.qrcode){ alert('QRを作る部品を読み込めませんでした。ページを開き直してください'); return; }
@@ -174,6 +187,7 @@
     isShopeeOrder,
     shopeeOrderCandidates,
     shopeeLabelMatch,
+    restorePackedItems,
     VERSION: 2
   };
 })(window);

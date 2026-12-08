@@ -48,6 +48,21 @@ test('legacy Yamato CSV uses AG for the order number', () => {
   assert.equal(result.rows[0].orderNo, 'No:ABC-12345');
 });
 
+test('restoring packed items fills every quantity back to complete', () => {
+  const window = loadWindowScript('pack-qr.js');
+  const items = [
+    { qty: 2, scanned: 0, manual: 1 },
+    { qty: 1, scanned: 1, manual: 0 }
+  ];
+
+  assert.equal(window.PackQr.restorePackedItems(items), true);
+  assert.deepEqual(items, [
+    { qty: 2, scanned: 2, manual: 0 },
+    { qty: 1, scanned: 1, manual: 0 }
+  ]);
+  assert.equal(window.PackQr.restorePackedItems(items), false);
+});
+
 test('Shopee labels accept TWN OrderID and SPX tracking numbers', () => {
   const window = loadWindowScript('pack-qr.js');
 
