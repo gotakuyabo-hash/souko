@@ -110,6 +110,34 @@ test('text parsing handles bag, label, summary, and delivery date segments', () 
   }).bagCases, 10);
 });
 
+test('bag quota is disabled by default and label quota is configurable', () => {
+  const start = source.indexOf('function normalizeBagQuotaNumber');
+  const end = source.indexOf('function paintBagQuota', start);
+  assert.ok(start >= 0 && end > start);
+
+  const context = vm.createContext({
+    CL: { date: '2026-12-08' },
+    BAG_QUOTA: { bagEnabled: false, bagWeeklyCases: 0, labelEnabled: true, labelWeeklyCases: 5 },
+    roundCases: n => Math.round((Number(n) || 0) * 1000) / 1000,
+    fmtCases: n => String(Math.round((Number(n) || 0) * 1000) / 1000),
+    weekRange: () => ({ start: '2026-12-07', end: '2026-12-13' }),
+    todayJST: () => '2026-12-08',
+    parseDate: s => new Date(s + 'T00:00:00'),
+    fmtD: d => d.toISOString().slice(0, 10),
+    addDays: (d, n) => new Date(d.getTime() + n * 86400000),
+    getEffectiveBagDay: () => ({ bagCases: 0, labelCases: 0 })
+  });
+  vm.runInContext(`${source.slice(start, end)}\nthis.api = { calcBagItemQuota };`, context);
+
+  const bag = context.api.calcBagItemQuota('bag');
+  const label = context.api.calcBagItemQuota('label');
+  assert.equal(bag.status, 'disabled');
+  assert.equal(bag.weeklyCases, 0);
+  assert.equal(label.status, 'ok');
+  assert.equal(label.weeklyCases, 5);
+  assert.equal(label.needCases, 5);
+});
+
 test('normItem preserves GAS orderDetail and orderDetails', () => {
   const match = source.match(/function normItem\(it, key\) \{[\s\S]*?\n\}/);
   assert.ok(match);

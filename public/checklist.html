@@ -157,6 +157,11 @@ button,input,textarea{font:inherit;color:inherit}
 .bag-manual-row{display:grid;grid-template-columns:minmax(120px,1fr) 90px;align-items:center;gap:8px}
 .bag-manual-label{font-size:13px;font-weight:800}
 .bag-manual-input{width:100%;min-height:38px;text-align:right;font-weight:800;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);padding:6px 8px}
+.bag-quota-settings{display:grid;gap:8px;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.bag-quota-setting{display:grid;grid-template-columns:auto minmax(120px,1fr) 90px;align-items:center;gap:8px}
+.bag-quota-setting label{font-size:13px;font-weight:800}
+.bag-quota-setting input[type="number"]{width:100%;min-height:38px;text-align:right;font-weight:800;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);padding:6px 8px}
+.bag-quota-setting input[type="checkbox"]{width:20px;height:20px;accent-color:var(--primary)}
 .bag-quick-actions{display:flex;flex-wrap:wrap;gap:5px}
 .bag-quick-actions button{min-height:34px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);font-size:12px;font-weight:800;cursor:pointer}
 .bag-quota-item{padding:8px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
@@ -770,6 +775,7 @@ class Saver {
 let markFirstLoaded; const firstLoaded = new Promise(r => { markFirstLoaded = r; });
 const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, dutyManual: false, duty: { toiletChecked: false, garbageChecked: false }, amazonBagOrder: '', bagManualOpen: false };
 const BAG_WEEK = { key: '', start: '', end: '', data: {}, unsub: null };
+const BAG_QUOTA = { bagEnabled: false, bagWeeklyCases: 0, labelEnabled: true, labelWeeklyCases: 3 };
 const MORNING = { date: null, data: null, docUrl: '', checks: {}, loading: false, collapsed: false };
 function mergeRemoteChecks(st, base, remote) {
   if (!base || !remote) return [];
@@ -1379,9 +1385,28 @@ function getEffectiveBagDay(d) {
   return BAG_WEEK.data[d] || { bagCases: 0, labelCases: 0, manual: false };
 }
 
+function normalizeBagQuotaNumber(v, fallback) {
+  const n = roundCases(Number(v));
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function watchBagQuotaSettings() {
+  onSnapshot(doc(db, 'settings', 'amazon_bag_quotas'), snap => {
+    const d = snap.exists() ? snap.data() : {};
+    BAG_QUOTA.bagEnabled = d.bagEnabled === true;
+    BAG_QUOTA.bagWeeklyCases = normalizeBagQuotaNumber(d.bagWeeklyCases, 0);
+    BAG_QUOTA.labelEnabled = d.labelEnabled !== false;
+    BAG_QUOTA.labelWeeklyCases = normalizeBagQuotaNumber(d.labelWeeklyCases, 3);
+    paintBagQuota();
+  }, err => console.warn('amazon_bag_quotas watch failed', err));
+}
+
 function calcBagItemQuota(kind) {
   const w = weekRange(CL.date);
-  const weeklyCases = kind === 'bag' ? 30 : 3;
+  const enabled = kind === 'bag' ? BAG_QUOTA.bagEnabled : BAG_QUOTA.labelEnabled;
+  const weeklyCases = kind === 'bag'
+    ? normalizeBagQuotaNumber(BAG_QUOTA.bagWeeklyCases, 0)
+    : normalizeBagQuotaNumber(BAG_QUOTA.labelWeeklyCases, 3);
   const today = todayJST();
   const days = [];
   let totalCases = 0;
@@ -1397,6 +1422,13 @@ function calcBagItemQuota(kind) {
   }
   totalCases = roundCases(totalCases);
   if (totalCases < 0.01) totalCases = 0;
+  if (!enabled || weeklyCases <= 0) {
+    return {
+      kind, weeklyCases: 0, days, totalCases, orderCount, needCases: 0,
+      status: 'disabled', badge: 'ノルマなし',
+      message: 'ノルマを設定していません'
+    };
+  }
   let needCases = roundCases(Math.max(0, weeklyCases - totalCases));
   if (needCases < 0.01) needCases = 0;
   const labelParts = n => Math.round(roundCases(n) * 3 * 10) / 10;
@@ -1408,17 +1440,17 @@ function calcBagItemQuota(kind) {
   if (needCases === 0) {
     status = 'achieved'; badge = '✓ ノルマ達成';
     message = kind === 'label'
-      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / 9部）`
+      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / ${fmtCases(labelParts(weeklyCases)).replace(/\.0$/, '')}部）`
       : `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース`;
   } else if (w.end < today) {
     status = 'missed'; badge = '✕ 未達';
     message = kind === 'label'
-      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / 9部）・あと ${labelCasesText(needCases)}`
+      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / ${fmtCases(labelParts(weeklyCases)).replace(/\.0$/, '')}部）・あと ${labelCasesText(needCases)}`
       : `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・あと ${fmtCases(needCases)}ケース`;
   } else {
     status = 'ok'; badge = kind === 'label' ? 'あと ' + labelCasesText(needCases) : 'あと ' + fmtCases(needCases) + 'ケース';
     message = kind === 'label'
-      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / 9部）・あと ${labelCasesText(needCases)}`
+      ? `実績 ${fmtCases(totalCases)} / ${weeklyCases}ケース（${fmtCases(labelParts(totalCases)).replace(/\.0$/, '')} / ${fmtCases(labelParts(weeklyCases)).replace(/\.0$/, '')}部）・あと ${labelCasesText(needCases)}`
       : `実績 ${fmtCases(totalCases)}ケース / ノルマ ${weeklyCases}ケース・あと ${fmtCases(needCases)}ケース`;
   }
   return { kind, weeklyCases, days, totalCases, orderCount, needCases, status, badge, message };
@@ -1441,8 +1473,9 @@ function paintBagQuota() {
   if (quota) {
     quota.replaceChildren();
     for (const q of [bag, label]) {
+      if (q.status === 'disabled') continue;
       const name = q.kind === 'bag' ? 'オレンジバッグ（集荷バッグ）' : 'ラベル（じゃばら感熱紙）';
-      const pct = Math.min(100, Math.round(q.totalCases / q.weeklyCases * 100));
+      const pct = q.weeklyCases > 0 ? Math.min(100, Math.round(q.totalCases / q.weeklyCases * 100)) : 0;
       const item = h('div', { class: 'bag-quota-item' },
         h('div', { class: 'bag-quota-head' },
           h('span', { class: 'bag-quota-name' }, name),
@@ -1450,7 +1483,7 @@ function paintBagQuota() {
         h('div', { class: 'bag-progress' },
           h('div', { class: 'progress-head' },
             h('span', {}, q.kind === 'label'
-              ? `実績 ${fmtCases(q.totalCases)} / ${q.weeklyCases}ケース（${fmtCases(Math.round(q.totalCases * 3 * 10) / 10).replace(/\.0$/, '')} / 9部）`
+              ? `実績 ${fmtCases(q.totalCases)} / ${q.weeklyCases}ケース（${fmtCases(Math.round(q.totalCases * 3 * 10) / 10).replace(/\.0$/, '')} / ${fmtCases(Math.round(q.weeklyCases * 3 * 10) / 10).replace(/\.0$/, '')}部）`
               : `実績 ${fmtCases(q.totalCases)} / ${q.weeklyCases}ケース`),
             h('span', {}, `${pct}%`)),
           h('div', { class: 'bar' }, h('i', { style: `width:${pct}%` }))),
@@ -1465,9 +1498,18 @@ function paintBagQuota() {
 
   const badge = document.querySelector('[data-bag-sec-badge]');
   if (badge) {
-    if (bag.status === 'achieved' && label.status === 'achieved') {
+    if (bag.status === 'disabled' && label.status === 'disabled') {
+      badge.textContent = '📦 ノルマなし';
+      badge.className = 'bag-sec-badge';
+    } else if (bag.status === 'disabled' && label.status === 'achieved') {
+      badge.textContent = '📦 ラベル週ノルマ達成';
+      badge.className = 'bag-sec-badge is-ok';
+    } else if (bag.status === 'achieved' && (label.status === 'achieved' || label.status === 'disabled')) {
       badge.textContent = '📦 週ノルマ達成';
       badge.className = 'bag-sec-badge is-ok';
+    } else if (bag.status === 'disabled') {
+      badge.textContent = `📦 ラベル ${fmtCases(label.totalCases)}/${label.weeklyCases}`;
+      badge.className = 'bag-sec-badge';
     } else {
       badge.textContent = `📦 バッグ ${fmtCases(bag.totalCases)}/${bag.weeklyCases}・ラベル ${fmtCases(label.totalCases)}/${label.weeklyCases}`;
       badge.className = 'bag-sec-badge';
@@ -1652,6 +1694,11 @@ function clItemView(key, it, i) {
       clTouched(); paintBagQuota();
     });
 
+    const bagEnabled = h('input', { type: 'checkbox', checked: BAG_QUOTA.bagEnabled });
+    const bagQuota = h('input', { type: 'number', min: '0', step: '0.1', inputmode: 'decimal', value: fmtCases(BAG_QUOTA.bagWeeklyCases) });
+    const labelEnabled = h('input', { type: 'checkbox', checked: BAG_QUOTA.labelEnabled });
+    const labelQuota = h('input', { type: 'number', min: '0', step: '0.1', inputmode: 'decimal', value: fmtCases(BAG_QUOTA.labelWeeklyCases) });
+
     const quick = (label, n, fn) => h('button', { type: 'button', onclick: fn }, label);
     const manual = h('div', { class: 'bag-manual-panel', hidden: !CL.bagManualOpen },
       h('div', { class: 'bag-manual-row' },
@@ -1669,6 +1716,35 @@ function clItemView(key, it, i) {
       h('div', { class: 'bag-quick-actions' },
         quick('3部(1ｹｰｽ)', 3, () => { thermalParts.value = '3'; labelCases.value = '1'; it.labelCases = 1; clTouched(); paintBagQuota(); }),
         quick('9部(3ｹｰｽ)', 9, () => { thermalParts.value = '9'; labelCases.value = '3'; it.labelCases = 3; clTouched(); paintBagQuota(); })),
+      h('div', { class: 'bag-quota-settings' },
+        h('span', { class: 'bag-manual-label' }, '週ノルマ設定'),
+        h('div', { class: 'bag-quota-setting' },
+          bagEnabled,
+          h('label', {}, 'オレンジバッグ（ケース）'),
+          bagQuota),
+        h('div', { class: 'bag-quota-setting' },
+          labelEnabled,
+          h('label', {}, 'ラベル（ケース）'),
+          labelQuota),
+        h('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: async () => {
+          const bagEnabledValue = bagEnabled.checked;
+          const bagCases = bagEnabledValue ? normalizeBagQuotaNumber(bagQuota.value, 0) : 0;
+          const labelEnabledValue = labelEnabled.checked;
+          const labelCases = labelEnabledValue ? normalizeBagQuotaNumber(labelQuota.value, 3) : 0;
+          try {
+            await setDoc(doc(db, 'settings', 'amazon_bag_quotas'), {
+              bagEnabled: bagEnabledValue,
+              bagWeeklyCases: bagCases,
+              labelEnabled: labelEnabledValue,
+              labelWeeklyCases: labelCases,
+              updatedAt: new Date().toISOString()
+            }, { merge: true });
+            toast('ノルマ設定を保存しました');
+          } catch (e) {
+            console.error(e);
+            toast('ノルマ設定を保存できませんでした', 'error');
+          }
+        } }, 'ノルマ設定を保存')),
       h('button', { type: 'button', class: 'btn btn-sm', onclick: () => {
         delete it.bagCases; delete it.labelCases;
         bag.value = ''; labelCases.value = ''; thermalParts.value = '';
@@ -3344,6 +3420,7 @@ function watchShip() {
   await ensureLogin();
   servicesReady = watchServices();
   watchFrozen();
+  watchBagQuotaSettings();
   let tab = 'checklist';
   try { const v = localStorage.getItem('checklist_active_tab'); tab = (v === 'shukka' || v === 'report') ? v : 'checklist'; } catch (e) {}
   switchTab(tab);
