@@ -217,7 +217,7 @@ async function openLazadaForSadamono(r, mode) {
   const want = parseItems(r);
   if (want.length === 1) defaultQty = Number(want[0].qty) || 0;
   const onDone = async () => { await writeAction(r, { done: true, doneDate: todayJST() }); };
-  openLzOut(targetKey, { defaultNote: [orderNo, r.id].filter(Boolean).join(' / '), defaultQty, onDone });
+  openLzOut(targetKey, { orderId: orderNo, defaultNote: [orderNo, r.id].filter(Boolean).join(' / '), defaultQty, onDone });
   toast('定者さんのラザダ在庫画面を開きました。出庫登録後に依頼が自動で完了します');
 }
 
@@ -1534,6 +1534,7 @@ function fillLotSheet(id, force) {
       <div class="hk-row out"><label class="lbl" for="loQty">出庫する数（残り${rem}点）</label><input id="loQty" class="num-in" inputmode="numeric" value="${rem > 0 ? 1 : 0}"></div>
       <label class="field"><span>出庫日</span><input type="date" id="loDate" value="${todayYmd()}"></label>
       <label class="field"><span>メモ（任意・注文番号など）</span><input id="loMemo"></label>
+      <label class="oid-toggle"><input type="checkbox" id="loPrint" checked> 出庫時に検品書を印刷する</label>
       <div class="actions"><button class="primary" id="loOut" ${rem > 0 ? '' : 'disabled'}>出庫する</button></div>
     </div>
     <h3 style="font-size:15px;margin:16px 0 0">出庫の履歴</h3>
@@ -1567,10 +1568,24 @@ function fillLotSheet(id, force) {
   };
   $('loOut').onclick = async () => {
     const qty = toNum($('loQty').value), date = $('loDate').value;
+    const memo = $('loMemo').value.trim();
+    const shouldPrint = $('loPrint') ? $('loPrint').checked : true;
     if (!qty) { toast('出庫する数を入れてください'); return; }
     if (!date) { toast('出庫日を入れてください'); return; }
     if (qty > freeOf(l) && !confirm(`この在庫のうち${remain(l) - freeOf(l)}点は、梱包待ちの検品書で予約中です。\nこのまま${qty}点出庫すると、梱包くんで梱包OKにしたときに在庫が足りなくなります。出庫しますか？`)) return;
-    try { await applyOut([{ id, qty }], { date, memo: $('loMemo').value.trim() }); toast(`${qty}点出庫しました`); refill(); }
+    try {
+      await applyOut([{ id, qty }], { date, memo });
+      toast(`${qty}点出庫しました`);
+      refill();
+      if (shouldPrint) {
+        printPackSheets([{
+          orderId: memo || [l.seller, date].filter(Boolean).join(' '),
+          src: 'hk',
+          sub: ['手動出庫', l.seller, l.sellerName, date].filter(Boolean).join(' '),
+          items: [{ code: janOf(l), name: l.product + (l.model ? ' ' + l.model : ''), qty, shelf: typeof lotShelf === 'function' ? lotShelf(l) : (l.shelf || ''), unknown: !janOf(l) }]
+        }], '保管在庫（手動出庫）');
+      }
+    }
     catch (e) { toast('出庫できませんでした：' + e.message); }
   };
   sh.querySelectorAll('[data-cancel]').forEach(b => b.onclick = async () => {
@@ -2173,4 +2188,4 @@ $('sheet').onclick = e => {
 $('bg').onclick = closeSheet;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('cam').hidden) closeCamera(); else closeSheet(); } });
 
-export { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, render, showSheet, toNum, toast, todayYmd, ymd };
+export { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, showSheet, toNum, toast, todayYmd, ymd };

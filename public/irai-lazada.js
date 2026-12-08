@@ -1,6 +1,6 @@
 // 依頼まとめ管理（irai.html）の「ラザダくん在庫」タブ。共通の部品は irai.js から読み込む
 import { collection, doc, getDoc, getDocs, onSnapshot, serverTimestamp, setDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, render, showSheet, toNum, toast, todayYmd } from "./irai.js";
+import { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, showSheet, toNum, toast, todayYmd } from "./irai.js";
 
 // ========== ラザダくん（配送管理シート shopeesheet.html）の在庫を見る・手動出庫する ==========
 // ラザダくんと同じGAS（getData／addManualOut／deleteManualOut）と、同じFirestoreの保存（delivery_cache）を使う。
@@ -321,6 +321,14 @@ async function smOutDo(orderNo) {
       }
     }
     await setDoc(doc(db, 'settings', 'teisha_outs'), { orders: { [orderNo]: { at: new Date().toISOString(), by: S.user.email, via: 'irai' } } }, { merge: true });
+    if (ok.length) {
+      printPackSheets([{
+        orderId: orderNo,
+        src: 'lz',
+        sub: [seller.name || LZ.D.title, 'ShopeeMate', todayYmd()].filter(Boolean).join(' '),
+        items: ok.map(l => ({ code: l.row.code || '', name: l.row.name, qty: l.qty, shelf: l.row.shelf || '', unknown: !l.row.code }))
+      }], 'ラザダ在庫（ShopeeMate出庫）');
+    }
     toast(`注文 ${orderNo} の ${ok.length}品目を出庫しました`);
     render();
   } catch (e) {
@@ -416,6 +424,7 @@ function openLzOut(presetKey, opt = {}) {
       </div>
       <datalist id="lzoDests">${dests.map(d => `<option value="${esc(d)}">`).join('')}</datalist>
       <label class="field"><span>備考（任意・Order IDなど）</span><input id="lzoN" autocomplete="off" value="${esc(opt.defaultNote || '')}"></label>
+      <label class="oid-toggle"><input type="checkbox" id="lzoPrint" checked> 出庫時に検品書を印刷する</label>
       <div class="actions"><button class="primary" id="lzoGo" style="background:var(--lz)">出庫する</button></div>
     </div>`;
   $('closeSheet').onclick = closeSheet;
@@ -451,6 +460,7 @@ function openLzOut(presetKey, opt = {}) {
     if (qty > r.stock && !confirm(`在庫（${r.stock}点）より多く出庫します。よろしいですか？`)) return;
     if (sid !== LZ.sid) { toast('セラーが切り替わりました。もう一度開いてください'); closeSheet(); return; }
     const staff = $('lzoS').value.trim(), dest = $('lzoDest').value.trim();
+    const shouldPrint = $('lzoPrint') ? $('lzoPrint').checked : true;
     if (staff) lzStore('lastStaff', staff);
     if (dest) lzStore('lastManDest', dest);
     const rec = { code: r.code, name: r.name, qty, date, dest, staff, note: $('lzoN').value.trim() };
@@ -466,6 +476,14 @@ function openLzOut(presetKey, opt = {}) {
         else { LZ.D.manual = (LZ.D.manual || []).concat([{ row: -Date.now(), id: '', ...rec }]); LZ.bySeller.set(sid, LZ.D); setTimeout(lzLoad, 0); }
       }
       closeSheet(); toast(msg);
+      if (shouldPrint) {
+        printPackSheets([{
+          orderId: opt.orderId || rec.note || [seller.name || D.title, date].filter(Boolean).join(' '),
+          src: 'lz',
+          sub: [seller.name || D.title, dest, date, staff].filter(Boolean).join(' '),
+          items: [{ code: r.code || '', name: r.name, qty, shelf: r.shelf || '', unknown: !r.code }]
+        }], 'ラザダ在庫（手動出庫）');
+      }
       if (typeof opt.onDone === 'function') {
         try { await opt.onDone(); toast('依頼を完了にしました'); } catch (e) { toast('在庫登録は完了しましたが、依頼の完了更新に失敗しました：' + e.message); }
       }

@@ -1,6 +1,6 @@
 // 依頼まとめ管理（irai.html）の「zaico在庫」タブ。共通の部品は irai.js から読み込む
 import { doc, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, render, showSheet, toNum, toast, ymd } from "./irai.js";
+import { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, showSheet, toNum, toast, ymd } from "./irai.js";
 import { lzStore } from "./irai-lazada.js";
 
 // ========== zaicoの在庫（ショップごと）を見る・出庫指示を登録する ==========
@@ -431,6 +431,7 @@ function openZcCart() {
         <button class="mini zc-del" aria-label="外す">×</button></div>`).join('')}</div>
       <label class="field"><span>zaicoの取引先名</span><input id="zcCust" value="${esc(defName)}" placeholder="例：ショップ名・セラー名"></label>
       <p class="hint">出庫予定日などは、まとまるくんの送信と同じ設定でzaicoに登録されます。登録した内容は、まとまるくんの「zaico出庫履歴」タブにも残ります。</p>
+      <label class="oid-toggle"><input type="checkbox" id="zcPrint" checked> 送信後に検品書を印刷する</label>
       <div class="actions"><button class="primary" id="zcSend" style="background:var(--zc)">zaicoに出庫指示を送信</button></div>
     </div>`;
   $('closeSheet').onclick = () => { zcSyncCart(); closeSheet(); render(); };
@@ -452,6 +453,7 @@ async function zcSend() {
   if (!confirm(`取引先「${customerName}」として、${lines.length}商品・${lines.reduce((s, l) => s + l.n, 0)}点の出庫指示をzaicoに登録しますか？` +
     (over.length ? `\n\n※在庫より多い商品があります：\n${over.map(l => `・${l.x.title}（在庫 ${zcFmt(zcQty(l.x))}／出庫 ${l.n}）`).join('\n')}` : ''))) return;
   lzStore('zcCustomer', customerName);
+  const shouldPrint = $('zcPrint') ? $('zcPrint').checked : true;
   // まとまるくんと同じ形で送る（棚番がzaicoにない商品は「-」）
   const items = lines.map(({ x, n }) => ({ barcode: x.code, productName: x.title, orderQty: n, multiplier: 1, shelfNumber: x.place || '-', pickCount: n, inventoryId: x.id, status: 'REGISTERED' }));
   // zaicoの関数はログインした人だけ使える（送る前にログインのしるしを用意。ここで失敗しても何も送っていない）
@@ -480,6 +482,18 @@ async function zcSend() {
       else if (gap) msg += `\n\n【注意】${items.length}明細のうち${gap}明細が登録されていません。zaicoの伝票を確認してください。`;
       alert(msg);
       ZC.cart.clear(); closeSheet();
+      if (shouldPrint) {
+        const failedCodes = new Set(failures.map(f => String(f.barcode || '')).filter(Boolean));
+        const printLines = lines.filter(({ x }) => !failedCodes.has(String(x.code || '')));
+        if (printLines.length) {
+          printPackSheets([{
+            orderId: data.slipNum ? String(data.slipNum) : `${customerName} ${ymd(new Date())}`,
+            src: 'zc',
+            sub: [customerName, data.slipNum ? ymd(new Date()) : ''].filter(Boolean).join(' '),
+            items: printLines.map(({ x, n }) => ({ code: x.code || '', name: x.title || '', qty: n, shelf: x.place || '-', unknown: !x.code }))
+          }], 'zaico在庫（出庫指示）');
+        }
+      }
     } else {
       await zcSaveLog({ kind: 'error', customerName, slipNum: data.slipNum || '', items, failures, errorMessage: data.error || '送信できませんでした' });
       toast('送信できませんでした：' + (data.error || ''));
