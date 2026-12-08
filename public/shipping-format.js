@@ -856,7 +856,7 @@ function renderOrderSection() {
   document.getElementById('sortStandard')?.classList.toggle('on', orderSortState.col !== 27);
   document.getElementById('sortAB')?.classList.toggle('on', orderSortState.col === 27);
   const sortAB = document.getElementById('sortAB');
-  if (sortAB) sortAB.textContent = 'AB列（メモ1）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
+  if (sortAB) sortAB.textContent = 'メモ1で並べ替え（AB列）' + (orderSortState.col === 27 ? (orderSortState.asc ? ' ▲' : ' ▼') : '');
 
   renderOrderPreview();
   renderCheckSection();
