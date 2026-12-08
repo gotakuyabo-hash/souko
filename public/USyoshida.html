@@ -390,9 +390,10 @@ dialog{border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,.25)}
         </div>
         <div class="scope-box">
           <b class="small">共有の発行済みデータ（コックピット・まとまるくんなどと共通）</b>
-          <details class="help"><summary>説明を見る</summary><p>上でヤマト・佐川の発行済みCSVを読み込むと、共有の記録にも自動で保存します。ほかのアプリで取り込み済みなら、CSVを選ばずに出荷日を選んで読めます。</p></details>
+          <details class="help"><summary>説明を見る</summary><p>上でヤマト・佐川の発行済みCSVを読み込むと、共有の記録にも自動で保存します。ほかのアプリで取り込み済みなら、開始日と終了日を指定して期間内の記録を読めます（初期値は昨日〜今日）。</p></details>
           <div class="search-row left">
-            <label class="small">出荷日 <input type="date" id="shDate"></label>
+            <label class="small">開始日 <input type="date" id="shFrom"></label>
+            <label class="small">終了日 <input type="date" id="shTo"></label>
             <button id="btnShLoad" type="button" class="secondary">共有の記録から読む</button>
             <button id="btnShClear" type="button" class="ghost" hidden>読んだ分を外す</button>
           </div>
@@ -2826,17 +2827,28 @@ async function saveSharedShipments(list, deleted){
   }
   catch(e){ console.warn(e); toast('共有の発行済みデータに保存できませんでした（このアプリでの紐づけはそのまま使えます）：'+e.message, 7000); }
 }
-$('#shDate').value = todayStr();
+function offsetTodayStr(days){
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
+$('#shFrom').value = offsetTodayStr(-1);
+$('#shTo').value = todayStr();
 // 共有の記録を読む（あとから追加で取り込まれた分も、読み直せば入る）
 async function shLoad(quiet){
-  const d = $('#shDate').value;
-  if (!d) { toast('出荷日を選んでください'); return; }
+  const from = $('#shFrom').value;
+  const to = $('#shTo').value;
+  if (!from || !to) { toast('開始日と終了日を選んでください'); return; }
+  if (from > to) { toast('開始日は終了日以前にしてください'); return; }
   const btn = $('#btnShLoad'); btn.disabled = true;
   const before = files.shared ? files.shared.length : 0;
   const sigOf = list => (list || []).map(c => c.carrier + c.tracking + '|' + c.orderNo).sort().join(',');
   const beforeSig = sigOf(files.shared);
   try{
-    const snap = await db.collection('shipments').where('date', '==', d).get();
+    const snap = await db.collection('shipments')
+      .where('date', '>=', from)
+      .where('date', '<=', to)
+      .get();
     snap.docs.forEach(x => { if (x.data().canceled) files.canceled.add(x.id); });
     const cxN = snap.docs.filter(x => x.data().canceled).length;
     files.shared = snap.docs.map(x => x.data()).filter(x => SHIP_NAME[x.carrier] && !x.canceled).map(x => ({
@@ -2846,9 +2858,9 @@ async function shLoad(quiet){
     if (sigOf(files.shared) !== beforeSig) { linkPlan = null; $('#linkActions').hidden = true; $('#linkResult').innerHTML = ''; }
     const y = files.shared.filter(c => c.carrier === 'ヤマト運輸').length;
     const added = quiet && files.shared.length > before ? '（前回より '+(files.shared.length - before)+'件増えています）' : '';
-    $('#shInfo').textContent = md(d)+'出荷の共有データ '+files.shared.length+'件（ヤマト '+y+'・佐川 '+(files.shared.length - y)+'）を読みました'+(cxN ? '（キャンセルで取り消した '+cxN+'件は除いています）' : '')+added+'。「紐づけを確認する」に進んでください。あとから追加で取り込まれた分は、もう一度「共有の記録から読む」か「紐づけを確認する」を押すと入ります';
+    $('#shInfo').textContent = md(from)+(from===to?'': '～'+md(to))+'出荷の共有データ '+files.shared.length+'件（ヤマト '+y+'・佐川 '+(files.shared.length - y)+'）を読みました'+(cxN ? '（キャンセルで取り消した '+cxN+'件は除いています）' : '')+added+'。「紐づけを確認する」に進んでください。あとから追加で取り込まれた分は、もう一度「共有の記録から読む」か「紐づけを確認する」を押すと入ります';
     $('#btnShClear').hidden = !files.shared.length;
-    if (!files.shared.length && !quiet) toast(md(d)+'出荷の共有データはまだありません');
+    if (!files.shared.length && !quiet) toast(md(from)+(from===to?'': '～'+md(to))+'の共有データはまだありません');
   }catch(e){ toast('共有の発行済みデータを読めませんでした（Firestoreのルールで shipments の読み取りを許可してください）：'+e.message, 8000); }
   finally{ btn.disabled = false; }
 }
