@@ -2001,6 +2001,19 @@ function switchTab(t){
   if (t==='hist') loadHistory();
   if (t==='after') { updateScopeInfo(); robotAccRender(); }
 }
+async function updateScopeInfo(){
+  const el = $('#scopeInfo');
+  if (!el) return;
+  try{
+    const packed = await loadTodayPacked();
+    const nos = packed._nos || [];
+    el.textContent = nos.length
+      ? '本日梱包完了にした注文：'+nos.length+'件（'+nos.map(no => 'No.'+no).join('、')+'）'
+      : '本日梱包完了にした注文は未完了です';
+  }catch(e){
+    el.textContent = '本日梱包完了にした注文：読み込めませんでした（'+(e.message || e)+'）';
+  }
+}
 
 /* ===== Firestore の補助 ===== */
 const ordersCol = () => clientRef().collection('orders');
@@ -2619,10 +2632,29 @@ const files = { yamato:null, sagawa:null, order:null, orderName:'', yamatoName:'
 let linkPlan = null;
 async function loadTodayPacked(){
   const packed = new Set();
+  const nos = new Set();
   try{
-    const snap = await db.collection('packProgress').doc(todayStr()).get();
-    if (snap.exists) Object.entries((snap.data() && snap.data().done) || {}).forEach(([k, rec]) => {
-      [k, rec && rec.orderNo].forEach(v => {
+    const from = new Date(); from.setHours(0,0,0,0);
+    const [ordersSnap, progressSnap] = await Promise.all([
+      ordersCol().where('pack.at', '>=', from.toISOString()).get(),
+      db.collection('packProgress').doc(todayStr()).get()
+    ]);
+    ordersSnap.forEach(d => {
+      const v = d.data();
+      if (!v.pack || !v.pack.done) return;
+      const oid = oidOf(v.orderId);
+      if (!NO_OID(oid)){
+        const normalized = cleanOrderNoNormalized(oid);
+        if (normalized) packed.add(normalized);
+      }
+      const no = Number(d.id);
+      if (Number.isInteger(no) && no > 0){
+        packed.add(cleanOrderNoNormalized(d.id));
+        nos.add(no);
+      }
+    });
+    if (progressSnap.exists) Object.entries((progressSnap.data() && progressSnap.data().done) || {}).forEach(([k, rec]) => {
+      [k, rec && rec.orderNo, rec && rec.no].forEach(v => {
         const normalized = cleanOrderNoNormalized(v);
         if (!normalized) return;
         packed.add(normalized);
@@ -2631,8 +2663,14 @@ async function loadTodayPacked(){
           if (typeof ShipKeys.orderKey === 'function') packed.add(cleanOrderNoNormalized(ShipKeys.orderKey(v)));
         }
       });
+      const noCandidates = [rec && rec.no, /^No\.?\d{1,7}$/i.test(String(k || '').trim()) ? k : '', /^No\.?\d{1,7}$/i.test(String(rec && rec.orderNo || '').trim()) ? rec.orderNo : ''];
+      noCandidates.forEach(v => {
+        const m = String(v == null ? '' : v).trim().match(/^(?:No\.?)?(\d{1,7})$/i);
+        if (m) nos.add(Number(m[1]));
+      });
     });
   }catch(e){ throw new Error('本日の梱包完了記録を読めませんでした：'+e.message); }
+  packed._nos = [...nos].filter(Boolean).sort((a,b) => a-b);
   return packed;
 }
 function packedHas(packed, values){
@@ -2708,8 +2746,7 @@ function normDate(s){
 // 佐川：1行目は見出し。A列=お問い合せ送り状No.、C列=出荷日、AN列=品名2、AO列=品名3（注文番号）
 function issuedRows(kind, rows, fileName){
   const out = [], t = v => String(v == null ? '' : v).trim();
-  if (kind === 'yamato') (rows || []).forEach(r => {
-    if (!r) return;
+  if (kind === 'yamato') {
     const head = (rows[0] || []).map(t);
     const headed = head.some(h => /伝票番号|お問い合わせ送り状|問合せ送り状|お問合せ送り状|お客様管理番号|送り状種類/.test(h));
     if (headed) {
@@ -2718,6 +2755,7 @@ function issuedRows(kind, rows, fileName){
         tracking:find(/伝票番号|お問い?合せ(?:送り状|番号)|問合せ(?:送り状|番号)|お問合せ(?:送り状|番号)|送り状(?:No|番号|NO)/),
         type:find(/送り状種類/),
         order:find(/お客様管理番号/),
+        article:find(/^記事$/),
         date:find(/出荷(?:予定)?日/)
       };
       ci.name = head.findIndex(h => /^お届け先(?:名|名称)(?:[1１])?$/.test(h));
@@ -2732,7 +2770,7 @@ function issuedRows(kind, rows, fileName){
           carrier:'ヤマト運輸',
           type:ci.type >= 0 ? t(x[ci.type]) : '',
           tracking,
-          orderNo:ci.order >= 0 ? t(x[ci.order]) : '',
+          orderNo:(ci.order >= 0 ? t(x[ci.order]) : '') || (ci.article >= 0 ? t(x[ci.article]) : ''),
           nos:parseNos(textIndexes.map(i => t(x[i])).join(' ')),
           date:ci.date >= 0 ? normDate(x[ci.date]) : '',
           name:ci.name >= 0 ? t(x[ci.name]) : '',
@@ -2753,18 +2791,26 @@ function issuedRows(kind, rows, fileName){
           texts:[26,27,28,29,30,31,32].map(i => t(x[i])).filter(Boolean), file:fileName || '' });
       });
     }
-  });
-  else {
+  } else {
     const head = ((rows || [])[0] || []).map(t);
+    const findCol = re => { const i = head.findIndex(h => re.test(String(h || '').trim())); return i >= 0 ? i : -1; };
     const cName = head.findIndex(h => /^お届け先名称[1１]?$/.test(h));
     const cTel = head.findIndex(h => /^お届け先電話番号$/.test(h));
     const cZip = head.findIndex(h => /^お届け先郵便番号$/.test(h));
     const cTexts = head.map((h, i) => /品名|記事/.test(h) ? i : -1).filter(i => i >= 0);
     const cDel = head.findIndex(h => /^削除区分$/.test(h));   // e飛伝で削除した送り状は使わない
+    const cTracking = findCol(/お問い合せ送り状No\./);
+    const cDate = findCol(/^出荷日$/);
+    const cItem2 = findCol(/^品名2$/);
+    const cItem3 = findCol(/^品名3$/);
+    const ciTracking = cTracking >= 0 ? cTracking : 0;
+    const ciDate = cDate >= 0 ? cDate : 2;
+    const ciItem2 = cItem2 >= 0 ? cItem2 : 39;
+    const ciItem3 = cItem3 >= 0 ? cItem3 : 40;
     (rows || []).slice(1).forEach(r => {
-      if (!r || !t(r[0])) return;
+      if (!r || !t(r[ciTracking])) return;
       if (cDel >= 0 && t(r[cDel]) && t(r[cDel]) !== '0') return;
-      out.push({ carrier:'佐川急便', type:'', tracking:t(r[0]), orderNo:t(r[40]), nos:parseNos(r[39]), date:normDate(r[2]),
+      out.push({ carrier:'佐川急便', type:'', tracking:t(r[ciTracking]), orderNo:t(r[ciItem3]), nos:parseNos(r[ciItem2]), date:normDate(r[ciDate]),
         name: cName >= 0 ? t(r[cName]) : '', tel:cTel >= 0 ? t(r[cTel]) : '', zip:cZip >= 0 ? t(r[cZip]) : '',
         texts: cTexts.map(i => t(r[i])).filter(Boolean), file:fileName || '' });
     });
@@ -3208,7 +3254,7 @@ function buildCarrierMap(rows, recByOid){
     if (r.unsure) { unsure.push(list[0].orderNo+'：'+list.map(c=>c.tracking).join('、')); return; }
     if (r.multi) multi++;
     if (r.old.length) reissued.push(r.pick.orderNo+'：'+r.pick.tracking+'を使用（古い '+r.old.map(o=>o.tracking).join('、')+'）');
-    map.set(key, { carrier:r.pick.carrier, tracking:r.pick.tracking, rawOrderNo:r.pick.orderNo, used:false });
+    map.set(key, { carrier:r.pick.carrier, tracking:r.pick.tracking, rawOrderNo:r.pick.orderNo, nos:r.pick.nos || [], used:false });
     list.forEach(c => {
       if (!prefixRows.some(x => x.key === key && x.row.tracking === c.tracking)) prefixRows.push({ key, row:c });
     });
@@ -3241,7 +3287,7 @@ function resolveCarrierEntry(cmap, key, src, header){
   const narrowed = recipientFilterCandidates(candidates, src, header);
   if (narrowed.length === 1) {
     const c = narrowed[0].row;
-    return { entry:{ carrier:c.carrier, tracking:c.tracking, rawOrderNo:c.orderNo, used:false }, ambiguous:false };
+    return { entry:{ carrier:c.carrier, tracking:c.tracking, rawOrderNo:c.orderNo, nos:c.nos || [], used:false }, ambiguous:false };
   }
   return { entry:null, ambiguous:narrowed.map(x => x.row.tracking).filter(Boolean), rawOrderNos:narrowed.map(x => x.row.orderNo) };
 }
@@ -3316,7 +3362,12 @@ async function notifyCsvRun(acc){
     entry = resolved.entry;
     if (entry) carrier = entry.carrier;
     if (resolved.ambiguous) ambiguous.push(String(src[5]).trim() + '（候補：' + [...new Set(resolved.ambiguous)].join('、') + '）');
-    if (!packedHas(packed, [key, String(src[5]).trim()])) { if (entry) entry.used = true; continue; }
+    const packedValues = [key, String(src[5]).trim()];
+    if (entry){
+      if (entry.rawOrderNo) packedValues.push(entry.rawOrderNo);
+      (entry.nos || []).forEach(no => packedValues.push(no));
+    }
+    if (!packedHas(packed, packedValues)) { if (entry) entry.used = true; continue; }
     if (!entry) { if (!resolved.ambiguous) unmatched.push(String(src[5]).trim()); continue; }
     entry.used = true;
     if (inqOids.has(key)) { skippedInq.push(String(src[5]).trim()); continue; }
