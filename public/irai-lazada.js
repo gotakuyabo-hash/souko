@@ -12,6 +12,7 @@ const LZ_PART = 250000;
 const LZ_CLIENT = 'irai_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
 const LZ_DESTS = ['Shopee', 'Lazada', 'Amazon', 'サンプル', '返品・破損'];
 const LZ = { sellers: [], sellersLoaded: false, sellersErr: '', sid: '', D: null, bySeller: new Map(), billLoading: false, billLoaded: false, billErr: '', v: 0, checking: false, writing: false, err: '', q: '', filter: 'have', unsub: null, token: 0 };
+let SM_REMARKS = null, SM_OUTS = {}, smUnsubs = [];
 const lzStore = (k, v) => { try { if (v === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, v); } catch (e) { return ''; } };
 const lzCode = s => half(s).replace(/\s/g, '');   // 全角→半角・空白を取る（ラザダくんと同じ）
 const lzSeller = () => LZ.sellers.find(x => x.id === LZ.sid) || {};
@@ -22,6 +23,7 @@ const lzAddMonth1 = s => { const [y,m,d] = String(s || '').split('-').map(Number
 
 function lzReset() {
   if (LZ.unsub) { LZ.unsub(); LZ.unsub = null; }
+  smUnsubs.forEach(u => u()); smUnsubs = []; SM_REMARKS = null; SM_OUTS = {};
   LZ.bySeller.clear();
   Object.assign(LZ, { sellers: [], sellersLoaded: false, sellersErr: '', sid: '', D: null, billLoading: false, billLoaded: false, billErr: '', v: 0, checking: false, writing: false, err: '' });
 }
@@ -228,15 +230,17 @@ function lzFeeRows(D, ym) {
   return rows.sort((a, b) => a.inDate.localeCompare(b.inDate) || a.name.localeCompare(b.name, 'ja'));
 }
 
-let SM_REMARKS = null, SM_OUTS = {};
-onSnapshot(doc(db, 'settings', 'teisha_outs'), snap => {
-  SM_OUTS = (snap.exists() && snap.data().orders) || {};
-  if (LZ.D) render();
-}, e => console.warn('teisha_outs', e));
-onSnapshot(doc(db, 'settings', 'teisha_remarks'), snap => {
-  SM_REMARKS = snap.exists() ? snap.data() : null;
-  if (LZ.D) render();
-}, e => console.warn('teisha_remarks', e));
+function lzWatchSm() {
+  if (smUnsubs.length || !S.user) return;
+  smUnsubs.push(onSnapshot(doc(db, 'settings', 'teisha_outs'), snap => {
+    SM_OUTS = (snap.exists() && snap.data().orders) || {};
+    if (LZ.D) render();
+  }, e => console.warn('teisha_outs', e)));
+  smUnsubs.push(onSnapshot(doc(db, 'settings', 'teisha_remarks'), snap => {
+    SM_REMARKS = snap.exists() ? snap.data() : null;
+    if (LZ.D) render();
+  }, e => console.warn('teisha_remarks', e)));
+}
 
 function smQtyIn(t) {
   const s = String(t || '').replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
@@ -330,6 +334,7 @@ async function smOutDo(orderNo) {
 // ---- 画面 ----
 function renderLz() {
   if (!S.user) return;
+  lzWatchSm();
   if (!LZ.sellersLoaded) lzLoadSellers();
   const sel = $('lzSeller');
   const sig = LZ.sellers.map(x => x.id + x.name + x.platform).join('|');
