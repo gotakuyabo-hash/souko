@@ -2621,13 +2621,16 @@ async function loadTodayPacked(){
   const packed = new Set();
   try{
     const snap = await db.collection('packProgress').doc(todayStr()).get();
-    if (snap.exists) Object.keys((snap.data() && snap.data().done) || {}).forEach(k => {
-      const normalized = cleanOrderNoNormalized(k);
-      if (!normalized) return;
-      packed.add(normalized);
-      const cancelKey = typeof ShipKeys !== 'undefined' && typeof ShipKeys.cancelKey === 'function'
-        ? cleanOrderNoNormalized(ShipKeys.cancelKey(k)) : '';
-      if (cancelKey) packed.add(cancelKey);
+    if (snap.exists) Object.entries((snap.data() && snap.data().done) || {}).forEach(([k, rec]) => {
+      [k, rec && rec.orderNo].forEach(v => {
+        const normalized = cleanOrderNoNormalized(v);
+        if (!normalized) return;
+        packed.add(normalized);
+        if (typeof ShipKeys !== 'undefined') {
+          if (typeof ShipKeys.cancelKey === 'function') packed.add(cleanOrderNoNormalized(ShipKeys.cancelKey(v)));
+          if (typeof ShipKeys.orderKey === 'function') packed.add(cleanOrderNoNormalized(ShipKeys.orderKey(v)));
+        }
+      });
     });
   }catch(e){ throw new Error('本日の梱包完了記録を読めませんでした：'+e.message); }
   return packed;
@@ -2637,8 +2640,10 @@ function packedHas(packed, values){
     const normalized = cleanOrderNoNormalized(v);
     if (!normalized) return false;
     if (packed.has(normalized)) return true;
-    if (typeof ShipKeys !== 'undefined' && typeof ShipKeys.cancelKey === 'function')
-      return packed.has(cleanOrderNoNormalized(ShipKeys.cancelKey(normalized)));
+    if (typeof ShipKeys !== 'undefined') {
+      if (typeof ShipKeys.cancelKey === 'function' && packed.has(cleanOrderNoNormalized(ShipKeys.cancelKey(normalized)))) return true;
+      if (typeof ShipKeys.orderKey === 'function' && packed.has(cleanOrderNoNormalized(ShipKeys.orderKey(normalized)))) return true;
+    }
     return false;
   });
 }
@@ -2996,10 +3001,13 @@ $('#btnLink').onclick = async () => {
     // 作業タブの検索結果ではなく、梱包くんで本日完了にした注文だけを対象にする
     plan = plan.filter(p =>
       packedHas(packed, [
+        p.no,
+        p.r && p.r.no,
         p.r && p.r.orderId,
         p.r && keyOf(p.r),
         p.want,
         p.c && p.c.orderNo,
+        ...((p.c && p.c.nos) || []).map(String),
         recs[p.no] && recs[p.no].procOrderId,
         recs[p.no] && recs[p.no].procKey
       ])
