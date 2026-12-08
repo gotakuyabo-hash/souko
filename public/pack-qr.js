@@ -11,11 +11,8 @@
          !~番号*数量         … コードなし。商品名は t= の同じ順番に入れる
      t=商品名,商品名,…      … i= と同じ順番の商品名（u= がないときだけ。依頼くん・ラザダくん）
      m=資材名（複数は +）   k=SKU,SKU（資材を直すとき用）
-     c=出荷件数のデータID   cn=その表示名（まとまるくんで数えない注文だけ）
      s=元の在庫（作った側のメモ）
      l=送り状番号    … Shopeeのラベルなど、shipments にない送り状の照合に使う（分割くん）
-     p=出庫予約の番号    … 依頼くんの保管在庫の検品書。梱包OKで、その予約どおりに保管在庫を出庫する
-                           （予約の中身は Firestore の settings/hokan_pack の plans.{番号}）
    ■ 配送管理アプリ（USくん）の検品書
      u=お客様ID  n=No.,No.,…  t=倉庫追跡番号
 
@@ -37,14 +34,13 @@
 
   function parse(hash) {
     const h = String(hash || '').replace(/^#/, '');
-    const out = { order: '', orderSn: '', trackingNumber: '', items: [], us: '', nos: [], trk: '', mat: '', skus: [], cnt: '', cntName: '', src: '', plan: '', lbl: '' };
+    const out = { order: '', orderSn: '', trackingNumber: '', items: [], us: '', nos: [], trk: '', mat: '', skus: [], cnt: '', cntName: '', src: '', lbl: '' };
     let names = null;
     h.split('&').forEach(part => {
       const eq = part.indexOf('=');
       if (eq < 0) return;
       const k = part.slice(0, eq), v = part.slice(eq + 1);
       if (k === 'o') { out.order = safeDecode(v); out.orderSn = normalizeId(out.order); }
-      if (k === 'p') out.plan = safeDecode(v).trim().replace(/[^\w\-]/g, '').slice(0, 60);   // 保管在庫の出庫予約（梱包OKで出庫）
       if (k === 'u') out.us = safeDecode(v);
       if (k === 'l') { out.lbl = safeDecode(v).trim().slice(0, 60); out.trackingNumber = normalizeId(out.lbl).slice(0, 60); }   // 送り状番号（Shopeeのラベルの追跡番号など）
       if (k === 's') out.src = safeDecode(v).trim();   // 作った側（medi＝分割くん Medicarry：名前・画像は medicarry_products_master から）
@@ -81,7 +77,7 @@
     const enc = v => encodeURIComponent(String(v == null ? '' : v));
     const orderSn = normalizeId(s.orderSn != null ? s.orderSn : s.orderId);
     const trackingNumber = normalizeId(s.trackingNumber != null ? s.trackingNumber : (s.tracking != null ? s.tracking : s.lbl));
-    const build = n => 'o=' + enc(orderSn) + (trackingNumber ? '&l=' + enc(trackingNumber) : '') + '&s=' + enc(s.src) + (s.plan ? '&p=' + enc(s.plan) : '') +
+    const build = n => 'o=' + enc(orderSn) + (trackingNumber ? '&l=' + enc(trackingNumber) : '') + '&s=' + enc(s.src) +
       '&i=' + s.items.map((x, k) => (x.unknown ? '!~' + (k + 1) : enc(x.code)) + '*' + x.qty).join(',') +
       (n ? '&t=' + s.items.map(x => enc([...String(x.name || '').replace(/\s+/g, ' ').trim()].slice(0, n).join(''))).join(',') : '');
     // 長くなりすぎたら商品名を短く → それでも長ければ商品名なし（検品シートの一覧で確認）

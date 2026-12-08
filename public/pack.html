@@ -95,7 +95,7 @@ main{ padding:12px 12px 140px; }
   <div class="bar"><i id="bar"></i></div>
 </header>
 <main>
-  <div class="allok" id="allok">✓ 梱包OK<div id="allokSub" style="font-size:14px;font-weight:400;margin-top:6px;">次の検品シートのQRを読むと、次の注文に進みます</div><div id="planNote" style="font-size:14px;font-weight:700;margin-top:6px;display:none"></div><button type="button" id="planRetry" style="display:none;margin-top:6px">もう一度、在庫を出庫する</button></div>
+  <div class="allok" id="allok">✓ 梱包OK<div id="allokSub" style="font-size:14px;font-weight:400;margin-top:6px;">次の検品シートのQRを読むと、次の注文に進みます</div></div>
   <div id="matTag" style="display:none;margin:6px 0;padding:10px 12px;border-radius:10px;background:#fff3c4;border:3px solid #d68910;color:#5a3a00;font-weight:800;font-size:22px;text-align:center"></div>
   <div id="labelTag" style="display:none;margin:6px 0;padding:8px 10px;border-radius:8px;font-weight:700;font-size:14px"></div>
   <div id="holdBox" style="display:none;margin:6px 0"></div>
@@ -111,8 +111,6 @@ main{ padding:12px 12px 140px; }
 </div>
 <div id="flash"><div class="big" id="flashBig"></div><div class="small" id="flashSmall"></div></div>
 
-<!-- 出荷件数の自動加算（共通部品）：同じフォルダに shukka-auto.js を置いてください -->
-<script src="shukka-auto.js"></script>
 <!-- 送り状の照合キー（共通部品）：同じフォルダに ship-keys.js を置いてください -->
 <script src="ship-keys.js"></script>
 <!-- 梱包くんの検品書QR（共通部品）：同じフォルダに pack-qr.js を置いてください -->
@@ -121,7 +119,7 @@ main{ padding:12px 12px 140px; }
 <script src="zaico-cache.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getFirestore, collection, doc, getDoc, getDocs, setDoc, query, where, documentId, serverTimestamp, onSnapshot, deleteField, increment, runTransaction, FieldPath } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, query, where, documentId, serverTimestamp, onSnapshot, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 // 品名・記事の欄から受注番号を取り出す：「No:受注番号」は短くても記号（#など）があってもそのまま（例：No:#1163）。それ以外は欄まるごとが番号のときだけ
 // 送り状の照合キー：中身は ship-keys.js（まとまるくん・USくん・梱包くん・依頼くんで共通）
@@ -998,7 +996,6 @@ function render() {
       ? '送り状 未照合（対象：' + state.lbl + '）：貼る送り状のバーコードを読んでください'
       : '送り状 未照合（※QRに送り状番号なし：OrderIDバーコードで照合してください）';
   $('allokSub').textContent = state.label ? '次の検品シートのQRを読むと、次の注文に進みます' : '送り状のバーコードを読んで照合してください（そのあと次の検品シートへ）';
-  renderPlanNote();
 
   $('list').innerHTML = state.items.map((x, i) => [x, i]).sort((a, b) => (a[0].unknown - b[0].unknown) || (a[1] - b[1])).map(([x, i]) => {
     const z = x.unknown ? null : zget(x.code);
@@ -1343,103 +1340,16 @@ function packFeesOf(){
   });
   return out;
 }
-/* ---------- 依頼くんの保管在庫：検品書（出庫予約）を梱包OKで出庫する ----------
-   依頼くんで「検品書で出庫」「検品書を印刷（梱包OKで出庫）」を押すと、settings/hokan_pack の plans.{番号} に予約が入り、
-   検品書のQRに p=番号 が入る。全部そろって梱包OKになったら、予約どおり hokan_lots の outs に出庫を足し、
-   保管品出荷依頼の予約なら irai_actions に「完了」を書く（同期GASがシートの「済」に反映）。
-   同じ予約は1回しか出庫しない（トランザクションで status を pending → done にする） */
-const PLAN_DOC = () => doc(db, 'settings', 'hokan_pack');
-const jstSlash = () => new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-function renderPlanNote() {
-  const n = $('planNote'), b = $('planRetry');
-  if (!n) return;
-  n.style.display = state.plan && state.planMsg ? '' : 'none';
-  n.textContent = state.planMsg || '';
-  n.style.color = state.planErr ? '#c92a2a' : '';
-  b.style.display = state.plan && state.planErr ? '' : 'none';
-}
-// QRを読んだとき：予約がまだ有効か確かめる（取り消し済みなら梱包させない）
-async function checkPackPlan() {
-  const s = state, id = s.plan;
-  if (!id || s.us) {
-    if (s.packChecksReady) s.packChecksReady.plan = true;
-    maybeCompletePack();
-    return;
-  }
-  await authReady;
-  if (state !== s || s.plan !== id) return;
-  if (!authUser) {
-    s.planMsg = '※ 在庫の出庫にはログインが必要です（画面下の「ログイン」から）'; s.planErr = true;
-    if (s.packChecksReady) s.packChecksReady.plan = true;
-    render(); maybeCompletePack(); return;
-  }
-  try {
-    const p = (((await getDoc(PLAN_DOC())).data() || {}).plans || {})[id];
-    if (state !== s || s.plan !== id) return;
-    if (!p || p.status === 'canceled') {
-      s.canceled = '（依頼くんで検品書を取り消し済み）';
-      beep(false); flash(false, '✕ 取り消された検品書です', '依頼くんで取り消された検品書です。梱包しないでください（タップ・Escで閉じる）');
-    } else if (p.status === 'done') {
-      s.planDone = true; s.planMsg = '✓ この検品書の在庫は出庫済みです（' + new Date(p.doneAt).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + '）';
-    }
-    if (s.packChecksReady) s.packChecksReady.plan = true;
-    render();
-    maybeCompletePack();
-  } catch (e) {
-    console.warn('hokan_pack', e);
-    if (state === s && s.packChecksReady) s.packChecksReady.plan = true;
-    if (state === s) maybeCompletePack();
-  }
-}
-async function applyPackPlan() {
-  const id = state.plan;
-  if (!id || state.us || state.canceled || state.planDone || state.planBusy || state.planErr || holdOf()) return;
-  if (!authUser) { state.planMsg = '※ ログインしていないため、在庫を出庫できません。ログインしてから「もう一度」を押してください'; state.planErr = true; renderPlanNote(); return; }
-  state.planBusy = true; state.planMsg = '在庫を出庫しています…'; renderPlanNote();
-  const who = authUser.email || '', now = new Date().toISOString();
-  try {
-    const res = await runTransaction(db, async tx => {
-      const ps = await tx.get(PLAN_DOC());
-      const p = ((ps.data() || {}).plans || {})[id];
-      if (!p) throw new Error('検品書の予約が見つかりません（取り消された可能性があります）');
-      if (p.status === 'done') return { already: true };
-      if (p.status !== 'pending') throw new Error('取り消された検品書です');
-      const got = [];
-      for (const it of p.items || []) got.push([it, await tx.get(doc(db, 'hokan_lots', it.lotId))]);
-      for (const [it, s] of got) {
-        if (!s.exists() || s.data().deleted) throw new Error('在庫が見つかりません：' + it.name);
-        const l = s.data(), rem = (Number(l.qtyIn) || 0) - (l.outs || []).reduce((a, o) => a + (Number(o.qty) || 0), 0);
-        if (rem < it.qty) throw new Error('「' + l.product + '」の残りが足りません（残り' + rem + '点／出庫' + it.qty + '点）');
-      }
-      for (const [it, s] of got) tx.update(s.ref, { outs: [...(s.data().outs || []), {
-        id: (crypto.randomUUID ? crypto.randomUUID() : now + Math.random()), date: todayStr(), qty: Number(it.qty) || 0, reqId: p.reqId || '',
-        memo: '梱包くん' + (p.memo ? '　' + p.memo : ''), by: who, at: now, plan: id }] });
-      tx.update(PLAN_DOC(), new FieldPath('plans', id, 'status'), 'done', new FieldPath('plans', id, 'doneAt'), now, new FieldPath('plans', id, 'doneBy'), who + '（梱包くん）');
-      if (p.reqId) tx.set(doc(db, 'irai_actions', p.reqId), { form: p.form || 'shopee', done: true, doneDate: jstSlash(), by: who, at: serverTimestamp() }, { merge: true });
-      return { n: (p.items || []).reduce((a, it) => a + (Number(it.qty) || 0), 0), req: !!p.reqId };
-    });
-    if (state.plan !== id) return;
-    state.planDone = true; state.planErr = false;
-    state.planMsg = res.already ? '✓ この検品書の在庫は出庫済みです' : '✓ 保管在庫から' + res.n + '点出庫しました' + (res.req ? '（依頼も完了）' : '');
-  } catch (e) {
-    if (state.plan !== id) return;
-    state.planErr = true;
-    state.planMsg = '✕ 在庫を出庫できませんでした：' + (e.code === 'permission-denied' ? 'Firestoreのルールで、hokan_lots・irai_actions・settings への書き込みを許可してください' : e.message) + '（依頼くんで確認してください）';
-    beep(false); flash(false, '✕ 在庫を出庫できませんでした', state.planMsg.replace(/^✕ /, '') + '\n（タップ・Escで閉じる）');
-  } finally { state.planBusy = false; renderPlanNote(); }
-}
-document.addEventListener('click', e => { if (e.target && e.target.id === 'planRetry') { state.planErr = false; state.planMsg = ''; applyPackPlan(); } });
 function packChecksReady(){
   if (!authResolved) return false;
   if (!authUser) return true;
   const r = state.packChecksReady;
-  return !!(r && r.cancel && r.plan && r.prog);
+  return !!(r && r.cancel && r.prog);
 }
 function maybeCompletePack() {
   if (!packChecksReady()) return;
   if (holdOf()) { holdFlash(); return; }
   markPacked();
-  applyPackPlan();
 }
 function markPacked(){
   if (state.us || !state.order || state.canceled || holdOf() || !authUser) return;
@@ -1450,32 +1360,7 @@ function markPacked(){
   const fees = packFeesOf();
   if (Object.keys(fees).length) { rec.fees = fees; rec.orderNo = state.order; }
   setDoc(doc(db, 'packProgress', todayStr()), { date: todayStr(), done: { [k]: rec } }, { merge: true })
-    .then(() => countMaterials())
-    .then(() => countShukka())
     .catch(e => { console.warn('packProgress', e); state.doneWritten = ''; });
-}
-/* ---------- チェックリストの出荷件数に自動で足す（QRに c= があるときだけ） ----------
-   まとまるくんの shukkaAuto と同じ保存の仕方：shukka_auto_ids/{データID}__{日付} に受注番号を貯めて（同じ番号は1件）、
-   shukka_records/{日付} の _meta.auto.{データID} に件数を入れる。足す先のサービスはチェックリストの「サービスを編集」で選ぶ。
-   まとまるくんの注文は送り状を出したときに数えているので、QRに c= を入れない（二重に数えないため） */
-// 出荷件数の自動加算：中身は shukka-auto.js（まとまるくん・ラザダくん・分割くん・USくんと共通）
-const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js', by: 'pack.html' });
-function countShukka(){
-  if (!state.cnt || !state.order) return;
-  return shukkaAuto.addOrders(state.cnt, state.cntName || state.cnt, todayStr(), [state.order])
-    .then(res => res && res[0])
-    .then(r => { if (r) $('cacheNote').textContent = 'チェックリストの出荷件数：今日 ' + r.n + '件' + (r.to ? '（「' + r.to + '」に加算）' : '（チェックリストの「サービスを編集」で足す先を選んでください）'); })
-    .catch(e => console.warn('出荷件数を記録できませんでした', e));
-}
-/* ---------- 資材の使用枚数（settings/pack_material_usage の mats.{資材名}.used） ----------
-   梱包OKになった注文ごとに、指定資材を1枚ずつ足す（書き込み1回）。
-   資材マスタの画面で「発注した」を押すと0に戻る。チェックリストは used が発注点（point）に届いたら知らせる */
-function countMaterials(){
-  const mats = state.mat ? [...new Set(state.mat.split('+').map(s => s.trim()).filter(Boolean))] : [];
-  if (!mats.length) return;
-  const upd = {}; mats.forEach(m => { upd[m] = { used: increment(1) }; });
-  return setDoc(doc(db, 'settings', 'pack_material_usage'), { mats: upd, updatedAt: new Date().toISOString() }, { merge: true })
-    .catch(e => console.warn('資材の使用枚数を記録できませんでした', e));
 }
 function renderDayProg(){
   const el = $('dayProg'); if (!el) return;
@@ -1673,8 +1558,6 @@ async function start() {
   $('matTag').style.display = 'none';
   $('labelTag').style.display = 'none';
   $('holdBox').style.display = 'none';
-  $('planNote').style.display = 'none';
-  $('planRetry').style.display = 'none';
   if (state.us) {
     $('resetBtn').style.display = 'none';
     renderDayProg();
@@ -1700,13 +1583,12 @@ async function start() {
   authReady.then(() => {
     if (!current() || state !== packState) return;
     if (!authUser) {
-      packState.packChecksReady = { cancel:true, plan:true, prog:true };
+      packState.packChecksReady = { cancel:true, prog:true };
       maybeCompletePack();
       return;
     }
-    packState.packChecksReady = { cancel:false, plan:false, prog:false };
+    packState.packChecksReady = { cancel:false, prog:false };
     checkOrderCanceled();
-    checkPackPlan();
     watchProgress();
   });
   if (state.mat) authReady.then(() => loadMaterials(state.mat.split('+').map(s => s.trim()).filter(Boolean)));

@@ -26,7 +26,7 @@ const PALLET_RATE = 3500;
 const HOKAN_FORMS = ['shopee'];
 
 const FORM_ORDER = [['shopee', 'Shopee'], ['domestic', '国内EC'], ['rs', '注文配送']];
-const S = { packPlans: {}, cancels: {}, sellers: new Map(), lots: new Map(), skip: {}, lotsErr: '', view: 'req', sq: '', sfilter: 'have', openSellers: new Set(), billMonth: '', reqs: new Map(), acts: new Map(), form: 'all', status: 'open', type: 'all', q: '', limit: 100, user: null, unsubs: [], loaded: { reqs: false, acts: false } };
+const S = { cancels: {}, sellers: new Map(), lots: new Map(), skip: {}, lotsErr: '', view: 'req', sq: '', sfilter: 'have', openSellers: new Set(), billMonth: '', reqs: new Map(), acts: new Map(), form: 'all', status: 'open', type: 'all', q: '', limit: 100, user: null, unsubs: [], loaded: { reqs: false, acts: false } };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DAY = 86400000;
@@ -221,105 +221,7 @@ async function openLazadaForSadamono(r, mode) {
   toast('定者さんのラザダ在庫画面を開きました。出庫登録後に依頼が自動で完了します');
 }
 
-const PACK_DOC = () => doc(db, 'settings', 'hokan_pack');
-const jstTime = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
-const PACK_KEEP_DAYS = 30;
-const planIdOfReq = reqId => 'r_' + String(reqId).replace(/[^\w\-]/g, '');
-const pendingPlans = () => Object.entries(S.packPlans).filter(([, p]) => p && p.status === 'pending').map(([id, p]) => ({ id, ...p }));
-const reqPlan = r => { const p = S.packPlans[planIdOfReq(r.id)]; return p && p.status === 'pending' ? { id: planIdOfReq(r.id), ...p } : null; };
-const reservedOf = (lotId, exceptId) => pendingPlans().filter(p => p.id !== exceptId)
-  .reduce((s, p) => s + (p.items || []).filter(it => it.lotId === lotId).reduce((a, it) => a + (Number(it.qty) || 0), 0), 0);
-const freeOf = (l, exceptId) => remain(l) - reservedOf(l.id, exceptId);
-
-async function createPackPlan({ id, seller, sellerName, reqId = '', form = '', orderId, sub = '', memo = '', lines }) {
-  const qty = new Map();
-  lines.forEach(x => { if (x.qty > 0) qty.set(x.lotId, (qty.get(x.lotId) || 0) + x.qty); });
-  if (!qty.size) throw new Error('出庫する数量を入れてください');
-  const items = [];
-  for (const [lotId, n] of qty) {
-    const l = S.lots.get(lotId);
-    if (!l || l.deleted) throw new Error('在庫が見つかりません');
-    const free = freeOf(l, id);
-    if (n > free) throw new Error(`「${l.product}」は出せるのが${free}点です（残り${remain(l)}点${remain(l) > free ? `・ほかの検品書で${remain(l) - free}点予約中` : ''}）`);
-    const jan = janOf(l);
-    items.push({ lotId, qty: n, code: jan, name: l.product + (l.model ? ' ' + l.model : ''), unknown: !jan, shelf: lotShelf(l) });
-  }
-  const now = new Date().toISOString();
-  const plan = { status: 'pending', seller, sellerName: sellerName || '', reqId, form, orderId, sub, memo, items, by: S.user.email, at: now };
-  const old = Date.now() - PACK_KEEP_DAYS * DAY;
-  const drop = Object.entries(S.packPlans).filter(([k, p]) => k !== id && p && p.status !== 'pending' && Date.parse(p.doneAt || p.canceledAt || p.at || 0) < old).map(([k]) => k);
-  await setDoc(PACK_DOC(), { plans: { [id]: plan, ...Object.fromEntries(drop.map(k => [k, deleteField()])) } }, { merge: true });
-  S.packPlans = { ...S.packPlans, [id]: plan };
-  printPlanSheet(id, plan);
-  return plan;
-}
-
-function printPlanSheet(id, p) {
-  const m = new Map();
-  (p.items || []).forEach(it => {
-    const key = it.code ? 'j:' + it.code : 'l:' + it.lotId;
-    if (!m.has(key)) m.set(key, { code: it.code || '', name: it.name, qty: 0, unknown: !it.code, shelves: new Set() });
-    const item = m.get(key), shelf = lotShelf(it) || lotShelf(S.lots.get(it.lotId));
-    item.qty += Number(it.qty) || 0;
-    if (shelf && shelf !== '-') item.shelves.add(shelf);
-  });
-  const items = [...m.values()].map(({ shelves, ...item }) => ({ ...item, shelf: [...shelves].join('・') }));
-  printPackSheets([{ orderId: p.orderId, src: 'hk', plan: id, sub: [p.sub, '梱包OKで在庫から出庫'].filter(Boolean).join(' '), items }], '保管在庫（梱包くんで梱包OKになったら出庫）');
-}
-
-async function cancelPlan(id, quiet) {
-  if (!quiet && !confirm('この検品書（梱包待ち）を取り消しますか？\n在庫は減らさず、梱包くんで読んでも出庫されなくなります。')) return false;
-  await updateDoc(PACK_DOC(), new FieldPath('plans', id, 'status'), 'canceled', new FieldPath('plans', id, 'canceledAt'), new Date().toISOString(), new FieldPath('plans', id, 'canceledBy'), S.user.email);
-  return true;
-}
-
-async function applyPlanNow(id) {
-  const p = S.packPlans[id]; if (!p || p.status !== 'pending') throw new Error('梱包待ちの検品書ではありません');
-  await applyOut(p.items.map(it => ({ id: it.lotId, qty: Number(it.qty) || 0 })), { date: todayYmd(), reqId: p.reqId || '', memo: p.memo || '' });
-  await updateDoc(PACK_DOC(), new FieldPath('plans', id, 'status'), 'done', new FieldPath('plans', id, 'doneAt'), new Date().toISOString(), new FieldPath('plans', id, 'doneBy'), S.user.email + '（依頼くん）');
-  return sumQty(p.items.map(it => ({ qty: Number(it.qty) || 0 })));
-}
-
-function openPackOutSheet(seller) {
-  const lots = lotsOf(seller).filter(l => remain(l) > 0);
-  const groups = groupOutLots(lots);
-  const name = (lots[0] && lots[0].sellerName) || sellerInfo(seller).name || '';
-  const sh = $('sheet');
-  sh.dataset.id = ''; sh.dataset.kind = 'packout'; sh.dataset.dirty = ''; sh.dataset.f = 'shopee';
-  sh.innerHTML = `<div class="sheet-h"><div><h2>検品書で出庫</h2><div class="sub">${esc(name)} ${esc(seller)}</div></div><button class="close" id="closeSheet" aria-label="閉じる">×</button></div>
-    <div class="hk lotform">
-      <p class="hint" style="margin:0 0 8px">出す商品の数量を入れて「検品書を印刷」→ 梱包くんで検品書のQRを読み、全部そろって「梱包OK」になったら在庫が減ります。</p>
-      ${groups.length ? groups.map(g => { const rv = g.remain - g.free; const dates = [...new Set(g.lots.map(l => l.inDate).filter(Boolean))].join('・'); const expiry = g.lots.map(l => expBadge(l.expiry)).filter(Boolean).join(''); return `<div class="hk-row out">
-        <div class="lbl">${esc(g.product)}<small>${g.jan ? 'JAN ' + esc(g.jan) + '・' : '<b>JANなし（目視）</b>・'}${g.shelf ? '棚番 ' + esc(g.shelf) + '・' : ''}保管日 ${esc(dates)}・残り${g.remain}点${rv ? `（予約中 ${rv}点）` : ''}${expiry}</small></div>
-        <input class="po-q num-in" data-lots="${esc(g.lotIds.join(','))}" inputmode="numeric" value="0" ${g.free > 0 ? '' : 'disabled'} aria-label="${esc(g.product)}の出庫数"></div>`; }).join('')
-        : '<p>このセラーの保管在庫がありません。</p>'}
-      ${lots.length ? `<label class="field"><span>出荷先・注文番号など（検品書の見出しになります）</span><input id="poMemo" placeholder="例：Shopee 2612011ABCDEF／Amazon返品"></label>
-      <div class="actions"><button class="primary" id="poPrint">📦 検品書を印刷</button></div>` : ''}
-    </div>`;
-  $('closeSheet').onclick = closeSheet;
-  if ($('poPrint')) $('poPrint').onclick = async () => {
-    const lines = [...sh.querySelectorAll('.po-q')].reduce((out, x) => {
-      const qty = toNum(x.value);
-      if (qty > 0) out.push(...expandOutQuantity((x.dataset.lots || '').split(',').filter(Boolean), qty).map(p => ({ lotId: p.id, qty: p.qty })));
-      return out;
-    }, []);
-    const memo = $('poMemo').value.trim();
-    const b = $('poPrint'); b.disabled = true;
-    try {
-      await createPackPlan({ id: 'm_' + uid().replace(/-/g, '').slice(0, 16), seller, sellerName: name, orderId: memo || `${name || seller} ${todayYmd()}`, sub: [seller, name].filter(Boolean).join(' '), memo, lines });
-      closeSheet(); toast('検品書を印刷しました（梱包OKで在庫が減ります）');
-    } catch (e) { toast(e.message); b.disabled = false; }
-  };
-  showSheet();
-}
-
-function packPlansAlert() {
-  const ps = pendingPlans().sort((a, b) => String(a.at).localeCompare(String(b.at)));
-  if (!ps.length) return '';
-  return `<div class="alert info"><b>梱包待ちの検品書が${ps.length}件あります。</b>梱包くんで梱包OKになると在庫が減ります。
-    ${ps.map(p => `<div class="pend-row"><span style="font-size:13px">${esc(p.sellerName || p.seller)} ${esc(p.orderId)} <small>${(p.items || []).length}品目・${(p.items || []).reduce((s, it) => s + (Number(it.qty) || 0), 0)}点 ${esc(jstTime(p.at))}</small></span>
-      <span>${p.reqId ? `<button class="mini" data-req="${esc(p.reqId)}">依頼</button>` : ''}<button class="mini" data-planprint="${esc(p.id)}">再印刷</button><button class="mini danger" data-plancancel="${esc(p.id)}">取り消す</button></span></div>`).join('')}</div>`;
-}
+const freeOf = l => remain(l);
 
 const janOf = l => { const j = half(l.jan || '').replace(/\s/g, ''); return isJan(j) ? j : ''; };
 const sameJanLots = (seller, jan) => !jan ? [] : liveLots().filter(l => l.seller === seller && janOf(l) === jan && remain(l) > 0).sort((a, b) => a.inDate.localeCompare(b.inDate));
@@ -577,21 +479,18 @@ const sumQty = a => a.reduce((s, x) => s + x.qty, 0);
 
 function needsHokanDialog(r) {
   if (isHokanIn(r)) return !lotsIn(r.id).length;
-  if (isHokanOut(r)) return !outsOf(r.id).length && !reqPlan(r);
+  if (isHokanOut(r)) return !outsOf(r.id).length;
   return false;
 }
 
 async function stockOnUndo(r, silent) {
-  const ins = lotsIn(r.id), outs = outsOf(r.id), pp = reqPlan(r);
+  const ins = lotsIn(r.id), outs = outsOf(r.id);
   if (isHokanIn(r) && ins.length) {
     if (silent || confirm('登録・追加入庫した在庫も取り消しますか？')) {
       await undoReqIns(ins, r.id);
     }
   }
   if (isHokanOut(r)) {
-    if (pp && (silent || confirm('印刷済みの検品書（梱包待ち予約）も取り消しますか？'))) {
-      await cancelPlan(pp.id, true);
-    }
     if (outs.length && (silent || confirm(`出庫した在庫（${sumQty(outs)}点）を元に戻しますか？`))) {
       await removeOuts([...new Set(outs.map(o => o.lot.id))], o => o.reqId === r.id);
     }
@@ -637,7 +536,6 @@ function listen() {
     IMG.map = Object.assign({}, IMG.map, (d.data() || {}).codes || {}); IMG.loaded = true; render();
   }, () => { IMG.loaded = true; }));
   S.unsubs.push(onSnapshot(doc(db, 'settings', 'hokan_skip'), d => { S.skip = (d.data() || {}).ids || {}; render(); }, () => {}));
-  S.unsubs.push(onSnapshot(PACK_DOC(), d => { S.packPlans = (d.data() || {}).plans || {}; render(); }, e => console.warn('settings/hokan_pack', e)));
   S.unsubs.push(onSnapshot(doc(db, 'settings', 'irai_cancel'), d => { S.cancels = (d.data() || {}).ids || {}; render(); }, () => {}));
   S.unsubs.push(onSnapshot(doc(db, 'irai_meta', 'status'), d => {
     const m = d.data() || {};
@@ -811,7 +709,6 @@ function hokanTag(r) {
   if (isHokanIn(r)) return lotsIn(r.id).length ? '<span class="hk-ok">在庫登録済</span>' : (r.done ? '<span class="pending">在庫未登録</span>' : '');
   if (isHokanOut(r)) {
     if (outsOf(r.id).length) return '<span class="hk-ok">出庫済</span>';
-    if (reqPlan(r)) return '<span class="badge free" style="margin:0">検品書出力済（梱包待ち）</span>';
     return r.done ? '<span class="pending">在庫未出庫</span>' : '';
   }
   return '';
@@ -1055,12 +952,6 @@ function hokanPanelBody(r) {
     <div class="actions" style="margin-top:8px"><button class="mini" id="hkPack">📦 梱包チェック用QRを印刷</button></div>
     <p class="hint">取り消すときは「未対応に戻す」を押してください。QRを梱包くんで読むと、JANのある商品はバーコードで照合できます。</p></div>`;
 
-  const pp = reqPlan(r);
-  if (pp) return `<div class="hk"><h3>保管在庫：検品書を出力済み（梱包待ち）</h3>
-    ${(pp.items || []).map(it => `<p>${esc(it.name)} −${it.qty}点${it.code ? '' : '（JANなし・目視）'}${lotShelf(it) || lotShelf(S.lots.get(it.lotId)) ? ' 棚番 ' + esc(lotShelf(it) || lotShelf(S.lots.get(it.lotId))) : ''}</p>`).join('')}
-    <p class="hint">依頼は「完了」扱いになっています。梱包くんで検品書のQRを読み、梱包OKになると実際の在庫数が減ります。</p>
-    <div class="actions" style="margin-top:8px;flex-wrap:wrap"><button class="mini" id="ppPrint">📦 検品書を再印刷</button><button class="mini" id="ppNow">梱包くんを待たずに在庫を減らす</button><button class="mini danger" id="ppCancel">検品書を取り消す</button></div></div>`;
-
   const want = parseItems(r);
   const lots = lotsOf(sellerKey(r)).filter(l => remain(l) > 0);
   const groups = groupOutLots(lots);
@@ -1072,20 +963,17 @@ function hokanPanelBody(r) {
     ${want.length ? `<p>依頼内容：${want.map(i => esc(i.product) + (i.qty ? ' ×' + i.qty : '')).join('、')}</p>` : ''}
     ${groups.length ? groups.map(g => {
       const planned = g.lotIds.reduce((sum, id) => sum + (plan.get(id) || 0), 0);
-      const reserved = g.remain - g.free;
       const dates = [...new Set(g.lots.map(l => l.inDate).filter(Boolean))].join('・');
       const expiry = g.lots.map(l => expBadge(l.expiry)).filter(Boolean).join('');
       return `<div class="hk-row out">
-        <div class="lbl">${esc(g.product)}<small>${g.jan ? 'JAN ' + esc(g.jan) + '・' : '<b>JANなし（目視）</b>・'}${g.shelf ? '棚番 ' + esc(g.shelf) + '・' : ''}保管日 ${esc(dates)}${expiry ? '・' + expiry : ''}・残り${g.remain}点${reserved ? `（ほかの検品書で${reserved}点予約中）` : ''}</small></div>
+        <div class="lbl">${esc(g.product)}<small>${g.jan ? 'JAN ' + esc(g.jan) + '・' : '<b>JANなし（目視）</b>・'}${g.shelf ? '棚番 ' + esc(g.shelf) + '・' : ''}保管日 ${esc(dates)}${expiry ? '・' + expiry : ''}・残り${g.remain}点</small></div>
         <input class="hk-o num-in" data-lots="${esc(g.lotIds.join(','))}" inputmode="numeric" value="${planned}" aria-label="${esc(g.product)}の出庫数"></div>`;
     }).join('')
       : '<p>このセラーの保管在庫がありません。管理番号が間違っていないか確認してください（上の「管理番号を直す」で直せます）。</p>'}
     ${lots.length ? `<label class="field"><span>出庫日（即時出庫時）</span><input type="date" id="hkDate" value="${todayYmd()}"></label>
     <div class="actions" style="flex-wrap:wrap">
-      <button class="primary" id="hkPlan">📦 出庫完了（検品書を出力）</button>
-      <button class="mini" id="hkOut">検品書なしで即時出庫して完了</button>
-    </div>
-    <p class="hint">「出庫完了（検品書を出力）」を押すと、梱包くんで照合可能な検品書を印刷し、依頼を完了にします（在庫は梱包くんで梱包OKになった時点で減ります）。</p>` : ''}
+      <button class="primary" id="hkOut">出庫して完了</button>
+    </div>` : ''}
   </div>`;
 }
 
@@ -1138,27 +1026,6 @@ function bindHokanPanel(r) {
   };
   if ($('hkRegIn')) $('hkRegIn').onclick = doHokanIn;
 
-  if ($('hkPlan')) $('hkPlan').onclick = async () => {
-    const lines = [...document.querySelectorAll('.hk-o')].reduce((out, x) => {
-      const qty = toNum(x.value);
-      if (qty > 0) out.push(...expandOutQuantity((x.dataset.lots || '').split(',').filter(Boolean), qty).map(p => ({ lotId: p.id, qty: p.qty })));
-      return out;
-    }, []);
-    if (!lines.length) { toast('出庫する数量を入れてください'); return; }
-    try {
-      await createPackPlan({ id: planIdOfReq(r.id), seller: sellerKey(r), sellerName: r.name || '', reqId: r.id, form: r.form,
-        orderId: reqOrderId(r) || [sellerKey(r), todayYmd()].filter(Boolean).join(' '), sub: [r.type, sellerKey(r), r.name].filter(Boolean).join(' '), lines });
-      if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
-      sh.dataset.dirty = ''; toast('検品書を出力し、依頼を完了にしました（梱包OKで在庫が減ります）'); refill();
-    } catch (e) { toast(e.message); }
-  };
-  if ($('ppPrint')) $('ppPrint').onclick = () => { const p = reqPlan(r); if (p) printPlanSheet(p.id, p); };
-  if ($('ppCancel')) $('ppCancel').onclick = async () => { try { if (await cancelPlan(planIdOfReq(r.id))) { toast('検品書を取り消しました'); refill(); } } catch (e) { toast('取り消せませんでした：' + e.message); } };
-  if ($('ppNow')) $('ppNow').onclick = async () => {
-    if (!confirm('梱包くんを待たずに、検品書の内容どおり在庫を出庫しますか？')) return;
-    try { const n = await applyPlanNow(planIdOfReq(r.id)); if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() }); toast(`在庫を${n}点出庫しました`); refill(); }
-    catch (e) { toast('出庫できませんでした：' + e.message); }
-  };
   bindRows(() => { sh.dataset.dirty = '1'; });
   if ($('hkOut')) $('hkOut').onclick = async () => {
     const plan = [...document.querySelectorAll('.hk-o')].reduce((out, x) => {
@@ -1446,11 +1313,10 @@ function renderStock(recs) {
   const al = [];
   if (S.lotsErr) al.push(`<div class="alert">${esc(S.lotsErr)}</div>`);
   const miss = recs.filter(r => r.done && !r.canceled && !S.skip[r.id] &&
-    ((isHokanIn(r) && !lotsIn(r.id).length) || (isHokanOut(r) && !outsOf(r.id).length && !reqPlan(r)))).sort((a, b) => a.t - b.t);
+    ((isHokanIn(r) && !lotsIn(r.id).length) || (isHokanOut(r) && !outsOf(r.id).length))).sort((a, b) => a.t - b.t);
   if (miss.length) al.push(`<div class="alert"><b>完了済みなのに在庫に反映していない依頼が${miss.length}件あります。</b>開いて登録・出庫するか、反映不要なら「対象外」を押してください。
     ${miss.slice(0, 30).map(r => `<div class="pend-row"><button class="open" data-req="${esc(r.id)}">${esc(r.type)} ${esc([r.user, r.name].filter(Boolean).join(' '))} <small>${esc(r.doneDate || '')}</small></button>
       <button class="mini" data-skip="${esc(r.id)}">対象外</button></div>`).join('')}</div>`);
-  const ppAl = packPlansAlert(); if (ppAl) al.push(ppAl);
   const mis = janNameMismatches();
   if (mis.length) al.push(`<div class="alert"><b>同じJANなのに商品名が違う在庫が${mis.length}組あります。</b>セラー様のシートで別の商品に見えるので、開いて「この商品名にそろえる」を押してください。
     ${mis.slice(0, 30).map(ls => `<div class="pend-row"><button class="open" data-lot="${esc(ls[0].id)}">${esc(ls[0].sellerName || ls[0].seller)} JAN ${esc(janOf(ls[0]))} <small>${ls.map(l => esc(l.product)).join(' ／ ')}</small></button></div>`).join('')}</div>`);
@@ -1490,12 +1356,11 @@ function renderStock(recs) {
       <summary class="seller-h" style="list-style:none;cursor:pointer"><span>${arrow}<b>${esc(title)}</b> <span class="sum">${esc(seller)}</span></span>
         <span class="sum">残り ${total}点${fee ? `／保管料対象 ${fee}点` : ''}</span></summary>
       ${shareLine(seller)}
-      ${total > 0 ? `<div style="margin:4px 0 6px"><button class="mini" data-packout="${esc(seller)}">📦 検品書で出庫</button></div>` : ''}
       <div class="lot-grid">
       ${lots.map(l => { const rem = remain(l), billable = billableRemainAt(l, today), nextFee = nextFeeStart(l, today);
         return `<button class="lot ${rem > 0 ? '' : 'zero'}" data-lot="${esc(l.id)}"><span class="pimg-wrap">${imgTag(l.jan)}<span class="p">${esc(l.product)}</span>
           <span class="d">${l.jan || l.model ? `${esc([l.jan && 'JAN ' + l.jan, l.model && '型番 ' + l.model].filter(Boolean).join('・'))} ` : ''}${l.orderId ? `<span class="badge cancel" style="margin:0 4px 0 0">キャンセル品 ${esc(l.orderId)}</span>` : ''}${lotShelf(l) ? `棚番 ${esc(lotShelf(l))} ` : ''}保管日 ${esc(l.inDate)}（${daysSince(l.inDate)}日）${l.expiry ? ` 賞味期限 ${esc(l.expiry)}` : ''}${rem > 0 ? expBadge(l.expiry) : ''}${rem > 0 && itemMode ? (billable ? `<span class="badge fee">保管料対象 ${billable}点</span>${nextFee ? `<span class="badge free">${esc(nextFee.slice(5).replace('-', '/'))}まで${rem - billable}点無料</span>` : ''}` : nextFee ? `<span class="badge free">${esc(nextFee.slice(5).replace('-', '/'))}まで無料</span>` : '') : ''}</span></span>
-          ${rem > 0 && reservedOf(l.id) ? `<span class="badge free">梱包待ち ${reservedOf(l.id)}点</span>` : ''}<span class="q">${rem}<small>／${l.qtyIn}点</small></span></button>`; }).join('')}
+          <span class="q">${rem}<small>／${l.qtyIn}点</small></span></button>`; }).join('')}
       </div></details>`;
   }).join('');
 }
@@ -1572,7 +1437,6 @@ function fillLotSheet(id, force) {
     const shouldPrint = $('loPrint') ? $('loPrint').checked : true;
     if (!qty) { toast('出庫する数を入れてください'); return; }
     if (!date) { toast('出庫日を入れてください'); return; }
-    if (qty > freeOf(l) && !confirm(`この在庫のうち${remain(l) - freeOf(l)}点は、梱包待ちの検品書で予約中です。\nこのまま${qty}点出庫すると、梱包くんで梱包OKにしたときに在庫が足りなくなります。出庫しますか？`)) return;
     try {
       await applyOut([{ id, qty }], { date, memo });
       toast(`${qty}点出庫しました`);
@@ -1968,7 +1832,6 @@ async function cancelReq(id) {
   if (reason === null) return;
   try {
     if (lotsIn(r.id).length || outsOf(r.id).length) await stockOnUndo(r, false);
-    if (reqPlan(r)) await cancelPlan(planIdOfReq(r.id), true);
     const date = todayJST();
     await setDoc(cancelRef(), { ids: { [r.id]: { reason: reason.trim(), date, by: S.user.email, at: new Date().toISOString() } } }, { merge: true });
     if (!r.done) await writeAction(r, { done: true, doneDate: date });
@@ -1999,7 +1862,7 @@ async function toggleDone(id, isUndo) {
     }
     if (next && !isUndo && needsHokanDialog(r)) {
       openSheet(r, true);
-      toast(isHokanOut(r) ? 'どの在庫品を出荷するか選択し、検品書を出力して完了にしてください' : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
+      toast(isHokanOut(r) ? 'どの在庫品を出荷するか選択し、出庫して完了してください' : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
       return;
     }
     if (!next) await stockOnUndo(r, isUndo);
@@ -2087,7 +1950,6 @@ $('stockList').addEventListener('toggle', e => {
 }, true);
 $('stockList').onclick = e => {
   const sh = e.target.closest('[data-share]'); if (sh) { openShareSheet(sh.dataset.share); return; }
-  const po = e.target.closest('[data-packout]'); if (po) { openPackOutSheet(po.dataset.packout); return; }
   const b = e.target.closest('[data-lot]'); if (b) openLotSheet(b.dataset.lot);
 };
 $('exportNow').onclick = exportNow;
@@ -2159,8 +2021,6 @@ $('newShare').onclick = () => {
   if (k) openShareSheet(k);
 };
 $('stockAlerts').onclick = async e => {
-  const pp = e.target.closest('[data-planprint]'); if (pp) { const p = S.packPlans[pp.dataset.planprint]; if (p) printPlanSheet(pp.dataset.planprint, p); return; }
-  const pc = e.target.closest('[data-plancancel]'); if (pc) { cancelPlan(pc.dataset.plancancel).then(ok => ok && toast('検品書を取り消しました')).catch(err => toast('取り消せませんでした：' + err.message)); return; }
   const o = e.target.closest('[data-req]'); if (o) { const r = find(o.dataset.req); if (r) openSheet(r); else toast('依頼が表示期間外です（依頼タブで「それより前も読み込む」）'); return; }
   const lt = e.target.closest('[data-lot]'); if (lt) { openLotSheet(lt.dataset.lot); return; }
   const k = e.target.closest('[data-skip]');
