@@ -324,7 +324,7 @@
             <div id="roomNoteName" class="font-bold text-sm text-slate-700"></div>
             <div id="roomNoteInfo" class="text-xs text-slate-500">読み込み中…</div>
             <button id="roomNoteAiBtn" onclick="summarizeRoomNote(this)" class="btn btn-ai w-full">✨ AIで状況を整理する</button>
-            <textarea id="roomNoteText" rows="12" class="inp text-sm" placeholder="例：&#10;【進行中の件】&#10;・11/5入荷分の検品待ち&#10;【注意点】&#10;・連絡は担当の○○様あて"></textarea>
+            <textarea id="roomNoteText" rows="12" class="inp text-sm" placeholder="例：&#10;【進行中の件】&#10;・11/5入荷分の検品待ち&#10;【注意点】&#10;・連絡は○○様あて"></textarea>
             <div class="text-xs text-slate-500">保存すると、このルームでAI作成するときに毎回この内容がAIに渡されます。内容はスタッフ全員で共有されます。</div>
             <button id="roomNoteSaveBtn" onclick="saveRoomNote(this)" class="btn btn-main w-full">💾 保存する</button>
             <button onclick="closeAllModals()" class="btn btn-sub w-full">閉じる</button>
@@ -1103,7 +1103,7 @@
                     shopName: document.getElementById('ms_shop').value.trim(),
                     memo: document.getElementById('ms_memo').value.trim(),
                     roomId: String(misshipCtx.roomId || ''), sourceMsgId: misshipCtx.sourceMsgId,
-                    account: getAccount(), by: getStaffName(), createdAt: FS_TS
+                    account: getAccount(), createdAt: FS_TS
                 });
                 closeAllModals();
                 showToast('誤出荷に記録しました');
@@ -1192,7 +1192,7 @@
                     taxMode: document.getElementById('bl_tax').value,
                     memo: document.getElementById('bl_memo').value.trim(),
                     sourceMsgId: billingCtx.sourceMsgId, sourceText: billingCtx.sourceText,
-                    status: 'unbilled', by: getStaffName(), createdAt: FS_TS
+                    status: 'unbilled', createdAt: FS_TS
                 });
                 closeAllModals();
                 showToast('請求に記録しました');
@@ -1242,7 +1242,7 @@
                         </div>
                         <div class="text-sm text-slate-600 mt-1">${r.trackingNo ? `📦 ${esc(r.trackingNo)}　` : ''}${esc(r.memo || '')}</div>
                         <div class="flex items-center justify-between mt-1">
-                            <span class="text-xs text-slate-400">${r.unitPrice != null ? `${yen(r.unitPrice)} × ${r.quantity}` : ''}・${esc(r.by || '')}</span>
+                            <span class="text-xs text-slate-400">${r.unitPrice != null ? `${yen(r.unitPrice)} × ${r.quantity}` : ''}</span>
                             ${r.status === 'billed' ? '' : `<button onclick="deleteBilling(${i}, '${safeId(roomId)}')" class="text-xs text-red-500 font-bold px-2 py-1 cursor-pointer">削除</button>`}
                         </div>
                     </div>`).join('') : '<div class="p-6 text-center text-slate-400">記録はまだありません</div>';
@@ -1535,8 +1535,7 @@
                     sheetBtn('🧾', '請求に記録（補填・イレギュラー発送など）', `openBillingForm('${key}')`) +
                     sheetBtn('🚨', '誤出荷に記録', `openMisshipForm('${key}')`) +
                     sheetBtn('📁', 'このトークを開く（過去のやり取り）', `closeAllModals(); openRoomFromList('${rid}')`) +
-                    sheetBtn('↺', '未対応に戻す（要対応に表示）', `reopenRoom('${rid}')`) +
-                    sheetBtn('👤', `担当者名を変更（今：${esc(localStorage.getItem(STAFF_NAME_KEY) || '未設定')}）`, `changeStaffName()`);
+                    sheetBtn('↺', '未対応に戻す（要対応に表示）', `reopenRoom('${rid}')`);
                 openSheet('sheetActions');
                 return;
             }
@@ -1559,7 +1558,6 @@
                 sheetBtn('📁', 'このルームを開く（過去のやり取り）', `closeAllModals(); openRoomFromList('${rid}')`) +
                 sheetBtn('↺', '未対応に戻す（要対応に表示）', `reopenRoom('${rid}')`) +
                 sheetBtn('⚙️', 'Discordの開く先を変更', `setDiscordUrl()`) +
-                sheetBtn('👤', `担当者名を変更（今：${esc(localStorage.getItem(STAFF_NAME_KEY) || '未設定')}）`, `changeStaffName()`) +
                 `<a href="https://www.chatwork.com/#!rid${rid}" target="_blank" rel="noopener" class="sheet-row"><span class="text-xl w-7 text-center">🌐</span><span>Chatworkで開く</span></a>`;
             openSheet('sheetActions');
         };
@@ -1886,7 +1884,7 @@
         //   一覧・🎥マーク・セラー情報の表示でシートより優先する（GASの変更は不要）
         const OPTION_LABEL = "動画撮影オプション";
         let optionRaw = null;      // GASから届いた一覧（シートの内容）
-        let optionOv = {};         // 正規化した管理番号 → { v:"◯"/"×", kanriNo, note, by }
+        let optionOv = {};         // 正規化した管理番号 → { v:"◯"/"×", kanriNo, note }
         let optionOvUnsub = null;
 
         // 全角英数字を半角に
@@ -1920,7 +1918,7 @@
                 const o = optionOv[k];
                 seen[k] = true;
                 if (o && o.v === '×') return;
-                sellers.push(o ? Object.assign({}, x, { manual: true, note: o.note || '', by: o.by || '' }) : x);
+                sellers.push(o ? Object.assign({}, x, { manual: true, note: o.note || '' }) : x);
             });
             // 手動で「加入」にしたが、シートでは加入になっていないセラー
             Object.keys(optionOv).forEach(k => {
@@ -1929,14 +1927,14 @@
                 const r = findRoomByKanri(k);
                 sellers.push({
                     kanriNo: o.kanriNo || k, name: '', shopName: o.shopName || '（手動で追加）', sheetLabel: '手動',
-                    manual: true, note: o.note || '', by: o.by || '',
+                    manual: true, note: o.note || '',
                     room_id: r ? r.room_id : null, room_name: r ? r.name : '',
                     unread_num: r ? getUnread(r) : 0, last_update_time: r ? (r.last_update_time || 0) : 0
                 });
             });
             sellers.sort((a, b) => ((b.unread_num > 0) - (a.unread_num > 0)) || ((!!b.room_id) - (!!a.room_id)) || (b.last_update_time - a.last_update_time));
             const removed = Object.keys(optionOv).filter(k => optionOv[k].v === '×')
-                .map(k => ({ k: k, kanriNo: optionOv[k].kanriNo || k, note: optionOv[k].note || '', by: optionOv[k].by || '' }));
+                .map(k => ({ k: k, kanriNo: optionOv[k].kanriNo || k, note: optionOv[k].note || '' }));
             return { t: raw.t, sellers: sellers, removed: removed };
         }
 
@@ -2059,7 +2057,7 @@
             if (!sellers.length) { list.innerHTML = '<div class="p-6 text-center text-slate-400">該当するセラーがいません</div>'; return; }
             optionRowMap = sellers;
             const manualTag = x => x.manual ? `<span class="text-[11px] font-bold text-violet-700 bg-violet-50 px-1.5 py-0.5 rounded ml-1">✎手動</span>` : '';
-            const noteLine = x => x.manual && x.note ? `<span class="block text-xs text-violet-700 truncate">メモ：${esc(x.note)}${x.by ? `（${esc(x.by)}）` : ''}</span>` : '';
+            const noteLine = x => x.manual && x.note ? `<span class="block text-xs text-violet-700 truncate">メモ：${esc(x.note)}</span>` : '';
             let html = sellers.map((x, i) => {
                 const sub = `${esc(x.kanriNo)}・${esc(x.shopName)}`;
                 const main = x.room_id
@@ -2090,7 +2088,7 @@
                         <div class="flex items-center gap-2 px-4 py-3 bg-slate-50">
                             <span class="flex-1 min-w-0">
                                 <span class="block font-bold text-[15px] truncate text-slate-500">${esc(x.kanriNo)}</span>
-                                <span class="block text-xs text-slate-400 truncate">${x.note ? `メモ：${esc(x.note)}` : 'メモなし'}${x.by ? `（${esc(x.by)}）` : ''}</span>
+                                <span class="block text-xs text-slate-400 truncate">${x.note ? `メモ：${esc(x.note)}` : 'メモなし'}</span>
                             </span>
                             <button onclick="undoRemoved(${i})" class="btn btn-sub shrink-0" style="height:38px">元に戻す</button>
                         </div>`).join('');
@@ -2110,7 +2108,7 @@
                 await f.deleteDoc(ref);          // シートの内容に戻す
                 delete optionOv[k];
             } else {
-                const data = { label: OPTION_LABEL, k: k, kanriNo: String(kanri).trim(), v: value, note: note || '', by: getStaffName(), updatedAt: f.serverTimestamp() };
+                const data = { label: OPTION_LABEL, k: k, kanriNo: String(kanri).trim(), v: value, note: note || '', updatedAt: f.serverTimestamp() };
                 await f.setDoc(ref, data);
                 optionOv[k] = data;
             }
@@ -2357,11 +2355,10 @@
         };
 
         // ===== 要対応タブ（対応済みフラグはFirestoreでスタッフ全員と共有） =====
-        //   cw_handled/{アカウント}_{ルームID} : { handledAt(秒), reopen, by, auto }
+        //   cw_handled/{アカウント}_{ルームID} : { handledAt(秒), reopen, auto }
         //   cw_handled_meta/{アカウント}       : { baselineAt } 使い始めた時刻
         //   cw_handled_log                      : 手動で対応済み・未対応に戻した記録
         const HANDLED_CACHE_KEY = "cw_handled_cache_v1_";
-        const STAFF_NAME_KEY = "cw_staff_name";
         let handledMap = {};
         let baselineAt = null;
         let handledAcc = null;
@@ -2369,21 +2366,6 @@
         let handledSynced = false;
         let handledUnsub = null;
         let lastBundle = null;
-
-        function getStaffName() {
-            let n = localStorage.getItem(STAFF_NAME_KEY);
-            if (!n) {
-                n = (prompt("担当者名を入力してください（対応済みの記録に使います）") || "").trim();
-                if (n) localStorage.setItem(STAFF_NAME_KEY, n);
-            }
-            return n || "未設定";
-        }
-        window.changeStaffName = function() {
-            const cur = localStorage.getItem(STAFF_NAME_KEY) || "";
-            const n = (prompt("担当者名", cur) || "").trim();
-            if (n) { localStorage.setItem(STAFF_NAME_KEY, n); showToast(`担当者名を「${n}」にしました`); }
-            closeAllModals();
-        };
 
         // 前回の対応状況を端末から復元（Firestoreの読み込みを待たずに表示するため）
         function restoreHandledCache(acc) {
@@ -2510,13 +2492,12 @@
             await startHandledSync().catch(() => {});
             const f = await loadFirestore();
             const acc = getAccount();
-            const by = getStaffName();
             const now = Math.floor(Date.now() / 1000);
             const batch = f.writeBatch(f.db);
             roomIds.map(String).forEach(rid => {
-                const data = { account: acc, roomId: rid, handledAt: opts.reopen ? 0 : (opts.at || now), reopen: !!opts.reopen, by: by, auto: false, updatedAt: f.serverTimestamp() };
+                const data = { account: acc, roomId: rid, handledAt: opts.reopen ? 0 : (opts.at || now), reopen: !!opts.reopen, auto: false, updatedAt: f.serverTimestamp() };
                 batch.set(f.doc(f.db, 'cw_handled', `${acc}_${rid}`), data);
-                batch.set(f.doc(f.collection(f.db, 'cw_handled_log')), { account: acc, roomId: rid, roomName: window.roomNameMap[rid] || '', action: opts.logAction || (opts.reopen ? 'reopen' : 'done'), by: by, at: f.serverTimestamp() });
+                batch.set(f.doc(f.collection(f.db, 'cw_handled_log')), { account: acc, roomId: rid, roomName: window.roomNameMap[rid] || '', action: opts.logAction || (opts.reopen ? 'reopen' : 'done'), at: f.serverTimestamp() });
                 handledMap[rid] = Object.assign({}, data, { updatedAt: null, _local: Date.now() });   // 画面にはすぐ反映
             });
             saveHandledCache();
@@ -2534,7 +2515,7 @@
                 for (let i = 0; i < fresh.length; i += 400) {
                     const batch = f.writeBatch(f.db);
                     fresh.slice(i, i + 400).forEach(([rid, t]) => {
-                        batch.set(f.doc(f.db, 'cw_handled', `${acc}_${rid}`), { account: acc, roomId: rid, handledAt: t, reopen: false, by: '自動', auto: true, updatedAt: f.serverTimestamp() });
+                        batch.set(f.doc(f.db, 'cw_handled', `${acc}_${rid}`), { account: acc, roomId: rid, handledAt: t, reopen: false, auto: true, updatedAt: f.serverTimestamp() });
                     });
                     await batch.commit();
                 }
@@ -2870,9 +2851,7 @@
             }
         }
 
-        // ===== 🚚 送り状（発行済みCSVの取り込みと検索） =====
-        //   ヤマトB2・佐川e飛伝の「発行済みCSV」をドラッグ → 追跡番号・出荷日・お届け先名・注文番号・品名を記録
-        //   Robot-inに取り込むのと同じファイルでOK。同じファイルを何回入れても重複しない（追跡番号ごとに上書き）
+        // ===== 🚚 送り状検索 =====
         const TRACK_URLS = {
             yamato: n => `https://toi.kuronekoyamato.co.jp/cgi-bin/tneko?number01=${encodeURIComponent(n)}`,
             sagawa: n => `https://k2k.sagawa-exp.co.jp/p/web/okurijosearch.do?okurijoNo=${encodeURIComponent(n)}`
@@ -2889,8 +2868,7 @@
                         <button onclick="searchShipments()" class="btn btn-main shrink-0">探す</button>
                     </div>
                     <div id="shipResults"></div>
-                </div>
-                <div class="text-xs text-slate-500 mt-3 px-1">発行済みCSVの取り込みは、まとまるくん（発行済みデータ）・配送管理アプリ（出荷後の取り込み）で行います。どちらで取り込んだ送り状も、ここで探せます。</div>`;
+                </div>`;
         }
         function initShipView() {
             const box = document.getElementById('shipModeContainer');
@@ -2899,12 +2877,9 @@
             box.innerHTML = shipViewHtml();
         }
 
-        // 発行済みCSVの取り込み（loadShipFiles・saveShipFiles）は、画面から使わなくなったので消しました。
-        //   取り込みは、まとまるくん（発行済みデータ）・配送管理アプリ（出荷後の取り込み）で行います。
-
         // 送り状の検索結果
         function shipResultHtml(list) {
-            if (!list.length) return '<div class="text-sm text-slate-500">見つかりませんでした（まとまるくん・配送管理アプリで、発行済みCSVがまだ取り込まれていないかもしれません）</div>';
+            if (!list.length) return '<div class="text-sm text-slate-500">見つかりませんでした</div>';
             return list.map(x => `
                 <div class="border border-slate-200 rounded-xl p-3 mt-2">
                     <div class="flex items-center gap-2"><span class="font-bold text-sm">🚚 ${esc(x.carrierName || '')}</span><span class="font-mono font-bold">${esc(fmtTrk(x.tracking))}</span>${x.canceled ? '<span class="text-xs font-bold text-red-600">キャンセルで取消済み</span>' : ''}</div>
@@ -3129,7 +3104,7 @@
                 const d = await callApi('matomaru_request', {
                     shipments: S.shipments.map(x => Object.assign({}, x, { zip: x.zip.replace(/[^0-9]/g, ''), items: x.items.filter(it => it.name.trim()) })),
                     carrier: S.carrier, invoice_type: S.invoiceType, payment: S.payment, shop: S.shop, item_label: S.itemLabel,
-                    room_id: st.roomId || '', room_name: st.roomName || '', text: String(st.body || '').slice(0, 1500), by: getStaffName()
+                    room_id: st.roomId || '', room_name: st.roomName || '', text: String(st.body || '').slice(0, 1500)
                 });
                 try { localStorage.setItem(mmSettingsKey, JSON.stringify({ carrier: S.carrier, invoiceType: S.invoiceType })); } catch (e) {}
                 closeAllModals();
@@ -3273,10 +3248,10 @@
                     items.map((it, i) => `<div class="border border-slate-200 rounded-xl p-3 mt-2">
                         <div class="flex items-center gap-2 flex-wrap"><b class="font-mono">${esc(it.word)}</b>
                             ${it.cx ? tag('text-red-600', 'キャンセル済み') : ''}${it.hold ? tag('text-amber-700', it.hold.kind === 'manual' ? '出荷保留中' : '欠品で保留中') : ''}${it.cand && it.cand.status ? tag('text-amber-700', it.cand.status) : ''}</div>
-                        ${it.hold ? `<div class="text-xs text-amber-800 mt-1">${it.hold.reason ? '理由：' + esc(it.hold.reason) + '　' : ''}${esc(String(it.hold.at || '').slice(0, 16).replace('T', ' '))} ${esc(it.hold.by || '')}${it.hold.srcName ? '（' + esc(it.hold.srcName) + '）' : ''}</div>` : ''}
+                        ${it.hold ? `<div class="text-xs text-amber-800 mt-1">${it.hold.reason ? '理由：' + esc(it.hold.reason) + '　' : ''}${esc(String(it.hold.at || '').slice(0, 16).replace('T', ' '))}${it.hold.srcName ? '（' + esc(it.hold.srcName) + '）' : ''}</div>` : ''}
                         ${it.fromPart ? `<div class="text-xs text-slate-500">「${esc(it.fromPart)}」から見つけた受注番号です</div>` : ''}
                         ${it.cand && candLine(it.cand) ? `<div class="text-xs text-slate-600 mt-1">${esc(candLine(it.cand))}</div>` : ''}
-                        ${it.cx ? `<div class="text-xs text-slate-500 mt-1">${esc(String(it.cx.at || '').slice(0, 16).replace('T', ' '))} ${esc(it.cx.by || '')}</div>` : ''}
+                        ${it.cx ? `<div class="text-xs text-slate-500 mt-1">${esc(String(it.cx.at || '').slice(0, 16).replace('T', ' '))}</div>` : ''}
                         ${it.sentOn ? `<div class="text-xs font-bold text-red-600 mt-1">⚠ ${esc(it.sentOn.slice(5).replace('-', '/'))}に出荷通知CSVに出し済みです。Robot-inで発送済みに移す前に、この注文のチェックを外すか、キャンセルのステータスに移してください。</div>` : ''}
                         <div class="text-xs text-slate-500 mt-1">${it.ships.length ? '送り状：' + it.ships.map(x => `${x.carrier === 'sagawa' ? '佐川' : 'ヤマト'} ${esc(fmtTrk(x.tracking))}（${esc(shipDateStr(x.date) || x.date || '')}）${x.canceled ? '【取り消し済み】' : ''}`).join('、') : '送り状の記録はまだありません（このあと送り状を取り込んでも、出荷通知には入りません）'}</div>
                         <div class="mt-2">${it.cx
@@ -3307,12 +3282,12 @@
             btn.textContent = '保存中…';
             try {
                 const f = await loadFirestore();
-                const b = f.writeBatch(f.db), now = new Date(), by = getStaffName(), sec = Math.floor(now / 1000);
+                const b = f.writeBatch(f.db), now = new Date(), sec = Math.floor(now / 1000);
                 b.set(f.doc(f.db, 'shipCancels', it.key), on
-                    ? { key: it.key, orderNo: it.word, canceled: true, at: now.toISOString(), atSec: sec, by, reqId: 'cockpit', roomId: String(cxCtx.roomId || ''), roomName: cxCtx.roomName || '' }
-                    : { canceled: false, uncanceledAt: now.toISOString(), uncanceledBy: by, atSec: sec }, { merge: true });
-                b.set(f.doc(f.db, 'settings', 'ship_cancels'), { keys: { [it.key]: on ? { orderNo: it.word, at: now.toISOString(), atSec: sec, by } : f.deleteField() }, updatedAt: now.toISOString() }, { merge: true });
-                if (on) live.forEach(x => b.set(f.doc(f.db, 'shipments', x.id), { canceled: true, canceledAt: now.toISOString(), canceledBy: by, canceledReqId: 'cockpit', canceledWord: it.word }, { merge: true }));
+                    ? { key: it.key, orderNo: it.word, canceled: true, at: now.toISOString(), atSec: sec, reqId: 'cockpit', roomId: String(cxCtx.roomId || ''), roomName: cxCtx.roomName || '' }
+                    : { canceled: false, uncanceledAt: now.toISOString(), atSec: sec }, { merge: true });
+                b.set(f.doc(f.db, 'settings', 'ship_cancels'), { keys: { [it.key]: on ? { orderNo: it.word, at: now.toISOString(), atSec: sec } : f.deleteField() }, updatedAt: now.toISOString() }, { merge: true });
+                if (on) live.forEach(x => b.set(f.doc(f.db, 'shipments', x.id), { canceled: true, canceledAt: now.toISOString(), canceledReqId: 'cockpit', canceledWord: it.word }, { merge: true }));
                 await b.commit();
                 showToast(on ? `${it.word} をキャンセル済みにしました` : `${it.word} のキャンセル済みを戻しました`);
                 cxSearch(null);
@@ -3325,7 +3300,7 @@
         };
 
         // ===== 受注番号で出荷保留（分割くん・梱包くんと同じ記録：settings/ship_holds の holds） =====
-        //   holds.{キー}：{ orderNo, at, atSec, by, date, kind:'manual', reason, src:'cockpit', srcName, notify }
+        //   holds.{キー}：{ orderNo, at, atSec, date, kind:'manual', reason, src:'cockpit', srcName, notify }
         //   キーは ShipKeys.cancelKey（梱包くんと同じ）。ShopeeのOrderID（例：261130MPCMG96F）は出荷通知CSVを使わないので notify:false
         //   → 梱包くんで赤く止まり、解除するまで梱包OKにならない。出荷通知CSVにも入らない
         function holdKeyOf(v) { return (window.ShipKeys && ShipKeys.cancelKey) ? ShipKeys.cancelKey(v) : ''; }
@@ -3333,15 +3308,15 @@
         async function holdWrite(word, on, reason, rec, key) {
             const f = await loadFirestore();
             const k = key || holdKeyOf(word); if (!k) throw new Error('受注番号が読めません');
-            const now = new Date(), by = getStaffName();
+            const now = new Date();
             const upd = { updatedAt: now.toISOString() };
             if (on) {
-                upd.holds = { [k]: { orderNo: word, at: now.toISOString(), atSec: Math.floor(now / 1000), by, date: now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' }),
+                upd.holds = { [k]: { orderNo: word, at: now.toISOString(), atSec: Math.floor(now / 1000), date: now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' }),
                     kind: 'manual', reason: String(reason || '').trim().slice(0, 200), src: 'cockpit', srcName: 'コックピット', notify: !SHOPEE_SN_RE.test(k) } };
             } else {
                 upd.holds = { [k]: f.deleteField() };
                 // 出荷通知CSVを使う注文だけ、次の出荷通知に入れる（梱包くんの解除と同じ）
-                if (rec && rec.notify !== false) upd.carry = { [k]: { orderNo: rec.orderNo || word, at: now.toISOString(), by, date: rec.date || now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' }) } };
+                if (rec && rec.notify !== false) upd.carry = { [k]: { orderNo: rec.orderNo || word, at: now.toISOString(), date: rec.date || now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' }) } };
             }
             await f.setDoc(f.doc(f.db, 'settings', 'ship_holds'), upd, { merge: true });
         }
@@ -3379,7 +3354,7 @@
                     `<div class="border-t border-slate-200 pt-3"><div class="text-sm font-bold text-slate-700 mb-1">保留中の注文 ${ks.length}件</div><div class="divide-y divide-slate-100">` + ks.map(k => {
                         const h = holdListCache[k];
                         return `<div class="flex items-center gap-2 py-2"><div class="flex-1 min-w-0"><b class="font-mono text-sm">${esc(h.orderNo || k)}</b> <span class="text-xs font-bold ${h.kind === 'manual' ? 'text-red-600' : 'text-amber-700'}">${h.kind === 'manual' ? '出荷保留' : '欠品で保留'}</span>
-                            <div class="text-xs text-slate-500 truncate">${h.reason ? esc(h.reason) + '　' : ''}${esc(String(h.at || '').slice(5, 16).replace('T', ' ').replace('-', '/'))} ${esc(h.by || '')}${h.srcName ? '（' + esc(h.srcName) + '）' : ''}</div></div>
+                            <div class="text-xs text-slate-500 truncate">${h.reason ? esc(h.reason) + '　' : ''}${esc(String(h.at || '').slice(5, 16).replace('T', ' ').replace('-', '/'))}${h.srcName ? '（' + esc(h.srcName) + '）' : ''}</div></div>
                             <button onclick="holdRelease('${esc(k)}', this)" class="btn btn-sub shrink-0" style="height:36px;padding:0 12px">解除</button></div>`;
                     }).join('') + '</div></div>';
             } catch (e) {
@@ -3441,7 +3416,7 @@
             try {
                 const d = await callApi("us_request", {
                     nos: nos, room_id: m.roomId, room_name: m.roomName || '',
-                    text: String(m.body || '').slice(0, 1000), memo: document.getElementById('usr_memo').value.trim(), by: getStaffName()
+                    text: String(m.body || '').slice(0, 1000), memo: document.getElementById('usr_memo').value.trim()
                 });
                 setUsRoom(m.roomId, true);   // 次から、このルームの出荷依頼にはボタンを出す
                 closeAllModals();
@@ -3513,7 +3488,7 @@
             btn.disabled = true;
             btn.textContent = '送信中…';
             try {
-                const d = await callApi("ask_question", { room_id: '', room_name: title, context: '', note: note, by: getStaffName() });
+                const d = await callApi("ask_question", { room_id: '', room_name: title, context: '', note: note });
                 closeAllModals();
                 showToast(`${d.label} を渡辺さんに送りました${d.taskId ? '（タスクも作成）' : ''}`);
                 if (d.taskError) alert(`質問は送りましたが、タスクは作れませんでした。\n${d.taskError}`);
@@ -3531,7 +3506,7 @@
             btn.textContent = note ? '送信中…' : 'AIがまとめて送信中…';
             try {
                 const d = await callApi("ask_question", {
-                    room_id: m.roomId, room_name: m.roomName || '', context: m.context || m.body || '', note: note, by: getStaffName()
+                    room_id: m.roomId, room_name: m.roomName || '', context: m.context || m.body || '', note: note
                 });
                 closeAllModals();
                 showToast(`${d.label} を渡辺さんに送りました${d.taskId ? '（タスクも作成）' : ''}`);
@@ -3734,7 +3709,7 @@
             Object.assign(d, { triage: cat, triageSub: cat === 'check' ? sub : '', triageFixed: true, triageConf: '' });
             updateTriageLine(rid);
             try {
-                await callApi('fix_triage', { room_id: rid, cat, sub, text: String(st.body || '').slice(0, 600), room_name: d.name || '', by: getStaffName() });
+                await callApi('fix_triage', { room_id: rid, cat, sub, text: String(st.body || '').slice(0, 600), room_name: d.name || '' });
                 showToast('仕分けを直しました（次からAIのお手本になります）');
             } catch (e) {
                 Object.assign(d, before);
@@ -4251,7 +4226,7 @@
             try {
                 await callApi("save_room_note", {
                     room_id: roomNoteTarget.roomId, room_name: roomNoteTarget.roomName,
-                    summary: summary, by: getStaffName()
+                    summary: summary
                 });
                 showToast(summary.trim() ? '保存しました（1分以内にAI作成に反映されます）' : '状況メモを空にしました');
                 closeAllModals();
@@ -4302,7 +4277,6 @@
             const params = {};
             AI_RULE_FIELDS.forEach(k => { params[k] = document.getElementById(`aiRule_${k}`).value; });
             if (!confirm('AI文章ルールを保存しますか？\nスタッフ全員のAI作成に反映されます。')) return;
-            params.by = getStaffName();
             btn.disabled = true;
             btn.textContent = '保存中…';
             try {
