@@ -57,7 +57,6 @@ const SHUKKA_SECRETS = [
     teishaAllowedEmailsSecret
 ];
 
-const NOTIFICATIONS_ENABLED = false;
 const COOLDOWN_TIME_MS = 15 * 60 * 1000;
 const COOLDOWN_COLLECTION = "notification_cooldowns";
 
@@ -88,11 +87,6 @@ async function canSendNotification(uniqueKey) {
 }
 
 async function sendSlackNotification(text, webhookUrl, actionUrl = null, actionButtonText = "アプリを開く") {
-    if (!NOTIFICATIONS_ENABLED) {
-        logger.info("Slack通知は停止中のため送信をスキップしました。");
-        return;
-    }
-
     try {
         if (!webhookUrl) {
             logger.error("❌ SLACK_WEBHOOK_URL が設定されていません。");
@@ -199,17 +193,8 @@ exports.notifyStaffRequests = onDocumentWritten(
 exports.notifyWarehouseReports = onDocumentWritten(
     { document: "warehouse_reports/{dateId}", region: "asia-northeast1", secrets: [slackWebhookUrlSecret] },
     async (event) => {
-        const snap = event.data;
-        if (!snap || !snap.after.exists) return;
-        const dateId = event.params.dateId;
-
-        if (!(await canSendNotification(`warehouse_reports_${dateId}`))) return;
-
-        const data = snap.after.data();
-        const reporterName = data.name || "未設定";
-
-        let messageText = `📋 *日次報告チェックリストが更新されました！*\n>・ *対象日:* ${dateId}\n>・ *管理者:* ${reporterName}`;
-        await sendSlackNotification(messageText, slackWebhookUrlSecret.value(), "https://souko-2de57.web.app/checklist.html", "チェックリストを開く");
+        logger.info(`日次報告チェックリストのSlack通知は停止中です: ${event.params.dateId}`);
+        return;
     }
 );
 
