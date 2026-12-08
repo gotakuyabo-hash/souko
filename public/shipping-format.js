@@ -609,6 +609,44 @@ function getTypeRank(kind, shipType) {
   return SHIP_TYPE_RANK[t] || 100;
 }
 
+function getShelfKeysForRow(row, masterMap) {
+  const sku = row[COL.SKU] !== undefined ? String(row[COL.SKU]).trim() : '';
+  const master = sku ? masterMap.get(sku) : null;
+  const keys = [];
+  if (master && master.isSet && Array.isArray(master.components)) {
+    master.components.forEach(c => {
+      const shelf = String(c.shelfNumber || c.shelf_number || '').trim();
+      if (shelf) keys.push(shelf);
+    });
+  } else if (master) {
+    const shelf = String(master.shelfNumber || master.shelf_number || '').trim();
+    if (shelf) keys.push(shelf);
+  }
+  return [...new Set(keys)].sort((a, b) => compareShelfText(a, b));
+}
+
+function compareShelfText(a, b) {
+  const sa = String(a || '').trim();
+  const sb = String(b || '').trim();
+  if (!sa && sb) return 1;
+  if (sa && !sb) return -1;
+  if (!sa && !sb) return 0;
+  return sa.localeCompare(sb, 'ja', { numeric: true, sensitivity: 'base' });
+}
+
+function compareShelfLists(a, b) {
+  const aa = Array.isArray(a) ? a : [];
+  const bb = Array.isArray(b) ? b : [];
+  const max = Math.max(aa.length, bb.length);
+  for (let i = 0; i < max; i++) {
+    if (i >= aa.length) return 1;
+    if (i >= bb.length) return -1;
+    const c = compareShelfText(aa[i], bb[i]);
+    if (c) return c;
+  }
+  return 0;
+}
+
 function compareOrders(a, b) {
   if (orderSortState.col === 27) {
     const ma = String(a.memo || '').trim();
@@ -625,18 +663,8 @@ function compareOrders(a, b) {
   if (ca !== cb) return ca - cb;
   const ta = getTypeRank(a.kind, a.shipType), tb = getTypeRank(b.kind, b.shipType);
   if (ta !== tb) return ta - tb;
-  const ma = Number(a.materialSize) || 0, mb = Number(b.materialSize) || 0;
-  if (ma !== mb) return mb - ma;
-  const ga = Number(a.globalPickTotal) || 0, gb = Number(b.globalPickTotal) || 0;
-  if (ga !== gb) return gb - ga;
-  const ka = String(a.globalPickKey || ''), kb = String(b.globalPickKey || '');
-  if (ka !== kb) {
-    if (!ka && kb) return 1;
-    if (ka && !kb) return -1;
-    return ka < kb ? -1 : 1;
-  }
-  const pa = Number(a.pickCount) || 0, pb = Number(b.pickCount) || 0;
-  if (pa !== pb) return pb - pa;
+  const sc = compareShelfLists(a.shelfKeys, b.shelfKeys);
+  if (sc) return sc;
   const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
   if (da !== db) return da - db;
   const sa = String(a.shop || '').trim(), sb = String(b.shop || '').trim();
@@ -837,8 +865,15 @@ function renderOrderSection() {
 window.sortOrderRowsStandard = () => {
   if (!uploadedFiles.some(f => f.type === 'order')) return;
   orderSortState = { col: 'standard', asc: true };
-  applyOrderSort();
-  renderOrderSection();
+  (async () => {
+    try {
+      await getMasterMapCached();
+    } catch (e) {
+      console.warn(e);
+    }
+    applyOrderSort();
+    renderOrderSection();
+  })();
 };
 
 window.sortOrderRowsByCol = (colIndex) => {
@@ -893,6 +928,10 @@ function applyOrderSort() {
     });
     const dateIdx = findOrderDateHeaderIndex(file.header);
     const items = Array.from(groups.entries()).map(([no, rows], originalIndex) => {
+      rows.sort((ra, rb) => {
+        const ca = compareShelfLists(getShelfKeysForRow(ra, masterMap), getShelfKeysForRow(rb, masterMap));
+        return ca;
+      });
       let orderDateMs = null;
       if (dateIdx >= 0) {
         rows.forEach(r => {
@@ -900,6 +939,8 @@ function applyOrderSort() {
           if (ms != null && (orderDateMs == null || ms < orderDateMs)) orderDateMs = ms;
         });
       }
+      const shelfKeys = [...new Set(rows.flatMap(r => getShelfKeysForRow(r, masterMap)))]
+        .sort((a, b) => compareShelfText(a, b));
       const shopRow = rows.find(r => {
         const kb = r[COL.KOBAN] !== undefined ? String(r[COL.KOBAN]).trim() : '';
         return kb.endsWith('-0') || kb === '0';
@@ -913,6 +954,7 @@ function applyOrderSort() {
           kind: kindMap.get(no) || 'other',
           shipType: shipTypeMap.get(no) || '',
           orderDateMs,
+          shelfKeys,
           originalIndex
         }, rows, masterMap, totals)
       };
