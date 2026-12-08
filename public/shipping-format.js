@@ -170,6 +170,7 @@ let stockAllocationPromise = null;
 let stockAllocationVersion = 0;
 let stockHoldSet = new Set();
 let stockHoldAlerts = [];
+let shipCancelSet = new Set();
 const activeActionLocks = new Set();
 let pickSort = { col: 'shelfNumber', asc: true };
 let pickFilterIssues = false;
@@ -319,7 +320,36 @@ function getAllOrderRows() { return uploadedFiles.filter(f => f.type === 'order'
 function getAllYamatoRows() { return uploadedFiles.filter(f => f.type === 'yamato').flatMap(f => f.rows); }
 function getAllSagawaRows() { return uploadedFiles.filter(f => f.type === 'sagawa').flatMap(f => f.rows); }
 
-function updateAccumulatedData(dataChanged) {
+async function loadShipCancelSet(force = false) {
+  if (!issuedUser || (!force && shipCancelSet.size > 0)) return;
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'ship_cancels'));
+    const keys = (snap.exists() && snap.data().keys) || {};
+    const next = new Set();
+    Object.entries(keys).forEach(([key, value]) => {
+      [key, value && (value.orderNo || value.word)].forEach(raw => {
+        const normalized = cleanOrderNoNormalized(raw);
+        if (normalized) next.add(normalized);
+      });
+    });
+    shipCancelSet = next;
+  } catch (e) {
+    console.warn('キャンセル済み受注番号を読み込めませんでした:', e);
+  }
+}
+
+function isOrderCanceled(orderNo) {
+  const normalized = cleanOrderNoNormalized(orderNo);
+  return !!normalized && shipCancelSet.has(normalized);
+}
+
+function isOrderExcluded(orderNo) {
+  const normalized = cleanOrderNoNormalized(orderNo);
+  return !!normalized && (stockHoldSet.has(normalized) || shipCancelSet.has(normalized));
+}
+
+async function updateAccumulatedData(dataChanged) {
+  if (dataChanged) await loadShipCancelSet(true);
   if (dataChanged && pickGroups.length > 0) pickStale = true;
   if (dataChanged) invalidateStockAllocation();
   if (dataChanged) scheduleAutoPick();
@@ -409,6 +439,7 @@ function orderLabel(n) {
 // 受注ごとに、ヤマト・佐川どちらの送り状データがあるか
 function getShipDataCoverage() {
   const ids = getOrderUniqueIds();
+  ids.forEach(n => { if (isOrderCanceled(n)) ids.delete(n); });
   const yRows = getAllYamatoRows(), sRows = getAllSagawaRows();
   const okiOn = getOkiSettings().enabled;
   const oki = getOkinawaOrderNos();
@@ -667,7 +698,7 @@ function buildGlobalPickTotals(masterMap) {
   const byOrder = new Map();
   getAllOrderRows().forEach(r => {
     const no = cleanOrderNoNormalized(r[COL.ORDER]);
-    if (stockHoldSet.has(no)) return;   // 欠品保留・出荷保留の注文は出荷しないので数えない
+    if (isOrderExcluded(no)) return;   // 欠品保留・キャンセル済み・出荷保留の注文は出荷しないので数えない
     if (!byOrder.has(no)) byOrder.set(no, []);
     byOrder.get(no).push(r);
   });
@@ -771,9 +802,17 @@ function renderOrderSection() {
     `<span class="stat">明細 <b>${all.length}</b> 行</span>` +
     `<span class="stat ${oki.size ? 'alert' : ''}">沖縄宛て <b>${oki.size}</b> 件</span>`;
 
+  const canceledNos = [...new Set(getAllOrderRows()
+    .map(r => cleanOrderNoNormalized(r[COL.ORDER]))
+    .filter(n => n && isOrderCanceled(n)))];
+
   // 送り状データ（ヤマト・佐川）との突き合わせ
   const cov = getShipDataCoverage();
   let notice = '';
+  if (canceledNos.length) {
+    document.getElementById('orderStats').innerHTML += `<span class="stat alert">キャンセル除外 <b>${canceledNos.length}</b> 件</span>`;
+    notice += `<div class="notice alert" style="margin-bottom:8px;font-weight:700">キャンセル済みの受注を在庫引当・ピック・送り状・検品シート・出荷通知から除外します：${canceledNos.slice(0, 30).map(n => escapeHtml(orderLabel(n))).join('、')}${canceledNos.length > 30 ? ` ほか${canceledNos.length - 30}件` : ''}</div>`;
+  }
   if (cov.hasShipData) {
     if (cov.missing.length) {
       document.getElementById('orderStats').innerHTML += `<span class="stat alert">送り状データなし <b>${cov.missing.length}</b> 件</span>`;
@@ -897,7 +936,7 @@ function renderOrderPreview() {
     const no = cleanOrderNoNormalized(r[COL.ORDER]);
     const shipType = shipTypeMap.get(no) || '';
     html += `<tr class="${oki ? 'row-okinawa' : ''}">
-      <td><code>${escapeHtml(r[COL.ORDER])}</code></td>
+      <td><code>${escapeHtml(r[COL.ORDER])}</code>${isOrderCanceled(no) ? ' <span class="badge badge-err">キャンセル済</span>' : ''}</td>
       ${dateIdxAvailable ? `<td style="white-space:nowrap">${escapeHtml(formatOrderDateShort(getOrderDateText(r), getOrderDateMs(r)))}</td>` : ''}
       <td>${escapeHtml(shipTypeName(shipType))}</td>
       <td>${escapeHtml(r[COL.KOBAN])}</td>
@@ -997,6 +1036,7 @@ async function ensureStockAllocation() {
 }
 
 async function calculateStockAllocation(version) {
+  await loadShipCancelSet(true);
   const allRows = getAllOrderRows();
   if (!allRows.length) {
     if (version !== stockAllocationVersion) return;
@@ -1088,6 +1128,7 @@ async function calculateStockAllocation(version) {
   const alerts = [];
 
   for (const g of sorted) {
+    if (isOrderCanceled(g.orderNo)) continue;
     const parentKeys = new Set();
     g.rows.forEach(r => {
       const k = parseKoban(r[COL.KOBAN]);
@@ -1309,10 +1350,10 @@ window.processOrderPickCalculation = (opts = {}) => withActionLock('calcPickBtn'
   let allOrders = getAllOrderRows();
   if (!allOrders.length) { if (!auto) alert('受注データが読み込まれていません。'); return; }
   if (!await safeEnsureStockAllocation()) return;
-  allOrders = allOrders.filter(r => !stockHoldSet.has(cleanOrderNoNormalized(r[COL.ORDER])));
+  allOrders = allOrders.filter(r => !isOrderExcluded(r[COL.ORDER]));
   if (!allOrders.length) {
     document.getElementById('pickSection').classList.remove('hidden');
-    document.getElementById('pickResultArea').innerHTML = '<p class="empty alert">すべての注文が欠品保留または出荷保留のため、ピック対象がありません。</p>';
+    document.getElementById('pickResultArea').innerHTML = '<p class="empty alert">すべての注文がキャンセル、欠品保留または出荷保留のため、ピック対象がありません。</p>';
     pickGroups = [];
     pickMeta = { excluded: getAllOrderRows().length, skuCount: 0 };
     pickStale = false;
@@ -1710,7 +1751,7 @@ window.sendToZaico = () => withActionLock('zaicoBtn', '送信中…', async () =
   const notSent = [];
   const notSentItems = [];
   pickGroups.forEach(g => {
-    const heldOnly = g.skus && g.skus.length && g.skus.every(s => s.orderNos && [...s.orderNos].every(no => stockHoldSet.has(cleanOrderNoNormalized(no))));
+    const heldOnly = g.skus && g.skus.length && g.skus.every(s => s.orderNos && [...s.orderNos].every(no => isOrderExcluded(no)));
     if (heldOnly) return;
     if (!g.barcode || !g.shelfNumber) {
       const lack = [!g.barcode ? 'バーコード' : '', !g.shelfNumber ? '棚番' : ''].filter(Boolean).join('・');
@@ -3298,7 +3339,7 @@ window.exportYamatoCsv = () => withActionLock('yamatoBtn', 'ヤマトCSVを引�
   if (zipsStillLoading()) return;
   try { await getMasterMapCached(); } catch (e) { console.warn(e); }
   try { await loadPackMaterials(); } catch (e) { console.warn(e); }
-  const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 検品シートと同じ並び・欠品保留は除外
+  const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !isOrderExcluded(n)); // 検品シートと同じ並び・欠品保留・キャンセルは除外
   const shippedNos = []; // チェックリストの出荷件数に足す注文
   const frozenNos = []; // チェックリストに出す冷凍の注文
   const yamatoRows = getAllYamatoRows();
@@ -3426,7 +3467,7 @@ window.exportEhidenCsv = () => withActionLock('ehidenBtn', '佐川CSVを引き�
   if (zipsStillLoading()) return;
   try { await getMasterMapCached(); } catch (e) { console.warn(e); }
   try { await loadPackMaterials(); } catch (e) { console.warn(e); }
-  const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !stockHoldSet.has(n)); // 欠品保留は送り状へ出さない
+  const uniqueOrderNos = getOrderNosInSheetOrder().filter(n => !isOrderExcluded(n)); // 欠品保留・キャンセルは送り状へ出さない
   const shippedNos = []; // チェックリストの出荷件数に足す注文
   const frozenNos = []; // チェックリストに出す冷凍の注文
   const sagawaRows = getAllSagawaRows();
@@ -4057,7 +4098,7 @@ function askInPrintWin(win, msg){
 }
 window.openPrintPreview = () => withActionLock('printBtn', '検品シート作成中…', async () => {
   if (!await safeEnsureStockAllocation()) return;
-  const allOrders = getAllOrderRows().filter(r => !stockHoldSet.has(cleanOrderNoNormalized(r[COL.ORDER])));
+  const allOrders = getAllOrderRows().filter(r => !isOrderExcluded(r[COL.ORDER]));
   if (!allOrders.length) { alert('受注データがありません。'); return; }
 
   // 先にウィンドウを開いておく（マスタを読んだあとに開くと、ポップアップがブロックされることがある）
@@ -4962,6 +5003,11 @@ const issuedAuth = getAuth(app);
 let issuedUser = null;
 onAuthStateChanged(issuedAuth, u => {
   issuedUser = u; issuedRenderLogin(); if (typeof rbRenderInfo === 'function') rbRenderInfo();
+  if (u) {
+    loadShipCancelSet(true).then(() => {
+      if (getAllOrderRows().length) updateAccumulatedData(true);
+    });
+  }
   // ログイン必須：ログインしていなければ画面を覆う
   const g = document.getElementById('loginGate'); if (g) g.style.display = u ? 'none' : 'flex';
 });
@@ -5471,6 +5517,95 @@ async function mmCxCandidates(cxMap){
   Object.entries(cxMap || {}).forEach(([k, v]) => add((v && (v.orderNo || v.word)) || k, { cx: true }));
   return { map: m, cloudErr };
 }
+
+async function mmCxDirectRegister(explicitList = null) {
+  if (!issuedUser) { alert('ログインしてください'); return; }
+  const source = explicitList !== null
+    ? explicitList
+    : String(document.getElementById('mmCxQ').value || '').split(/[\s,、，]+/);
+  const words = [];
+  const keys = [];
+  const seen = new Set();
+  let shortCount = 0;
+  source.forEach(raw => {
+    const word = String(raw || '').trim();
+    if (!word) return;
+    const key = shipNormK(word);
+    if (key.length < 4) { shortCount++; return; }
+    if (!seen.has(key)) {
+      seen.add(key);
+      words.push(word);
+      keys.push(key);
+    }
+  });
+  if (shortCount) alert(`受注番号は4文字以上のみ登録します。${shortCount}件を除外しました。`);
+  if (!words.length) { alert('登録できる受注番号がありません（4文字以上が必要です）'); return; }
+  if (!confirm(`次の受注番号をキャンセル済みに事前登録しますか？\n\n${words.join('\n')}\n\n受注CSVアップロード前でも登録され、出荷処理と共有記録で止まります。`)) return;
+
+  try {
+    const cxd = await getDoc(doc(db, 'settings', 'ship_cancels'));
+    const existingKeys = (cxd.exists() && cxd.data().keys) || {};
+    const registrations = [];
+    keys.forEach((key, i) => {
+      if (!existingKeys[key]) registrations.push({ key, orderNo: words[i] });
+    });
+    if (!registrations.length) {
+      toast('未登録の対象はありません');
+      await loadShipCancelSet(true);
+      if (getAllOrderRows().length) await updateAccumulatedData(true);
+      if (mmCxAllRows) await mmCxLoadAll();
+      return;
+    }
+
+    const now = new Date();
+    const at = now.toISOString();
+    const atSec = Math.floor(now / 1000);
+    const by = issuedUser.email || '';
+    const settingsKeys = {};
+    registrations.forEach(({ key, orderNo }) => {
+      settingsKeys[key] = { orderNo, at, atSec, by };
+    });
+
+    const operations = [];
+    registrations.forEach(({ key, orderNo }) => {
+      operations.push(b => b.set(doc(db, 'shipCancels', key), {
+        key, orderNo, canceled: true, at, atSec, by, reqId: 'matomaru'
+      }, { merge: true }));
+    });
+    operations.push(b => b.set(doc(db, 'settings', 'ship_cancels'), {
+      keys: settingsKeys, updatedAt: at
+    }, { merge: true }));
+    for (const registration of registrations) {
+      const snap = await getDocs(query(collection(db, 'shipments'), where('keys', 'array-contains', registration.key)));
+      snap.forEach(d => {
+        const shipment = d.data();
+        if (!shipment.canceled) {
+          operations.push(b => b.set(doc(db, 'shipments', d.id), {
+            canceled: true,
+            canceledAt: at,
+            canceledBy: by,
+            canceledReqId: 'matomaru',
+            canceledWord: registration.orderNo
+          }, { merge: true }));
+        }
+      });
+    }
+
+    for (let i = 0; i < operations.length; i += 500) {
+      const batch = writeBatch(db);
+      operations.slice(i, i + 500).forEach(operation => operation(batch));
+      await batch.commit();
+    }
+
+    toast(`${registrations.length}件を事前キャンセル登録しました`);
+    await loadShipCancelSet(true);
+    if (getAllOrderRows().length) await updateAccumulatedData(true);
+    if (mmCxAllRows) await mmCxLoadAll();
+  } catch (e) {
+    alert('事前キャンセル登録できませんでした：' + e.message);
+  }
+}
+
 async function mmCxFind(){
   const box = document.getElementById('mmCxList');
   if (!issuedUser) { box.innerHTML = '<p style="color:#c0392b">ログインしてください</p>'; return; }
@@ -5515,6 +5650,7 @@ async function mmCxFind(){
     const pickHtml = picks.map(p => `<div style="border-top:1px solid #e3e8ec;padding:8px 0">
       <b>「${escapeHtml(p.word)}」を含む受注番号が ${p.hit.length + Math.max(0, p.more)}件あります</b>　<small style="color:#5d6b77">押すと、その注文を出します</small>
       <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">${p.hit.map(([, c]) => `<button class="btn btn-sm" style="text-align:left;justify-content:flex-start" data-cxpick="${escapeHtml(c.orderNo)}"><b>${escapeHtml(c.orderNo)}</b> ${candTag(c)} <small style="color:#5d6b77">${escapeHtml(candLabel(c))}</small></button>`).join('')}</div>
+      <button class="btn btn-sm" data-cxdirect="${escapeHtml(p.word)}" style="border-color:#c0392b;color:#c0392b;margin-top:6px">上記ではなく『${escapeHtml(p.word)}』そのものを事前キャンセル登録する</button>
       ${p.more > 0 ? `<div style="font-size:12px;color:#5d6b77;margin-top:4px">ほか ${p.more}件。もう少し長く入れてください</div>` : ''}</div>`).join('');
     const noteHtml = (raw.some(w => !uniq.includes(w) && !picks.some(p => p.word === w)) ? '<div style="font-size:12px;color:#5d6b77;padding:4px 0">※ 番号の一部から受注番号を見つけて表示しています（14日分の受注CSVとキャンセル済みの一覧から）</div>' : '')
       + (cloudErr ? `<div style="font-size:12px;color:#b9770e;padding:4px 0">⚠ ${escapeHtml(cloudErr)}</div>` : '');
@@ -5534,23 +5670,40 @@ async function mmCxFind(){
       document.getElementById('mmCxQ').value = btn.dataset.cxpick;
       mmCxFind();
     });
+    box.querySelectorAll('[data-cxdirect]').forEach(btn => btn.onclick = () => mmCxDirectRegister([btn.dataset.cxdirect]));
     box.querySelectorAll('[data-cxset]').forEach(btn => btn.onclick = async () => {
       const it = items[Number(btn.dataset.cxset)];
       if (!confirm(`受注番号 ${it.word} をキャンセル済みにしますか？\n送り状 ${it.ships.filter(x => !x.canceled).length}件も取り消します。`)) return;
-      try { await setCx(it, true); toast('キャンセル済みにしました'); mmCxFind(); } catch (e) { alert('できませんでした：' + e.message); }
+      try {
+        await setCx(it, true); toast('キャンセル済みにしました');
+        await loadShipCancelSet(true);
+        if (getAllOrderRows().length) await updateAccumulatedData(true);
+        mmCxFind();
+      } catch (e) { alert('できませんでした：' + e.message); }
     });
     box.querySelectorAll('[data-cxundo]').forEach(btn => btn.onclick = async () => {
       const it = items[Number(btn.dataset.cxundo)];
       if (!confirm('キャンセル済みを戻しますか？（取り消した送り状は、依頼まとめ管理で個別に戻してください）')) return;
-      try { await setCx(it, false); toast('戻しました'); mmCxFind(); } catch (e) { alert('戻せませんでした：' + e.message); }
+      try {
+        await setCx(it, false); toast('戻しました');
+        await loadShipCancelSet(true);
+        if (getAllOrderRows().length) await updateAccumulatedData(true);
+        mmCxFind();
+      } catch (e) { alert('戻せませんでした：' + e.message); }
     });
   } catch (e) { box.innerHTML = `<p style="color:#c0392b">探せませんでした：${escapeHtml(e.message)}</p>`; }
 }
 (() => {
-  const b = document.getElementById('mmCxBtn'), q = document.getElementById('mmCxQ');
+  const b = document.getElementById('mmCxBtn'), direct = document.getElementById('mmCxDirectBtn'), q = document.getElementById('mmCxQ');
   if (!b || !q) return;
   b.onclick = () => mmCxFind();
-  q.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); mmCxFind(); } });
+  if (direct) direct.onclick = () => mmCxDirectRegister();
+  q.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      mmCxFind();
+    }
+  });
 })();
 /* ---------- キャンセル済みの一覧・一覧内の検索 ----------
    settings/ship_cancels を1回だけ読む（読み取り1回）。一覧内の検索は読み込んだデータの中で絞り込むので、読み取りは増えない */
@@ -5598,6 +5751,8 @@ function mmCxRenderAll(){
       await b.commit();
       mmCxAllRows = mmCxAllRows.filter(x => x.key !== r.key);   // 読み直さずに一覧から外す
       mmCxRenderAll();
+      await loadShipCancelSet(true);
+      if (getAllOrderRows().length) await updateAccumulatedData(true);
       toast('戻しました');
     } catch (e) { alert('戻せませんでした：' + e.message); }
   });
