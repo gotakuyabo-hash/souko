@@ -134,6 +134,7 @@
   function printSheets(sheets, heading, PACK_URL){
     if (!global.qrcode){ alert('QRを作る部品を読み込めませんでした。ページを開き直してください'); return; }
     const e = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const shelfOf = x => String(x.shelf ?? x.shelfNumber ?? x.shelf_number ?? x.place ?? x.location ?? x.tana ?? '').trim();
     const now = new Date();
     const stamp = now.getFullYear()+'/'+(now.getMonth()+1)+'/'+now.getDate()+' '+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');
     const blocks = sheets.map(s => {
@@ -141,19 +142,19 @@
       const total = s.items.reduce((a, x) => a + x.qty, 0);
       return '<div class="blk"><div class="txt"><div class="oid">' + e(s.orderId) + '</div>' +
         (s.sub ? '<div class="sub">' + e(s.sub) + '</div>' : '') +
-        '<table><thead><tr><th>コード</th><th>商品名</th><th class="n">数量</th></tr></thead><tbody>' +
-        s.items.map(x => '<tr><td class="c">' + (x.unknown ? '<b>目視</b>' : e(x.code)) + '</td><td>' + e(x.name) + '</td><td class="n"><b>' + x.qty + '</b></td></tr>').join('') +
+        '<table><thead><tr><th>棚番</th><th>コード</th><th>商品名</th><th class="n">数量</th></tr></thead><tbody>' +
+        s.items.map(x => { const shelf = shelfOf(x); return '<tr><td class="s">' + (shelf && shelf !== '-' ? '<b>' + e(shelf) + '</b>' : '-') + '</td><td class="c">' + (x.unknown ? '<b>目視</b>' : e(x.code)) + '</td><td>' + e(x.name) + '</td><td class="n"><b>' + x.qty + '</b></td></tr>'; }).join('') +
         '</tbody></table><div class="sum">' + s.items.length + '品目・合計 ' + total + '点</div></div>' +
         '<div class="qr"><img src="' + q.createDataURL(4, 2) + '" alt=""><div>梱包くんで読む</div></div></div>';
     }).join('');
     const html = '<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>梱包チェック 検品シート</title><style>' +
-      "@page{size:A4;margin:10mm}body{font-family:'BIZ UDPGothic','Hiragino Sans','Yu Gothic',Meiryo,sans-serif;color:#000;font-size:12px;margin:0}" +
-      'h1{font-size:16px;margin:0 0 2px}.meta{margin:0 0 8px;font-size:11px}' +
-      '.blk{display:flex;gap:10px;border:1.5px solid #000;border-radius:6px;padding:8px;margin-bottom:8px;page-break-inside:avoid}' +
-      '.txt{flex:1;min-width:0}.oid{font-size:17px;font-weight:700;word-break:break-all}.sub{font-size:11px;margin:1px 0 4px}' +
-      'table{width:100%;border-collapse:collapse}th,td{border:1px solid #666;padding:3px 5px;text-align:left;vertical-align:top}th{background:#eee;font-size:10px}' +
-      'td.c{white-space:nowrap;font-variant-numeric:tabular-nums}td.n,th.n{text-align:right;white-space:nowrap}td.n b{font-size:14px}.sum{text-align:right;font-size:11px;margin-top:3px}' +
-      '.qr{flex:none;text-align:center;font-size:10px}.qr img{width:38mm;height:38mm;image-rendering:pixelated;display:block}' +
+      "@page{size:A4;margin:10mm}body{font-family:'BIZ UDPGothic','Hiragino Sans','Yu Gothic',Meiryo,sans-serif;color:#000;font-size:15px;line-height:1.45;margin:0}" +
+      'h1{font-size:20px;margin:0 0 2px}.meta{margin:0 0 8px;font-size:13px}' +
+      '.blk{display:flex;gap:12px;border:2px solid #000;border-radius:6px;padding:10px;margin-bottom:10px;page-break-inside:avoid}' +
+      '.txt{flex:1;min-width:0}.oid{font-size:22px;line-height:1.25;font-weight:700;word-break:break-all}.sub{font-size:14px;margin:2px 0 6px}' +
+      'table{width:100%;border-collapse:collapse}th,td{border:1px solid #444;padding:6px 7px;text-align:left;vertical-align:middle}th{background:#eee;font-size:13px;font-weight:700}td{font-size:15px}' +
+      'td.s{font-size:16px;word-break:break-word}td.s b{font-size:17px}td.c{font-size:14px;white-space:nowrap;font-variant-numeric:tabular-nums}td.n,th.n{text-align:right;white-space:nowrap}td.n b{font-size:20px}.sum{text-align:right;font-size:14px;font-weight:700;margin-top:5px}' +
+      '.qr{flex:none;text-align:center;font-size:12px}.qr img{width:36mm;height:36mm;image-rendering:pixelated;display:block}' +
       '</style></head><body><h1>梱包チェック 検品シート</h1><p class="meta">' + e(heading || '') + '　｜　' + sheets.length + '件　｜　作成 ' + stamp + '</p>' + blocks + '</body></html>';
     const fr = document.createElement('iframe');
     fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
