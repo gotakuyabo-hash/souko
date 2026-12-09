@@ -1931,8 +1931,9 @@ exports.apiCompleteZaicoPackingSlip = onRequest(
             res.status(500).json({ success: false, error: err.message || "Internal Server Error" });
         }
     }
+);
 
-    // =============================================================
+// =============================================================
 // 外部セラー向け 発送状況問い合わせ API（追記用・衝突回避版）
 // =============================================================
 exports.checkshipments = onCall(
@@ -2046,5 +2047,3 @@ exports.checkshipments = onCall(
     return { results };
   }
 );
-);
-
