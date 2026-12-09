@@ -71,6 +71,13 @@ test('resetting a packing sheet also removes the shared done record', () => {
   assert.match(source, /delete PROG\.done\[k\]/);
 });
 
+test('packing completion requires every item and markPacked has a guard', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/pack.html'), 'utf8');
+  assert.match(source, /function allItemsPacked\(\) \{\s*return !state\.us && state\.items\.length > 0 && state\.items\.every\(x => x\.scanned === x\.qty\);\s*\}/);
+  assert.match(source, /function maybeCompletePack\(\) \{\s*if \(!allItemsPacked\(\)\) return;/);
+  assert.match(source, /function markPacked\(\)\{\s*if \(state\.us \|\| !state\.order \|\| state\.canceled \|\| holdOf\(\) \|\| !authUser \|\| !allItemsPacked\(\)\) return;/);
+});
+
 test('Shopee labels accept TWN OrderID and SPX tracking numbers', () => {
   const window = loadWindowScript('pack-qr.js');
 
