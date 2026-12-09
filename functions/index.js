@@ -2013,7 +2013,7 @@ exports.checkshipments = onCall(
         const candidates = Array.from(
           new Set([key, sagawaNo, yamatoShortKey].filter(Boolean))
         );
-        const candidates = Array.from(new Set([key, sagawaNo].filter(Boolean)));
+        
 
         const snap = await db
           .collection(COLLECTION_SHIPMENTS)
