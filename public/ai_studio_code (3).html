@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>zaico 入庫登録（社内連携版）</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons CDN -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- html5-qrcode CDN (カメラ用) -->
+  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+
+  <!-- Firebase App / Auth / Firestore SDK (compat) -->
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+
+  <!-- 社内共通部品: zaicoの在庫の写し -->
+  <script src="zaico-cache.js"></script>
+
+  <style>
+    input, select, button { touch-action: manipulation; }
+    .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
+    .custom-scrollbar::-webkit-scrollbar-thumb { background-color: #cbd5e1; border-radius: 9999px; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans antialiased min-h-screen pb-28">
+
+  <!-- ヘッダー -->
+  <header class="bg-indigo-900 text-white shadow-md sticky top-0 z-30">
+    <div class="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <i data-lucide="package-plus" class="w-7 h-7 text-indigo-300"></i>
+        <h1 class="text-xl font-bold tracking-tight">zaico 入庫登録</h1>
+      </div>
+      <!-- 認証 & キャッシュ状態表示 -->
+      <div class="flex items-center gap-2 text-xs">
+        <span id="user-badge" class="hidden sm:inline-flex items-center text-indigo-200">未ログイン</span>
+        <span id="cache-badge" class="inline-flex items-center gap-1 bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2.5 py-1 rounded-full font-medium">
+          <i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> キャッシュ読込中
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ログイン案内バー（未ログイン時のみ表示） -->
+  <div id="login-bar" class="hidden bg-amber-500 text-white px-4 py-2 text-center text-xs font-bold shadow flex justify-center items-center gap-3">
+    <span>zaico入庫を実行するにはGoogleログインが必要です</span>
+    <button onclick="signInGoogle()" class="bg-white text-amber-900 px-3 py-1 rounded shadow text-xs hover:bg-amber-50">Googleでログイン</button>
+  </div>
+
+  <main class="max-w-5xl mx-auto px-3 sm:px-6 py-4 space-y-4">
+
+    <!-- 1. 伝票共通情報（一括メモ・仕入先） -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
+      <h2 class="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+        <i data-lucide="file-text" class="w-4 h-4 text-indigo-600"></i>
+        共通メモ・入荷元
+      </h2>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div class="sm:col-span-2">
+          <input type="text" id="common-memo" placeholder="全明細に適用するメモ（例: ○○商事入荷分、納品番号など）" class="w-full text-sm px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none">
+        </div>
+        <!-- プリセットチップ -->
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="text-[11px] text-slate-400">定型:</span>
+          <button type="button" onclick="setCommonMemo('自社工場便')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded border border-slate-300">自社便</button>
+          <button type="button" onclick="setCommonMemo('アスクル入荷')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded border border-slate-300">アスクル</button>
+          <button type="button" onclick="setCommonMemo('モノタロウ入荷')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded border border-slate-300">モノタロウ</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. バーコード読み取り & 高速検索 -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+          <i data-lucide="scan-barcode" class="w-4 h-4 text-indigo-600"></i>
+          バーコード読取 / 物品検索
+        </h2>
+      </div>
+
+      <form id="search-form" onsubmit="event.preventDefault(); handleScanOrSearch();" class="flex gap-2">
+        <div class="relative flex-grow">
+          <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+            <i data-lucide="barcode" class="w-5 h-5"></i>
+          </div>
+          <input type="text" id="barcode-input" placeholder="JAN/バーコード読取 または 物品名（Enterで即追加）" class="w-full text-base pl-10 pr-20 py-3 border-2 border-indigo-200 rounded-xl focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 focus:outline-none font-mono" autocomplete="off" autofocus>
+          <button type="button" onclick="clearInput()" class="absolute inset-y-0 right-10 px-2 flex items-center text-slate-400 hover:text-slate-600">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+          <button type="button" onclick="openCameraScanner()" title="カメラ起動" class="absolute inset-y-0 right-0 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-r-xl border-l border-slate-300 flex items-center justify-center">
+            <i data-lucide="camera" class="w-5 h-5 text-indigo-600"></i>
+          </button>
+        </div>
+        <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-5 rounded-xl shadow-sm transition active:scale-95 flex items-center gap-1">
+          <i data-lucide="search" class="w-5 h-5"></i> 検索
+        </button>
+      </form>
+
+      <!-- 複数候補リスト -->
+      <div id="candidates-box" class="hidden mt-3 border border-indigo-100 bg-indigo-50/50 rounded-xl p-3 max-h-60 overflow-y-auto custom-scrollbar">
+        <div class="text-xs font-bold text-indigo-900 mb-2 flex justify-between">
+          <span>該当する商品候補（選択してください）:</span>
+          <button onclick="closeCandidates()"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <div id="candidates-list" class="space-y-1.5"></div>
+      </div>
+    </div>
+
+    <!-- 3. 入庫明細カートリスト -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+      <div class="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+        <div class="flex items-center gap-2">
+          <i data-lucide="shopping-cart" class="w-5 h-5 text-indigo-600"></i>
+          <h2 class="text-base font-bold text-slate-700">入庫予定リスト</h2>
+          <span id="cart-count-badge" class="bg-indigo-100 text-indigo-800 text-xs font-bold px-2.5 py-0.5 rounded-full">0品目</span>
+        </div>
+        <button type="button" onclick="clearCart()" class="text-xs text-rose-600 hover:text-rose-800 font-semibold flex items-center gap-1">
+          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> 全てクリア
+        </button>
+      </div>
+
+      <!-- リスト本文 -->
+      <div id="cart-items-container" class="p-3 sm:p-4 space-y-3 min-h-[140px]">
+        <div id="cart-empty" class="py-10 text-center text-slate-400 flex flex-col items-center justify-center gap-2">
+          <i data-lucide="inbox" class="w-10 h-10 text-slate-300 stroke-[1.2]"></i>
+          <p class="text-sm">バーコードをスキャンして入庫商品を追加してください</p>
+        </div>
+      </div>
+
+      <!-- サマリー -->
+      <div class="p-4 bg-slate-50 border-t border-slate-200 flex justify-between items-center text-sm">
+        <span class="text-slate-500">合計入庫予定数:</span>
+        <span class="text-lg font-bold text-indigo-900"><span id="total-qty">0</span> 点</span>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- 下部固定送信バー -->
+  <div class="fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur border-t border-slate-200 p-3 z-20 shadow-lg">
+    <div class="max-w-5xl mx-auto flex items-center justify-between gap-4">
+      <div class="text-xs text-slate-500 hidden sm:block">
+        入庫登録を実行すると、zaicoの在庫履歴および現在庫が更新されます。
+      </div>
+      <button type="button" id="submit-all-btn" onclick="submitBatch()" class="w-full sm:w-auto min-w-[260px] bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 px-6 rounded-xl text-base shadow-md transition active:scale-95 flex items-center justify-center gap-2">
+        <i data-lucide="check-circle-2" class="w-5 h-5"></i> まとめてzaicoに入庫する
+      </button>
+    </div>
+  </div>
+
+  <!-- カメラモーダル -->
+  <div id="camera-modal" class="fixed inset-0 bg-black/80 z-50 hidden flex flex-col items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full overflow-hidden shadow-2xl">
+      <div class="p-3 bg-slate-900 text-white flex justify-between items-center">
+        <span class="text-sm font-bold flex items-center gap-1.5"><i data-lucide="camera" class="w-4 h-4 text-emerald-400"></i> バーコード読取</span>
+        <button type="button" onclick="closeCameraScanner()" class="text-slate-300 hover:text-white"><i data-lucide="x" class="w-6 h-6"></i></button>
+      </div>
+      <div class="p-2 bg-black flex justify-center items-center min-h-[250px]">
+        <div id="reader" class="w-full"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 送信中プログレスモーダル -->
+  <div id="progress-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl p-6 max-w-sm w-full text-center shadow-2xl space-y-4">
+      <div class="w-12 h-12 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin mx-auto"></div>
+      <h3 class="text-base font-bold text-slate-800">zaicoへ送信中</h3>
+      <p id="progress-text" class="text-sm text-indigo-600 font-bold">1 / 5 件 処理中...</p>
+      <div class="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
+        <div id="progress-bar" class="bg-indigo-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ==========================================
+    // 社内共通設定
+    // ==========================================
+    // ※社内環境に合わせて既存の Functions URL を設定してください
+    const ZC_IN_URL   = "https://us-central1-YOUR_PROJECT.cloudfunctions.net/zaicoIn";   // 既存の入庫関数
+    const ZC_SHOP_URL = "https://us-central1-YOUR_PROJECT.cloudfunctions.net/zaicoShop"; // 既存の直接書換関数
+
+    // Firebase 初期化設定（既存アプリと同じ構成）
+    const firebaseConfig = {
+      apiKey: "AIzaSy...",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT.appspot.com",
+    };
+
+    if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+    const auth = firebase.auth();
+    const db = firebase.firestore();
+
+    let currentUser = null;
+    let cachedItems = [];
+    let isCacheLoaded = false;
+    let cart = [];
+    let html5Scanner = null;
+
+    // ==========================================
+    // 既存アプリ共通通信関数 (zcPost)
+    // ==========================================
+    async function zcPost(url, body) {
+      if (!currentUser) throw new Error("ログインしてください");
+      const idToken = await currentUser.getIdToken();
+      let res, data;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+          body: JSON.stringify(body)
+        });
+      } catch (e) {
+        throw new Error('zaicoの関数につながりませんでした（ネットワークを確認してください）');
+      }
+      try {
+        data = await res.json();
+      } catch (e) {
+        throw new Error(`関数から正しい返事がありませんでした（${res.status}）`);
+      }
+      return data;
+    }
+
+    // ビープ音
+    function beep(success = true) {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.frequency.setValueAtTime(success ? 1760 : 320, ctx.currentTime);
+        gain.gain.setValueAtTime(0.1, ctx.currentTime);
+        osc.start();
+        osc.stop(ctx.currentTime + (success ? 0.08 : 0.2));
+      } catch (e) {}
+    }
+
+    // ==========================================
+    // 初期化 (Auth 監視 & ZaicoCache ロード)
+    // ==========================================
+    document.addEventListener("DOMContentLoaded", () => {
+      lucide.createIcons();
+
+      // Auth 状態監視
+      auth.onAuthStateChanged(user => {
+        currentUser = user;
+        const userBadge = document.getElementById("user-badge");
+        const loginBar = document.getElementById("login-bar");
+        if (user) {
+          userBadge.textContent = user.displayName || user.email;
+          userBadge.classList.remove("hidden");
+          loginBar.classList.add("hidden");
+        } else {
+          userBadge.classList.add("hidden");
+          loginBar.classList.remove("hidden");
+        }
+      });
+
+      // キャッシュ読み込み
+      loadCache();
+    });
+
+    function signInGoogle() {
+      const provider = new firebase.auth.GoogleAuthProvider();
+      auth.signInWithPopup(provider).catch(e => alert(e.message));
+    }
+
+    async function loadCache() {
+      const badge = document.getElementById("cache-badge");
+      try {
+        const cacheRef = db.collection("zaico_inventory_cache").doc("current");
+        const [metaSnap, partsSnap] = await Promise.all([
+          cacheRef.get(),
+          cacheRef.collection("parts").get()
+        ]);
+        if (!metaSnap.exists) throw new Error("キャッシュメタデータなし");
+
+        const meta = metaSnap.data();
+        const base = ZaicoCache.join(meta, partsSnap.docs.map(d => d.data()));
+        if (!base) throw new Error("キャッシュ復元失敗");
+
+        const patchesSnap = await cacheRef.collection("patches").get();
+        const patchesMap = new Map();
+        patchesSnap.forEach(d => patchesMap.set(d.id, d.data()));
+
+        cachedItems = ZaicoCache.applyPatches(base, patchesMap, meta);
+        isCacheLoaded = true;
+
+        badge.className = "inline-flex items-center gap-1 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2.5 py-1 rounded-full font-medium";
+        badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> キャッシュ同期済 (${cachedItems.length.toLocaleString()}件)`;
+      } catch (err) {
+        console.error(err);
+        badge.className = "inline-flex items-center gap-1 bg-rose-500/20 text-rose-300 border border-rose-500/40 px-2.5 py-1 rounded-full font-medium";
+        badge.innerHTML = `<span>キャッシュ取得失敗</span>`;
+      }
+    }
+
+    // ==========================================
+    // 検索・スキャン
+    // ==========================================
+    function clearInput() {
+      const inp = document.getElementById("barcode-input");
+      inp.value = "";
+      inp.focus();
+    }
+
+    function setCommonMemo(val) {
+      document.getElementById("common-memo").value = val;
+    }
+
+    function handleScanOrSearch() {
+      const inp = document.getElementById("barcode-input");
+      const q = inp.value.trim();
+      if (!q) return;
+
+      if (!isCacheLoaded) {
+        alert("zaicoの在庫データを読み込み中です。少々お待ちください。");
+        return;
+      }
+
+      const qUpper = q.toUpperCase();
+      // 1. バーコード/JAN完全一致
+      let matches = cachedItems.filter(x => x.code && String(x.code).toUpperCase() === qUpper);
+
+      // 2. なければ物品名部分一致
+      if (matches.length === 0) {
+        matches = cachedItems.filter(x => x.title && String(x.title).toUpperCase().includes(qUpper));
+      }
+
+      if (matches.length === 0) {
+        beep(false);
+        alert(`「${q}」に該当する商品は見つかりませんでした。`);
+      } else if (matches.length === 1) {
+        beep(true);
+        addToCart(matches[0]);
+        clearInput();
+      } else {
+        beep(true);
+        showCandidates(matches);
+      }
+    }
+
+    function showCandidates(items) {
+      const box = document.getElementById("candidates-box");
+      const list = document.getElementById("candidates-list");
+      list.innerHTML = "";
+      box.classList.remove("hidden");
+
+      items.slice(0, 10).forEach(x => {
+        const img = ZaicoCache.imageOf(x);
+        const q0 = ZaicoCache.quantityOf(x) ?? 0;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "w-full text-left p-2 bg-white hover:bg-indigo-50 border border-slate-200 rounded-lg flex items-center justify-between text-xs transition";
+        btn.innerHTML = `
+          <div class="flex items-center gap-2 overflow-hidden">
+            ${img ? `<img src="${img}" class="w-9 h-9 object-cover rounded border flex-shrink-0">` : `<div class="w-9 h-9 bg-slate-100 rounded border flex items-center justify-center flex-shrink-0"><i data-lucide="package" class="w-4 h-4 text-slate-400"></i></div>`}
+            <div class="truncate">
+              <p class="font-bold text-slate-800 text-sm truncate">${escapeHtml(x.title)}</p>
+              <p class="text-slate-500 font-mono mt-0.5 truncate">JAN: ${escapeHtml(x.code || "-")}</p>
+            </div>
+          </div>
+          <div class="text-right flex-shrink-0 ml-2">
+            <span class="text-slate-500">現在庫:</span>
+            <span class="font-bold text-indigo-700">${q0} ${escapeHtml(x.unit || "")}</span>
+          </div>
+        `;
+        btn.onclick = () => {
+          addToCart(x);
+          closeCandidates();
+          clearInput();
+        };
+        list.appendChild(btn);
+      });
+      lucide.createIcons();
+    }
+
+    function closeCandidates() {
+      document.getElementById("candidates-box").classList.add("hidden");
+    }
+
+    // ==========================================
+    // カート管理
+    // ==========================================
+    function addToCart(x) {
+      const q0 = ZaicoCache.quantityOf(x) ?? 0;
+      const exist = cart.find(i => i.id === x.id);
+
+      if (exist) {
+        exist.qty += 1;
+      } else {
+        cart.unshift({
+          uid: 'c_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+          id: x.id,
+          rawItem: x,
+          title: x.title,
+          code: x.code,
+          image: ZaicoCache.imageOf(x),
+          currentQty: q0,
+          unit: x.unit || "個",
+          qty: 1,
+          memo: ""
+        });
+      }
+      renderCart();
+    }
+
+    function updateQty(uid, delta) {
+      const item = cart.find(i => i.uid === uid);
+      if (item && item.qty + delta > 0) {
+        item.qty += delta;
+        renderCart();
+      }
+    }
+
+    function setQty(uid, val) {
+      const item = cart.find(i => i.uid === uid);
+      const n = parseFloat(val);
+      if (item && !isNaN(n) && n > 0) {
+        item.qty = n;
+        renderCart();
+      }
+    }
+
+    function setItemMemo(uid, val) {
+      const item = cart.find(i => i.uid === uid);
+      if (item) item.memo = val;
+    }
+
+    function removeItem(uid) {
+      cart = cart.filter(i => i.uid !== uid);
+      renderCart();
+    }
+
+    function clearCart() {
+      if (cart.length === 0) return;
+      if (confirm("入庫リストを全てクリアしますか？")) {
+        cart = [];
+        renderCart();
+      }
+    }
+
+    function renderCart() {
+      const container = document.getElementById("cart-items-container");
+      const empty = document.getElementById("cart-empty");
+      const badge = document.getElementById("cart-count-badge");
+      const totalQtyEl = document.getElementById("total-qty");
+
+      badge.textContent = `${cart.length}品目`;
+
+      if (cart.length === 0) {
+        container.innerHTML = "";
+        container.appendChild(empty);
+        empty.classList.remove("hidden");
+        totalQtyEl.textContent = "0";
+        return;
+      }
+
+      container.innerHTML = "";
+      let sum = 0;
+
+      cart.forEach(item => {
+        sum += item.qty;
+        const row = document.createElement("div");
+        row.className = "p-3 rounded-xl border border-slate-200 bg-white shadow-sm space-y-2";
+        row.innerHTML = `
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-start gap-2.5 overflow-hidden">
+              ${item.image ? `<img src="${item.image}" class="w-12 h-12 object-cover rounded-lg border flex-shrink-0">` : `<div class="w-12 h-12 bg-slate-100 rounded-lg border flex items-center justify-center flex-shrink-0"><i data-lucide="package" class="w-6 h-6 text-slate-400"></i></div>`}
+              <div class="truncate">
+                <p class="font-bold text-slate-800 text-sm truncate">${escapeHtml(item.title)}</p>
+                <div class="flex items-center gap-2 text-xs text-slate-500 font-mono mt-0.5">
+                  <span>JAN: ${escapeHtml(item.code || '-')}</span>
+                  <span>現在庫: <b>${item.currentQty}</b> → <b class="text-emerald-700">${item.currentQty + item.qty}</b></span>
+                </div>
+              </div>
+            </div>
+            <button onclick="removeItem('${item.uid}')" class="text-slate-400 hover:text-rose-600 p-1"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-2 border-t border-slate-100 items-center">
+            <div class="sm:col-span-5 flex items-center gap-1">
+              <span class="text-xs font-bold text-slate-600 mr-1">入庫数:</span>
+              <button onclick="updateQty('${item.uid}', -1)" class="w-8 h-8 rounded bg-slate-100 hover:bg-slate-200 font-bold border">-</button>
+              <input type="number" min="1" value="${item.qty}" onchange="setQty('${item.uid}', this.value)" class="w-16 h-8 text-center font-bold border rounded">
+              <button onclick="updateQty('${item.uid}', 1)" class="w-8 h-8 rounded bg-slate-100 hover:bg-slate-200 font-bold border">+</button>
+              <span class="text-xs text-slate-500 ml-1">${escapeHtml(item.unit)}</span>
+            </div>
+            <div class="sm:col-span-7 flex items-center gap-1">
+              <span class="text-xs font-bold text-slate-600 min-w-[36px]">メモ:</span>
+              <input type="text" placeholder="個別メモ（空欄なら共通メモを適用）" value="${escapeHtml(item.memo)}" oninput="setItemMemo('${item.uid}', this.value)" class="w-full text-xs px-2 py-1.5 border rounded">
+            </div>
+          </div>
+        `;
+        container.appendChild(row);
+      });
+
+      totalQtyEl.textContent = sum.toLocaleString();
+      lucide.createIcons();
+    }
+
+    // ==========================================
+    // 既存 ZC_IN_URL へまとめて入庫送信
+    // ==========================================
+    async function submitBatch() {
+      if (cart.length === 0) {
+        alert("入庫リストに商品がありません。");
+        return;
+      }
+      if (!currentUser) {
+        alert("zaicoへの入庫にはGoogleログインが必要です。");
+        signInGoogle();
+        return;
+      }
+
+      const commonMemo = document.getElementById("common-memo").value.trim();
+      const msg = `【入庫登録の確認】\n\n・合計品目: ${cart.length}件\n・共通メモ: ${commonMemo || '（なし）'}\n\nzaicoに入庫を実行しますか？`;
+      if (!confirm(msg)) return;
+
+      const modal = document.getElementById("progress-modal");
+      const pText = document.getElementById("progress-text");
+      const pBar = document.getElementById("progress-bar");
+      modal.classList.remove("hidden");
+
+      let successUids = [];
+      let errors = [];
+
+      for (let i = 0; i < cart.length; i++) {
+        const item = cart[i];
+        pText.textContent = `${i + 1} / ${cart.length} 件 処理中...「${item.title.substring(0, 10)}」`;
+        pBar.style.width = `${Math.round(((i + 1) / cart.length) * 100)}%`;
+
+        const memoToSend = item.memo || commonMemo;
+
+        try {
+          // 既存の社内関数を呼び出し
+          const d = await zcPost(ZC_IN_URL, {
+            mode: 'add',
+            inventoryId: item.id,
+            quantity: item.qty,
+            expectQuantity: item.currentQty,
+            memo: memoToSend
+          });
+
+          if (d.conflict && d.currentQuantity != null) {
+            // 競合エラー：他の人が在庫数を更新していた場合
+            item.currentQty = d.currentQuantity;
+            errors.push(`【${item.title}】在庫の競合が発生しました（最新在庫: ${d.currentQuantity}）。もう一度確認してください。`);
+            continue;
+          }
+
+          if (d.purchaseFailed) {
+            // 入庫記録が作れなかった場合のフォールバック（直接書き換え）
+            const useDirect = confirm(`【${item.title}】入庫履歴の作成に失敗しました。\n\n直接在庫数を ${item.currentQty} → ${item.currentQty + item.qty} に書き換えますか？`);
+            if (useDirect) {
+              const u = await zcPost(ZC_SHOP_URL, {
+                inventoryId: item.id,
+                quantity: item.currentQty + item.qty,
+                expectQuantity: item.currentQty
+              });
+              if (!u.success) throw new Error(u.error || "直接書き換えに失敗");
+              successUids.push(item.uid);
+            } else {
+              errors.push(`【${item.title}】入庫をスキップしました`);
+            }
+            continue;
+          }
+
+          if (!d.success) {
+            throw new Error(d.error || "入庫できませんでした");
+          }
+
+          // 成功
+          successUids.push(item.uid);
+
+        } catch (err) {
+          console.error(err);
+          errors.push(`【${item.title}】${err.message}`);
+        }
+      }
+
+      modal.classList.add("hidden");
+
+      // 成功した明細をリストから除外
+      cart = cart.filter(i => !successUids.includes(i.uid));
+      renderCart();
+
+      if (errors.length === 0) {
+        beep(true);
+        alert(`✅ 全ての入庫登録（${successUids.length}件）が正常に完了しました！`);
+      } else {
+        beep(false);
+        alert(`【完了: ${successUids.length}件 / エラー: ${errors.length}件】\n\nエラーが発生した明細のみリストに残しています:\n\n` + errors.join("\n"));
+      }
+    }
+
+    // ==========================================
+    // カメラ
+    // ==========================================
+    function openCameraScanner() {
+      document.getElementById("camera-modal").classList.remove("hidden");
+      html5Scanner = new Html5Qrcode("reader");
+      html5Scanner.start(
+        { facingMode: "environment" },
+        { fps: 15, qrbox: { width: 250, height: 180 } },
+        (txt) => {
+          closeCameraScanner();
+          document.getElementById("barcode-input").value = txt;
+          handleScanOrSearch();
+        },
+        () => {}
+      ).catch(() => {
+        alert("カメラの起動に失敗しました");
+        closeCameraScanner();
+      });
+    }
+
+    function closeCameraScanner() {
+      if (html5Scanner) {
+        html5Scanner.stop().then(() => { html5Scanner.clear(); html5Scanner = null; });
+      }
+      document.getElementById("camera-modal").classList.add("hidden");
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str).replace(/[&<>'"]/g, tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag));
+    }
+  </script>
+</body>
+</html>
