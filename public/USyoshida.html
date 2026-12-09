@@ -3506,8 +3506,12 @@ $('#btnRobotWrite').onclick = async () => {
     let done = 0; const nf = [];
     for (const part of chunk(updates, 100)) {
       const j = await gas('write', { updates: part.map(u => ({ no:u.no, rowNumber:u.rowNumber, fields:u.fields })) });
-      done += j.updated; nf.push(...j.notFound);
-      await batchSetAll(part.map(u => [ordersCol().doc(String(u.no)), { robotStatus:u._x.status, robotMessage:u._x.msg, robotAt:serverTs(), procOrderId:oidOf(u._x.orderNo), procKey:u._key || oidOf(u._x.orderNo) }])).catch(e => console.warn(e));
+      done += j.updated; nf.push(...(j.notFound || []));
+      const notFoundSet = new Set((j.notFound || []).map(no => String(no)));
+      const okPart = part.filter(u => !notFoundSet.has(String(u.no)));
+      if (okPart.length) {
+        await batchSetAll(okPart.map(u => [ordersCol().doc(String(u.no)), { robotStatus:u._x.status, robotMessage:u._x.msg, robotAt:serverTs(), procOrderId:oidOf(u._x.orderNo), procKey:u._key || oidOf(u._x.orderNo) }])).catch(e => console.warn(e));
+      }
     }
     toast(done+'件をシートに反映しました'+(nf.length ? ' ／ シートで見つからなかったNo.：'+nf.join('、') : ''), nf.length ? 8000 : 3200);
   }catch(e){ toast(e.message, 6000); }
@@ -3616,14 +3620,17 @@ function ensureFixed(){
 }
 $('#reportDate').value = todayStr();
 $('#btnReportMake').onclick = async () => {
-  if (!robotPlan || !robotPlan.length) { toast('先にRobot-inの受注反映履歴を貼り付けて「読み取る」を押してください', 5000); return; }
+  if (!robotPlan || !robotPlan.length) {
+    if (!confirm('Robot-inの履歴が読み取られていません。\nこの日の出荷分をすべて「連携不可」として報告文を作りますか？')) return;
+  }
   const date = $('#reportDate').value;
   if (!date) { toast('出荷日を選んでください'); return; }
   const btn = $('#btnReportMake'); btn.disabled = true;
   try{
-    const inRobot = new Set(robotPlan.map(x => x.orderNo));
+    const list = robotPlan || [];
+    const inRobot = new Set(list.map(x => x.orderNo));
     // Robot-inの履歴には他のストアの注文も入っているので、このシートの注文（No.が見つかったもの）だけを報告する
-    const failed = robotPlan.filter(x => x.status !== '成功' && x.orders && x.orders.length).map(x => x.orderNo);
+    const failed = list.filter(x => x.status !== '成功' && x.orders && x.orders.length).map(x => x.orderNo);
     // この出荷日にアプリで出荷日を入れた注文のうち、Robot-inの履歴に出てこなかったもの
     const snap = await ordersCol().where('shippedAt','==',date).get();
     const notLinked = [];
