@@ -655,7 +655,7 @@ function compareShelfText(a, b) {
   if (!sa && sb) return 1;
   if (sa && !sb) return -1;
   if (!sa && !sb) return 0;
-  return sa.localeCompare(sb, 'ja', { numeric: true, sensitivity: 'base' });
+  return -sa.localeCompare(sb, 'ja', { numeric: true, sensitivity: 'base' });
 }
 
 function compareShelfLists(a, b) {

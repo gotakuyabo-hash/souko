@@ -14,10 +14,12 @@ test('shipping format exposes an explicit received-date sort', () => {
 });
 
 test('shipping format standard sort uses delivery, shelf, and received-date priorities', () => {
-  assert.match(html, /標準順（配送種別・棚番・受注日時）/);
+  assert.match(html, /<button[^>]*id="sortStandard"[^>]*type="button"[^>]*>標準順（配送種別・棚番降順・受注日時）<\/button>/);
   assert.match(source, /getCompanyRank\(a\.shipType\)/);
   assert.match(source, /compareShelfLists\(a\.shelfKeys,\s*b\.shelfKeys\)/);
   assert.match(source, /a\.orderDateMs \?\? Infinity/);
+  assert.match(source, /if \(!sa && sb\) return 1;/);
+  assert.match(source, /return -sa\.localeCompare\(sb, 'ja', \{ numeric: true, sensitivity: 'base' \}\);/);
 });
 
 test('shipping format fixes shelf keys, QR compacting, and popup timing', () => {
