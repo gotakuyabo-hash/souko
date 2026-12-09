@@ -63,6 +63,14 @@ test('restoring packed items fills every quantity back to complete', () => {
   assert.equal(window.PackQr.restorePackedItems(items), false);
 });
 
+test('resetting a packing sheet also removes the shared done record', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/pack.html'), 'utf8');
+  assert.match(source, /\$\(\'resetBtn\'\)\.onclick\s*=\s*async\s*\(\)\s*=>/);
+  assert.match(source, /\{ done: \{ \[k\]: deleteField\(\) \} \}/);
+  assert.match(source, /state\.doneWritten\s*=\s*''/);
+  assert.match(source, /delete PROG\.done\[k\]/);
+});
+
 test('Shopee labels accept TWN OrderID and SPX tracking numbers', () => {
   const window = loadWindowScript('pack-qr.js');
 
