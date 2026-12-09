@@ -331,6 +331,8 @@ window.resetAllData = () => {
   if (enBlock) { enBlock.innerHTML = ''; enBlock.classList.add('hidden'); }
   if (jpBlock) { jpBlock.innerHTML = ''; jpBlock.classList.add('hidden'); }
   if (checkEmpty) checkEmpty.classList.remove('hidden');
+   const zaicoNextNote = document.getElementById('zaicoNextNote');
+  if (zaicoNextNote) zaicoNextNote.innerHTML = '';
   updateAccumulatedData(false);
   toast('リセットしました');
 };
