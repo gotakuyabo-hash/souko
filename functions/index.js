@@ -2007,6 +2007,12 @@ exports.checkshipments = onCall(
         }
 
         const sagawaNo = toSagawaNo(inputOrderNo);
+          const yamatoShortKey =
+          inputOrderNo.length > 20 ? toOrderKey(inputOrderNo.slice(0, 20)) : "";
+
+        const candidates = Array.from(
+          new Set([key, sagawaNo, yamatoShortKey].filter(Boolean))
+        );
         const candidates = Array.from(new Set([key, sagawaNo].filter(Boolean)));
 
         const snap = await db
