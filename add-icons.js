@@ -31,6 +31,74 @@ while ((m = re.exec(portal))) ICONS[m[2]] = m[1];
 
 const tag = e => '<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>' + e + '</text></svg>">';
 
+// 画面全体のダークモード切替（端末ごとに設定を覚える）
+const THEME = `<!--portal-theme-->
+<button type="button" id="portal-theme" title="ダークモード切替" aria-label="ダークモード切替">🌙</button>
+<style>
+html[data-portal-theme="dark"]{color-scheme:dark}
+html[data-portal-theme="light"]{color-scheme:light}
+#portal-theme{position:fixed;right:12px;bottom:12px;z-index:2147483001;
+ width:44px;height:44px;border-radius:50%;border:1px solid rgba(127,127,127,.45);
+ background:#fff;color:#1b2433;box-shadow:0 3px 12px rgba(0,0,0,.22);
+ font-size:20px;line-height:1;display:flex;align-items:center;justify-content:center;
+ cursor:pointer;-webkit-tap-highlight-color:transparent}
+html[data-portal-theme="dark"] #portal-theme{background:#263243;color:#fff;border-color:#526176}
+html[data-portal-theme="dark"] body{background:#0f172a!important;color:#e5e7eb!important}
+html[data-portal-theme="light"] body{background:#f8fafc!important;color:#1e293b!important}
+html[data-portal-theme="dark"] :not(svg):not(canvas):not(img):not(video){scrollbar-color:#64748b #1e293b}
+html[data-portal-theme="dark"] .sheet,
+html[data-portal-theme="dark"] .login,
+html[data-portal-theme="dark"] .seller,
+html[data-portal-theme="dark"] .lz-box,
+html[data-portal-theme="dark"] .tbl,
+html[data-portal-theme="dark"] .lot,
+html[data-portal-theme="dark"] .item,
+html[data-portal-theme="dark"] .tab,
+html[data-portal-theme="dark"] .btn,
+html[data-portal-theme="dark"] .chip,
+html[data-portal-theme="dark"] .seg,
+html[data-portal-theme="dark"] .search,
+html[data-portal-theme="dark"] .month,
+html[data-portal-theme="dark"] .modal,
+html[data-portal-theme="dark"] .card{background:#1e293b!important;color:#e5e7eb!important;border-color:#475569!important}
+html[data-portal-theme="dark"] input,
+html[data-portal-theme="dark"] textarea,
+html[data-portal-theme="dark"] select{background:#162033!important;color:#e5e7eb!important;border-color:#475569!important}
+html[data-portal-theme="dark"] table,
+html[data-portal-theme="dark"] th,
+html[data-portal-theme="dark"] td,
+html[data-portal-theme="dark"] dl,
+html[data-portal-theme="dark"] dt,
+html[data-portal-theme="dark"] dd{border-color:#475569!important}
+html[data-portal-theme="dark"] a:not(#portal-back):not(#portal-theme){color:#93c5fd}
+html[data-portal-theme="dark"] .app-icon{background:rgba(30,41,59,.92)!important;border-color:#475569!important}
+@media print{#portal-theme{display:none!important}}
+</style>
+<script>
+(function(){
+  var root=document.documentElement,b=document.getElementById('portal-theme');
+  var key='portal_theme';
+  var saved=null; try{saved=localStorage.getItem(key);}catch(e){}
+  var theme=saved||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+  root.setAttribute('data-portal-theme',theme);
+  if(b){b.textContent=theme==='dark'?'☀️':'🌙';b.setAttribute('aria-label',theme==='dark'?'ライトモード':'ダークモード');}
+  if(b)b.addEventListener('click',function(){
+    theme=root.getAttribute('data-portal-theme')==='dark'?'light':'dark';
+    root.setAttribute('data-portal-theme',theme);
+    b.textContent=theme==='dark'?'☀️':'🌙';
+    b.setAttribute('aria-label',theme==='dark'?'ライトモード':'ダークモード');
+    try{localStorage.setItem(key,theme);}catch(e){}
+  });
+})();
+</script>
+<!--/portal-theme-->`;
+
+const injectTheme = s => {
+  s = s.replace(/<!--portal-theme-->[\s\S]*?<!--\/portal-theme-->\n?/g, '');
+  if (/<\/body>/i.test(s)) return s.replace(/<\/body>(?![\s\S]*<\/body>)/i, THEME + '\n</body>');
+  return s + '\n' + THEME;
+};
+
 // 左はしの🏠つまみ。押すとポータルへ。上下に動かせる（位置はアプリごとに覚える）
 const BACK = top => `<!--portal-back-->
 <a href="/" id="portal-back" draggable="false" title="ポータルに戻る（上下に動かせます）" aria-label="ポータルに戻る" style="--pb-top:${top}%">🏠</a>
@@ -82,6 +150,10 @@ const BACK = top => `<!--portal-back-->
 
 const versions = {};   // Firebaseのバージョン → そのバージョンを使っているファイル
 
+// ポータル自身にもダークモード切替を入れる
+const portalPath = path.join(DIR, 'index.html');
+fs.writeFileSync(portalPath, injectTheme(fs.readFileSync(portalPath, 'utf8')));
+
 for (const [file, emoji] of Object.entries(ICONS)) {
   if (file === 'index.html') continue; // ポータル自身は除く
   // ポータルのリンク名と実際のファイル名が少し違うとき（chat-reply.html → chatreply.html など）も探す
@@ -105,8 +177,16 @@ for (const [file, emoji] of Object.entries(ICONS)) {
     else s += '\n' + BACK(top);
     console.log('OK ' + emoji + ' ' + real);
   }
+  s = injectTheme(s);
   fs.writeFileSync(p, s);
   (s.match(/firebasejs\/(\d+\.\d+\.\d+)/g) || []).forEach(x => { const v = x.split('/')[1]; (versions[v] = versions[v] || new Set()).add(real); });
+}
+
+// ポータルの一覧に載っていないHTMLにも、共通の切替を入れる
+for (const name of fs.readdirSync(DIR)) {
+  if (!name.toLowerCase().endsWith('.html') || name === 'index.html') continue;
+  const p = path.join(DIR, name);
+  fs.writeFileSync(p, injectTheme(fs.readFileSync(p, 'utf8')));
 }
 
 // Firebaseのバージョンがそろっているか（そろっていなくてもデプロイは続ける）
