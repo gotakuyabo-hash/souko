@@ -421,6 +421,31 @@
     } catch (_) {}
   }
 
+    async function mergeLatestMorningDoc(docs) {
+      try {
+        const today = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Tokyo",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit"
+        }).format(new Date()).replaceAll("/", "-");
+        const res = await fetch(`${GAS_WEBAPP_URL}?action=latest_morning&date=${encodeURIComponent(today)}`);
+        if (!res.ok) return docs;
+        const json = await res.json();
+        const docUrl = String(json?.docUrl || "");
+        const match = docUrl.match(/\/document\/d\/([a-zA-Z0-9_-]+)/);
+        const id = match ? match[1] : "";
+        if (!json?.ok || !id) return docs;
+        if (docs.some(doc => doc.id === id)) return docs;
+
+        const data = json.data || {};
+        const title = String(data.title || data.id || `朝礼_${today.replaceAll("-", "")}`);
+        return [{ id, title }, ...docs];
+      } catch (_) {
+        return docs;
+      }
+    }
+
   async function fetchJson(url, cacheKey) {
   console.log('GAS通信開始:', url);
   const startTime = Date.now();
@@ -452,10 +477,10 @@
     const cacheKey = "meeting:doc-list";
     const cached = getCachedJson(cacheKey);
     if (cached?.ok && cached.docs?.length) {
-      availableDocs = cached.docs;
-      renderDocOptions(cached.docs);
+      availableDocs = await mergeLatestMorningDoc(cached.docs);
+      renderDocOptions(availableDocs);
       ensureRequestedDocOption();
-      selectDoc(requestedDocId || cached.docs[0].id);
+      selectDoc(requestedDocId || availableDocs[0].id);
     }
     try {
       const json = await fetchJson(`${GAS_WEBAPP_URL}?action=list`, cacheKey);
@@ -463,11 +488,14 @@
 
       docSelect.innerHTML = "";
       if (!json.docs || json.docs.length === 0) {
-        docSelect.innerHTML = '<option value="">Google Docが見つかりません</option>';
-        return;
+        availableDocs = await mergeLatestMorningDoc([]);
+        if (availableDocs.length === 0) {
+          docSelect.innerHTML = '<option value="">Google Docが見つかりません</option>';
+          return;
+        }
       }
-      availableDocs = json.docs;
-      renderDocOptions(json.docs);
+      availableDocs = await mergeLatestMorningDoc(json.docs);
+      renderDocOptions(availableDocs);
       ensureRequestedDocOption();
       await selectDoc(requestedDocId || json.docs[0].id);
     } catch (e) {
