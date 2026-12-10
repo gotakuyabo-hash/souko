@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>議事録＆タスクビューア（Google Doc連携版）</title>
+<title>Google Doc ビューワー</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body {
@@ -55,6 +55,15 @@
     border: none;
     font-size: 15px;
     font-weight: bold;
+    color: #1a252f;
+    background: #fff;
+  }
+  .doc-search {
+    flex: 1 1 180px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: none;
+    font-size: 14px;
     color: #1a252f;
     background: #fff;
   }
@@ -292,11 +301,12 @@
 
 <div class="top-bar">
   <div class="top-bar-row">
+    <input type="search" id="doc-search" class="doc-search" placeholder="文書名で検索">
     <select id="doc-select">
-      <option value="">議事録を読み込み中...</option>
+      <option value="">文書を読み込み中...</option>
     </select>
-    <button type="button" class="btn-top primary" id="btn-reload">🔄 再読込</button>
-    <a href="#" target="_blank" rel="noopener" class="btn-top" id="btn-open-doc" style="display:none;">📄 Docを開く</a>
+    <button type="button" class="btn-top primary" id="btn-reload">再読込</button>
+    <a href="#" target="_blank" rel="noopener" class="btn-top" id="btn-open-doc" style="display:none;">Docを開く</a>
   </div>
   <div class="doc-meta" id="doc-meta" style="display:none;">
     <span class="meta-label">日時</span>
@@ -326,7 +336,7 @@
 </div>
 
 <div id="content-area">
-  <div class="empty-state">Google Docの議事録を選択してください</div>
+  <div class="empty-state">表示するGoogle Docを選択してください</div>
 </div>
 
 <datalist id="staff-candidates">
@@ -370,12 +380,14 @@
   let currentFilter = "all";
   let currentAssigneeFilter = "all";
   let unsubscribeSnap = null;
+  let availableDocs = [];
 
   const docSelect = document.getElementById("doc-select");
   const assigneeFilterEl = document.getElementById("assignee-filter");
   const contentArea = document.getElementById("content-area");
   const syncStatusEl = document.getElementById("sync-status");
   const openDocBtn = document.getElementById("btn-open-doc");
+  const docSearchEl = document.getElementById("doc-search");
 
   async function loadDocList() {
     docSelect.innerHTML = '<option value="">一覧を読み込み中...</option>';
@@ -386,15 +398,11 @@
 
       docSelect.innerHTML = "";
       if (!json.docs || json.docs.length === 0) {
-        docSelect.innerHTML = '<option value="">議事録Docが見つかりません</option>';
+        docSelect.innerHTML = '<option value="">Google Docが見つかりません</option>';
         return;
       }
-      json.docs.forEach(d => {
-        const opt = document.createElement("option");
-        opt.value = d.id;
-        opt.textContent = d.title;
-        docSelect.appendChild(opt);
-      });
+      availableDocs = json.docs;
+      renderDocOptions(json.docs);
       await selectDoc(json.docs[0].id);
     } catch (e) {
       console.error(e);
@@ -403,12 +411,26 @@
     }
   }
 
+  function renderDocOptions(docs) {
+    docSelect.innerHTML = "";
+    if (!docs || docs.length === 0) {
+      docSelect.innerHTML = '<option value="">該当する文書がありません</option>';
+      return;
+    }
+    docs.forEach(d => {
+        const opt = document.createElement("option");
+        opt.value = d.id;
+        opt.textContent = d.title;
+        docSelect.appendChild(opt);
+    });
+  }
+
   async function selectDoc(docId) {
     if (!docId) return;
     currentDocId = docId;
     openDocBtn.style.display = "inline-block";
     openDocBtn.href = `https://docs.google.com/document/d/${docId}/edit`;
-    contentArea.innerHTML = '<div class="empty-state">議事録データを解析中...</div>';
+    contentArea.innerHTML = '<div class="empty-state">文書データを解析中...</div>';
     syncStatusEl.textContent = "Doc読込中...";
 
     try {
@@ -434,7 +456,7 @@
       });
     } catch (e) {
       console.error(e);
-      contentArea.innerHTML = `<div class="empty-state">議事録の読み込みに失敗しました：<br>${e.message}</div>`;
+      contentArea.innerHTML = `<div class="empty-state">文書の読み込みに失敗しました：<br>${e.message}</div>`;
     }
   }
 
@@ -765,6 +787,13 @@
 
   docSelect.addEventListener("change", () => selectDoc(docSelect.value));
   document.getElementById("btn-reload").addEventListener("click", () => selectDoc(currentDocId));
+  docSearchEl.addEventListener("input", () => {
+    const query = docSearchEl.value.trim().toLocaleLowerCase();
+    const filtered = availableDocs.filter(d =>
+      !query || String(d.title || "").toLocaleLowerCase().includes(query)
+    );
+    renderDocOptions(filtered);
+  });
   assigneeFilterEl.addEventListener("change", () => {
     currentAssigneeFilter = assigneeFilterEl.value;
     updateProgressAndFilter();
