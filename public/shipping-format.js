@@ -533,7 +533,6 @@ const SHIP_TYPE_NAMES = {
   'A': 'ネコポス',
   '7': 'ネコポス（ゆうパケット）',
   '0': '宅急便',
-  '1': 'EAZY',
   '8': '宅急便コンパクト',
   '2': 'コレクト',
   '3': 'クロネコゆうメール',
@@ -3150,7 +3149,11 @@ function initOkiSettings() {
   const sel = document.getElementById('okiInvoiceType');
   const fare = document.getElementById('okiFareNo');
   cb.checked = !!saved.enabled;
-  sel.value = saved.invoiceType || 'auto';
+  sel.value = saved.invoiceType === '1' ? 'auto' : (saved.invoiceType || 'auto');
+  if (saved.invoiceType === '1') {
+    saved.invoiceType = 'auto';
+    try { localStorage.setItem(OKI_KEY, JSON.stringify(saved)); } catch (e) {}
+  }
   fare.value = saved.fareNo || '';
   const onChange = () => {
     try { localStorage.setItem(OKI_KEY, JSON.stringify(getOkiSettings())); } catch (e) {}
@@ -3639,7 +3642,7 @@ function zipsStillLoading() {
 
 /* ---------- 送り状を確認する（英語住所のまとめて確認） ---------- */
 // （状態の変数はファイルの先頭で宣言しています）
-const TYPE_NAMES = { '0': '宅急便', '1': 'EAZY', '8': '宅急便コンパクト', 'A': 'ネコポス', '7': 'ネコポス（ゆうパケット）', '2': 'コレクト', '3': 'クロネコゆうメール', '4': 'タイム', '5': '着払い', '6': '発払い（複数口）', '9': 'コンパクトコレクト' };
+const TYPE_NAMES = { '0': '宅急便', '8': '宅急便コンパクト', 'A': 'ネコポス', '7': 'ネコポス（ゆうパケット）', '2': 'コレクト', '3': 'クロネコゆうメール', '4': 'タイム', '5': '着払い', '6': '発払い（複数口）', '9': 'コンパクトコレクト' };
 function typeName(t) { return TYPE_NAMES[t] || (t ? '種類' + t : '—'); }
 
 function findRowByOrder(rows, oNum) { return rows.find(r => r.some(c => cleanOrderNoNormalized(c) === oNum)); }
@@ -3694,19 +3697,7 @@ function applyTypeOverride(row, oNum, who, warnLines) {
     warnLines.push(`・${who}：ネコポスは日時指定できないため、指定日・時間帯を外しました`);
   }
   while (row.length <= B2.DROP_LOC) row.push('');
-  if (type === '1') {
-    const cool = String(row[B2.COOL] || '').trim();
-    if (cool && cool !== '0') row[B2.COOL] = '0';
-    const rawDrop = String(row[B2.DROP_LOC] || '').trim();
-    if (rawDrop) {
-      const code = /^\d+$/.test(rawDrop) ? rawDrop.padStart(2, '0') : '';
-      if (/^0[0-7]$/.test(code)) row[B2.DROP_LOC] = code;
-      else {
-        row[B2.DROP_LOC] = '';
-        warnLines.push(`・${who}：EAZYの置き場所コード「${rawDrop}」が不正なため空欄にしました`);
-      }
-    }
-  } else if (String(row[B2.DROP_LOC] || '').trim()) {
+  if (String(row[B2.DROP_LOC] || '').trim()) {
     row[B2.DROP_LOC] = '';
   }
 }
@@ -4804,7 +4795,7 @@ function renderCwRequests() {
       const items = (r.items && r.items.length) ? r.items : [];
       const chaku = r.payment === 'chaku' || r.invoiceType === '5';
       const carrier = (r.carrier === 'sagawa' ? '佐川・' + (chaku ? '着払い' : '元払い')
-        : 'ヤマト・' + (chaku ? '着払い' : ({ '0': '発払い', '1': 'EAZY', '8': 'コンパクト', 'A': 'ネコポス' }[r.invoiceType] || '発払い')));
+        : 'ヤマト・' + (chaku ? '着払い' : ({ '0': '発払い', '8': 'コンパクト', 'A': 'ネコポス' }[r.invoiceType] || '発払い')));
       return `<div class="cw-req" ${chaku ? 'style="border-left-color:var(--danger)"' : ''}>
         <div class="cw-req-head">${chaku ? '<span class="badge" style="background:var(--danger);color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:700">着払い</span>' : ''}<b>${escapeHtml(rc.name || '')}${rc.company ? '（' + escapeHtml(rc.company) + '）' : ''}</b>
           <code>${escapeHtml(r.id)}</code><span class="cw-req-meta">${escapeHtml(carrier)}・${escapeHtml(r.shop || '')}・${escapeHtml(r.roomName || '')}・${escapeHtml(r.by || '')}</span></div>
