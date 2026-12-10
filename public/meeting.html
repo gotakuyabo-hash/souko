@@ -389,11 +389,48 @@
   const openDocBtn = document.getElementById("btn-open-doc");
   const docSearchEl = document.getElementById("doc-search");
 
+  const CACHE_TTL_MS = 5 * 60 * 1000;
+  const FETCH_TIMEOUT_MS = 15000;
+
+  function getCachedJson(key) {
+    try {
+      const cached = JSON.parse(sessionStorage.getItem(key));
+      if (cached && Date.now() - cached.savedAt < CACHE_TTL_MS) return cached.value;
+    } catch (_) {}
+    return null;
+  }
+
+  function setCachedJson(key, value) {
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), value }));
+    } catch (_) {}
+  }
+
+  async function fetchJson(url, cacheKey) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      if (cacheKey) setCachedJson(cacheKey, json);
+      return json;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function loadDocList() {
     docSelect.innerHTML = '<option value="">一覧を読み込み中...</option>';
+    const cacheKey = "meeting:doc-list";
+    const cached = getCachedJson(cacheKey);
+    if (cached?.ok && cached.docs?.length) {
+      availableDocs = cached.docs;
+      renderDocOptions(cached.docs);
+      selectDoc(cached.docs[0].id);
+    }
     try {
-      const res = await fetch(`${GAS_WEBAPP_URL}?action=list`);
-      const json = await res.json();
+      const json = await fetchJson(`${GAS_WEBAPP_URL}?action=list`, cacheKey);
       if (!json.ok) throw new Error(json.error || "一覧取得エラー");
 
       docSelect.innerHTML = "";
@@ -433,31 +470,44 @@
     contentArea.innerHTML = '<div class="empty-state">文書データを解析中...</div>';
     syncStatusEl.textContent = "Doc読込中...";
 
+    const cacheKey = `meeting:doc:${docId}`;
+    const cached = getCachedJson(cacheKey);
+    if (cached?.ok && cached.data) {
+      applyDocData(cached.data, docId);
+    }
+
     try {
-      const res = await fetch(`${GAS_WEBAPP_URL}?action=doc&id=${encodeURIComponent(docId)}`);
-      const json = await res.json();
+      const json = await fetchJson(
+        `${GAS_WEBAPP_URL}?action=doc&id=${encodeURIComponent(docId)}`,
+        cacheKey
+      );
       if (!json.ok) throw new Error(json.error || "Doc読込エラー");
-      currentDocData = json.data;
-
-      const metaBox = document.getElementById("doc-meta");
-      metaBox.style.display = "grid";
-      document.getElementById("meta-date").textContent = currentDocData.meta?.date || "未記載";
-      document.getElementById("meta-attendees").textContent = currentDocData.meta?.attendees || "未記載";
-
-      if (unsubscribeSnap) unsubscribeSnap();
-      const ref = doc(db, COLLECTION, docId);
-      unsubscribeSnap = onSnapshot(ref, (snap) => {
-        currentStatus = snap.exists() ? snap.data() : { checked: {}, overrides: {}, custom: [] };
-        currentStatus.checked = currentStatus.checked || {};
-        currentStatus.overrides = currentStatus.overrides || {};
-        currentStatus.custom = currentStatus.custom || [];
-        renderAll();
-        syncStatusEl.textContent = "☁️ クラウド同期済み";
-      });
+      applyDocData(json.data, docId);
     } catch (e) {
       console.error(e);
+      if (cached?.ok && cached.data) return;
       contentArea.innerHTML = `<div class="empty-state">文書の読み込みに失敗しました：<br>${e.message}</div>`;
     }
+  }
+
+  function applyDocData(data, docId) {
+    currentDocData = data;
+
+    const metaBox = document.getElementById("doc-meta");
+    metaBox.style.display = "grid";
+    document.getElementById("meta-date").textContent = currentDocData.meta?.date || "未記載";
+    document.getElementById("meta-attendees").textContent = currentDocData.meta?.attendees || "未記載";
+
+    if (unsubscribeSnap) unsubscribeSnap();
+    const ref = doc(db, COLLECTION, docId);
+    unsubscribeSnap = onSnapshot(ref, (snap) => {
+      currentStatus = snap.exists() ? snap.data() : { checked: {}, overrides: {}, custom: [] };
+      currentStatus.checked = currentStatus.checked || {};
+      currentStatus.overrides = currentStatus.overrides || {};
+      currentStatus.custom = currentStatus.custom || [];
+      renderAll();
+      syncStatusEl.textContent = "☁️ クラウド同期済み";
+    });
   }
 
   async function saveStatusToFirestore() {
