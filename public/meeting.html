@@ -421,31 +421,6 @@
     } catch (_) {}
   }
 
-    async function mergeLatestMorningDoc(docs) {
-      try {
-        const today = new Intl.DateTimeFormat("en-CA", {
-          timeZone: "Asia/Tokyo",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit"
-        }).format(new Date()).replaceAll("/", "-");
-        const res = await fetch(`${GAS_WEBAPP_URL}?action=latest_morning&date=${encodeURIComponent(today)}`);
-        if (!res.ok) return docs;
-        const json = await res.json();
-        const docUrl = String(json?.docUrl || "");
-        const match = docUrl.match(/\/document\/d\/([a-zA-Z0-9_-]+)/);
-        const id = match ? match[1] : "";
-        if (!json?.ok || !id) return docs;
-        if (docs.some(doc => doc.id === id)) return docs;
-
-        const data = json.data || {};
-        const title = String(data.title || data.id || `朝礼_${today.replaceAll("-", "")}`);
-        return [{ id, title }, ...docs];
-      } catch (_) {
-        return docs;
-      }
-    }
-
   async function fetchJson(url, cacheKey) {
   console.log('GAS通信開始:', url);
   const startTime = Date.now();
@@ -477,24 +452,28 @@
     const cacheKey = "meeting:doc-list";
     const cached = getCachedJson(cacheKey);
     if (cached?.ok && cached.docs?.length) {
-      availableDocs = await mergeLatestMorningDoc(cached.docs);
+      availableDocs = cached.docs;
       renderDocOptions(availableDocs);
       ensureRequestedDocOption();
       selectDoc(requestedDocId || availableDocs[0].id);
     }
     try {
-      const json = await fetchJson(`${GAS_WEBAPP_URL}?action=list`, cacheKey);
-      if (!json.ok) throw new Error(json.error || "一覧取得エラー");
+      const [normalJson, morningJson] = await Promise.all([
+        fetchJson(`${GAS_WEBAPP_URL}?action=list`, null),
+        fetchJson(`${GAS_WEBAPP_URL}?action=list&type=morning`, null)
+      ]);
+      if (!normalJson.ok) throw new Error(normalJson.error || "一覧取得エラー");
+      if (!morningJson.ok) throw new Error(morningJson.error || "朝礼一覧取得エラー");
 
       docSelect.innerHTML = "";
-      if (!json.docs || json.docs.length === 0) {
-        availableDocs = await mergeLatestMorningDoc([]);
-        if (availableDocs.length === 0) {
-          docSelect.innerHTML = '<option value="">Google Docが見つかりません</option>';
-          return;
-        }
+      const ids = new Set();
+      availableDocs = [...(normalJson.docs || []), ...(morningJson.docs || [])]
+        .filter(doc => doc?.id && !ids.has(doc.id) && ids.add(doc.id));
+      setCachedJson(cacheKey, { ok: true, docs: availableDocs });
+      if (availableDocs.length === 0) {
+        docSelect.innerHTML = '<option value="">Google Docが見つかりません</option>';
+        return;
       }
-      availableDocs = await mergeLatestMorningDoc(json.docs);
       renderDocOptions(availableDocs);
       ensureRequestedDocOption();
       await selectDoc(requestedDocId || availableDocs[0].id);
