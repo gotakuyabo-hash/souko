@@ -399,7 +399,6 @@ a.linkbtn:has(.req-badge)::after{content:none}
         <section class="sec" id="dutyBox"></section>
         <section class="sec" id="matBox" hidden></section>
         <section class="sec" id="noteBox" hidden></section>
-        <section class="sec" id="staffDoneBox" hidden></section>
         <section class="sec" id="teishaBox" hidden></section>
       </aside>
       <div class="checklist-main">
@@ -1534,7 +1533,6 @@ function clLoad(date) {
   CL.duty = { toiletChecked: false, garbageChecked: false };
   loadMorning(date);
   watchBagWeek(date);
-  if (STAFF.started) watchStaffDone(date);
   CL.saver.reset(null);
   renderChecklist();
   CL.unsub = onSnapshot(doc(db, 'warehouse_reports', date), async snap => {
@@ -1656,7 +1654,7 @@ function autoCollapsed(sec, allDone, nowKey) {
   return true;
 }
 function anyClosed() {
-  return !!document.querySelector('#clSections .sec.is-closed, #clMorningPanel.is-closed, #dutyBox.is-closed, #matBox.is-closed, #noteBox.is-closed, #staffDoneBox.is-closed, #teishaBox.is-closed');
+  return !!document.querySelector('#clSections .sec.is-closed, #clMorningPanel.is-closed, #dutyBox.is-closed, #matBox.is-closed, #noteBox.is-closed, #teishaBox.is-closed');
 }
 $('clOpenAllBtn').onclick = () => {
   const open = anyClosed();
@@ -1666,13 +1664,11 @@ $('clOpenAllBtn').onclick = () => {
   MORNING.collapsed = !open;
   MAT.collapsed = !open;
   NOTE.collapsed = !open;
-  STAFF.collapsed = !open;
   TEISHA.collapsed = !open;
   renderChecklist();
   renderMorning();
   renderMat();
   renderNotes();
-  renderStaffDone();
   renderTeisha();
 };
 
@@ -3075,7 +3071,6 @@ function watchStaff() {
     $('staffCount').textContent = n > 99 ? '99+' : n;
     updatePortalBadge('checklist', n);
   }, e => console.warn('staff_requests', e));
-  watchStaffDone(CL.date || todayJST());
 }
 
 const NOTE = { list: [], known: null, collapsed: false };
@@ -3122,61 +3117,8 @@ function renderNotes() {
   box.replaceChildren(head, body);
 }
 
-const STAFF = { started: false, date: null, unsub: null, list: [], known: null, collapsed: false };
-function watchStaffDone(date) {
-  if (STAFF.date === date) return;
-  STAFF.date = date; STAFF.list = []; STAFF.known = null;
-  if (STAFF.unsub) STAFF.unsub();
-  const start = parseDate(date), end = addDays(start, 1);
-  STAFF.unsub = onSnapshot(query(collection(db, 'staff_requests'),
-    where('completedAt', '>=', Timestamp.fromDate(start)), where('completedAt', '<', Timestamp.fromDate(end))), snap => {
-    if (STAFF.date !== date) return;
-    const list = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(x => x.status === 'completed');
-    if (STAFF.known) {
-      const fresh = list.filter(x => !STAFF.known.has(x.id) && !x.checklistSeen);
-      if (fresh.length) toast(fresh.length === 1 ? `✅ ${fresh[0].completedBy || 'スタッフ'}さんが依頼を完了しました` : `✅ 依頼が${fresh.length}件完了しました`);
-    }
-    STAFF.known = new Set(list.map(x => x.id));
-    STAFF.list = list;
-    renderStaffDone();
-  }, e => console.warn('staff_requests done', e));
-}
-function renderStaffDone() {
-  const box = $('staffDoneBox');
-  const list = [...STAFF.list].sort((a, b) => (a.checklistSeen ? 1 : 0) - (b.checklistSeen ? 1 : 0) || tsMs(b.completedAt) - tsMs(a.completedAt));
-  if (!list.length) { box.hidden = true; return; }
-  box.hidden = false;
-  const unseen = list.filter(x => !x.checklistSeen).length;
-  const firstLine = t => { const l = String(t || '').split('\n').map(x => x.trim()).filter(Boolean); return (l[0] || '（内容なし）') + (l.length > 1 ? ' …' : ''); };
-  box.className = 'sec' + (STAFF.collapsed ? ' is-closed' : '') + (unseen === 0 ? ' is-done' : '');
-  const head = h('button', { type: 'button', class: 'sec-head', 'aria-expanded': String(!STAFF.collapsed), onclick: () => { STAFF.collapsed = !STAFF.collapsed; renderStaffDone(); } },
-    h('span', { class: 'sec-label' },
-      h('span', { class: 'sec-name is-ok' }, '✅ 依頼の完了')),
-    unseen ? h('span', { class: 'side-badge' }, `未確認${unseen}`) : h('span', { class: 'sec-count is-done' }, '✓ 確認済み'),
-    h('span', { class: 'chev', 'aria-hidden': 'true' }, STAFF.collapsed ? '＋' : '－'));
-  if (STAFF.collapsed) { box.replaceChildren(head); return; }
-  const toolbar = h('div', { class: 'sec-toolbar' });
-  if (unseen > 1) toolbar.append(h('button', { type: 'button', class: 'btn btn-sm', onclick: () => seeStaffDone(list.filter(x => !x.checklistSeen).map(x => x.id)) }, 'すべて確認'));
-  toolbar.append(h('a', { class: 'btn btn-sm', href: APP_BASE + 'notes.html?tab=staff', target: '_blank', rel: 'noopener noreferrer' }, '連絡くん ↗'));
-  const body = h('div', { class: 'sec-body' }, toolbar,
-    h('ul', { class: 'teisha-list' }, list.map(x => h('li', { class: x.checklistSeen ? 'is-seen' : '' },
-      h('span', {}, h('span', { class: 't-no' }, firstLine(x.task))),
-      h('span', { class: 't-sub' }, `${x.from || '?'} → ${x.to || '?'} ／ 完了：${x.completedBy || '名前なし'} ${tsHm(x.completedAt)}`),
-      h('span', { class: 't-note' }, x.completedNote ? `📝 ${x.completedNote}` : '📝（対応内容の記入なし）'),
-      x.checklistSeen
-        ? h('span', { class: 't-sub' }, `✓ 確認済み${x.checklistSeenBy ? '（' + x.checklistSeenBy + '）' : ''}`)
-        : h('span', { class: 't-act' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: () => seeStaffDone([x.id]) }, '✓ 確認しました'))))));
-  box.replaceChildren(head, body);
-}
+const STAFF = { started: false };
 const tsMs = t => t && t.toMillis ? t.toMillis() : 0;
-const tsHm = t => { const m = tsMs(t); if (!m) return ''; return new Date(m).toLocaleTimeString('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit' }); };
-async function seeStaffDone(ids) {
-  try {
-    const user = await signedInUser();
-    const by = user?.email ? user.email.split('@')[0] : '';
-    await Promise.all(ids.map(id => updateDoc(doc(db, 'staff_requests', id), { checklistSeen: true, checklistSeenBy: by, checklistSeenAt: serverTimestamp() })));
-  } catch (e) { console.error(e); toast('確認済みにできませんでした：' + (e.message || e), 'error'); }
-}
 
 function switchTab(t) {
   activeTab = t;
