@@ -676,6 +676,12 @@ function compareOrders(a, b) {
   return compareShopOrder(a, b);
 }
 
+function hasMultipleSkus(rows) {
+  return new Set(rows
+    .map(r => r[COL.SKU] !== undefined ? String(r[COL.SKU]).trim() : '')
+    .filter(Boolean)).size > 1;
+}
+
 function compareShopOrder(a, b) {
   if (orderSortState.col === 27) {
     const ma = String(a.memo || '').trim();
@@ -692,6 +698,10 @@ function compareShopOrder(a, b) {
   if (ca !== cb) return ca - cb;
   const ta = getTypeRank(a.kind, a.shipType), tb = getTypeRank(b.kind, b.shipType);
   if (ta !== tb) return ta - tb;
+  if (orderSortState.col === 'standard') {
+    const ma = a.multiSku ? 1 : 0, mb = b.multiSku ? 1 : 0;
+    if (ma !== mb) return ma - mb;
+  }
   const sc = compareShelfLists(a.shelfKeys, b.shelfKeys);
   if (sc) return sc;
   const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
@@ -744,6 +754,7 @@ function getOrderNosInSheetOrder() {
         shipType: shipTypeMap.get(no) || '',
         orderDateMs,
         shelfKeys,
+        multiSku: hasMultipleSkus(rows),
         originalIndex
       };
     })
@@ -868,6 +879,7 @@ function applyOrderSort() {
           shipType: shipTypeMap.get(no) || '',
           orderDateMs,
           shelfKeys,
+          multiSku: hasMultipleSkus(rows),
           originalIndex
         }
       };
@@ -4098,6 +4110,7 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
     g.kind = kindMap.get(no) || 'other';
     g.shipType = shipTypeMap.get(no) || '';
     g.memo = getOrderMemo(g.rows);
+    g.multiSku = hasMultipleSkus(g.rows);
     g.originalIndex = i;
   });
   groups.sort(compareOrders);

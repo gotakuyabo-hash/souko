@@ -20,6 +20,9 @@ test('shipping format standard sort uses delivery, shelf, and received-date prio
   assert.match(source, /a\.orderDateMs \?\? Infinity/);
   assert.match(source, /if \(!sa && sb\) return 1;/);
   assert.match(source, /return -sa\.localeCompare\(sb, 'ja', \{ numeric: true, sensitivity: 'base' \}\);/);
+  assert.match(source, /function hasMultipleSkus\(rows\)/);
+  assert.match(source, /if \(ma !== mb\) return ma - mb;/);
+  assert.match(source, /g\.multiSku = hasMultipleSkus\(g\.rows\)/);
 });
 
 test('shipping format fixes shelf keys, QR compacting, and popup timing', () => {
