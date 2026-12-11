@@ -864,6 +864,8 @@ async function generateAiReply(params) {
   const roomName = params.room_name || "ルーム";
   const contextText = params.context || "";
   const customPrompt = params.custom_prompt || "";
+  const tone = params.tone || "通常";
+  const fewShot = String(params.few_shot || "").trim();
   const cfg = await getAiConfig();
   const internal = isInternalRoom(params.room_id, cfg)
     || (await getAutoInternal(params.account)).indexOf(String(params.room_id || "").replace(/[^0-9]/g, "")) !== -1;
@@ -888,17 +890,23 @@ async function generateAiReply(params) {
     + answerBlock
     + (qa ? "【参考：過去に渡辺さん（責任者）が答えたQ&A】\n" + qa + "\n"
       + "今回の内容に関係するQ&Aがあれば、その答えに沿って書いてください。関係しないQ&Aは使わないでください。\n\n" : "")
-    + "出力は送信するメッセージ本文のみとし、記号（*や#）は使わないでください。";
+    + "ロールは株式会社LOGEX・ラクロジのCS・倉庫管理担当者です。自然で丁寧、簡潔な日本語を使い、Chatwork記法（宛先や返信の↩）を文脈に合わせて維持してください。\n"
+    + "金額、日付、Order ID、個数など、文脈にない数値を捏造しないでください。不明点は「確認いたします」「ご教示いただけますでしょうか」として扱ってください。\n"
+    + "出力には前置きや解説を含めず、Chatworkにそのまま送信できる返信本文のみを出してください。記号（*や#）は使わないでください。";
 
   let prompt;
   if (params.mode === "compose") {
     if (!customPrompt) throw new Error("伝えたい内容を入力してください");
     prompt = "以下の【指示】の内容を、こちらから相手へ送るチャットメッセージにしてください。\n\n"
       + "【指示】\n" + customPrompt + "\n\n"
+      + "トーン調整：" + tone + "\n\n"
+      + (fewShot ? "【参考にする過去の返信事例（Few-Shot）】\n" + fewShot + "\n\n" : "")
       + AI_BASE_NOTE
       + "【参考：このルームの最近のやり取り】\n" + (contextText || "なし");
   } else {
     prompt = "以下のチャットで、相手の最後のメッセージに対する返信文を作成してください。\n\n";
+    prompt += "トーン調整：" + tone + "\n\n";
+    if (fewShot) prompt += "【参考にする過去の返信事例（Few-Shot）】\n" + fewShot + "\n\n";
     if (customPrompt) {
       prompt += "【指示（返信で伝える内容）】\n" + customPrompt + "\n\n" + AI_BASE_NOTE;
     } else {
