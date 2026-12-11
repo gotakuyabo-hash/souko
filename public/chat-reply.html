@@ -1428,13 +1428,13 @@
             window.roomNameMap[rid] = roomName;
             const head = cardHeadHtml(roomId, roomName, badge, badgeCls);
             const triHtml = (tri ? `<div class="tri-line">${tri.html || ''}</div>` : '') + questionBoxHtml(rid);
-            const wrap = (inner, extraCls, cardKey) =>
-                `<div class="burst-card bg-white rounded-2xl shadow-sm p-4 ${extraCls || ''}" data-room-id="${rid}" data-room-name="${esc(roomName)}" data-card-key="${cardKey || ''}" data-tri="${tri ? esc(tri.cat || '') : ''}" data-sub="${tri ? esc(tri.sub || '') : ''}">${head}${triHtml}${inner}</div>`;
+            const wrap = (inner, extraCls, cardKey, renderKey) =>
+                `<div class="burst-card bg-white rounded-2xl shadow-sm p-4 ${extraCls || ''}" data-room-id="${rid}" data-room-name="${esc(roomName)}" data-card-key="${cardKey || ''}" data-render-key="${esc(renderKey || rid)}" data-tri="${tri ? esc(tri.cat || '') : ''}" data-sub="${tri ? esc(tri.sub || '') : ''}">${head}${triHtml}${inner}</div>`;
 
-            if (!entry) return wrap('<div class="mt-3 text-sm text-slate-400">読込中…</div>');
-            if (entry.error) return wrap(`<div class="mt-3 text-sm text-red-500">取得失敗：${esc(entry.error)}</div>`);
+            if (!entry) return wrap('<div class="mt-3 text-sm text-slate-400">読込中…</div>', '', '', `${rid}:loading`);
+            if (entry.error) return wrap(`<div class="mt-3 text-sm text-red-500">取得失敗：${esc(entry.error)}</div>`, '', '', `${rid}:error:${entry.error}`);
             const msgs = entry.messages || [];
-            if (msgs.length === 0) return wrap('<div class="mt-3 text-sm text-slate-400">メッセージなし</div>');
+            if (msgs.length === 0) return wrap('<div class="mt-3 text-sm text-slate-400">メッセージなし</div>', '', '', `${rid}:empty`);
 
             // 未読の件数分（最大5件）を表示
             const n = Math.min(Math.max(Number(unreadNum) || 1, 1), msgs.length, MAX_SHOW);
@@ -1495,7 +1495,8 @@
                 </div>
                 ${tri && tri.sub ? subActionsHtml(tri.sub, cardKey) : ''}
                 ${replyPanelHtml(cardKey, null, '📤 送信して完了')}`;
-            return wrap(inner, (lastIsMine && unreplied === 0) ? 'opacity-75' : '', cardKey);
+            const renderKey = `${rid}:m:${safeId(last.message_id)}:${Number(unreadNum) || 0}:${tri ? tri.cat || '' : ''}:${tri ? tri.sub || '' : ''}`;
+            return wrap(inner, (lastIsMine && unreplied === 0) ? 'opacity-75' : '', cardKey, renderKey);
         }
 
         // 送信・既読のあと、カードを片付ける
@@ -3774,7 +3775,36 @@
             if (items.length === 0) {
                 container.innerHTML = emptyBox('🎉 要対応のチャットはありません');
             } else {
-                container.innerHTML = `<div id="triageBar" class="bg-white rounded-2xl shadow-sm p-3" style="display:none;"></div>` + items.map(todoCardHtml).join('');
+                let bar = container.querySelector('#triageBar');
+                if (!bar) {
+                    bar = document.createElement('div');
+                    bar.id = 'triageBar';
+                    bar.className = 'bg-white rounded-2xl shadow-sm p-3';
+                    bar.style.display = 'none';
+                    container.insertBefore(bar, container.firstChild);
+                }
+                Array.from(container.children).forEach(el => {
+                    if (el !== bar && !el.classList.contains('burst-card')) el.remove();
+                });
+                const temp = document.createElement('div');
+                temp.innerHTML = items.map(todoCardHtml).join('');
+                const desired = Array.from(temp.querySelectorAll('.burst-card'));
+                const existing = new Map();
+                container.querySelectorAll('.burst-card').forEach(el => {
+                    const key = el.getAttribute('data-render-key');
+                    if (key) existing.set(key, el);
+                });
+                desired.forEach(el => {
+                    const key = el.getAttribute('data-render-key');
+                    const old = existing.get(key);
+                    if (old) {
+                        container.appendChild(old);
+                        existing.delete(key);
+                    } else {
+                        container.appendChild(el);
+                    }
+                });
+                existing.forEach(el => el.remove());
                 updateTriageBar();
                 if (needBodies.size) queueBodies();
             }
@@ -3794,7 +3824,19 @@
             ids.forEach(rid => { forIds[rid] = String((roomsMeta[rid] || {}).lastMsgId || ''); });
             try {
                 // ① Firestoreにある分はそこから（速い）
-                const fromFs = await Promise.all(ids.map(rid => getMsgsFromFs(rid)));
+                async function mapLimited(values, limit, mapper) {
+                    const out = new Array(values.length);
+                    let next = 0;
+                    async function worker() {
+                        while (next < values.length) {
+                            const i = next++;
+                            out[i] = await mapper(values[i], i);
+                        }
+                    }
+                    await Promise.all(Array.from({ length: Math.min(limit, values.length) }, () => worker()));
+                    return out;
+                }
+                const fromFs = await mapLimited(ids, 8, rid => getMsgsFromFs(rid));
                 const gasIds = [];
                 ids.forEach((rid, i) => {
                     if (fromFs[i]) msgCache[rid] = { forMsgId: forIds[rid], messages: fromFs[i].messages.slice(-5), point: fromFs[i].point, pointFor: fromFs[i].pointFor };
@@ -4346,7 +4388,15 @@
             });
             if (d) saveDrafts(d);
         }
-        setInterval(saveVisibleDrafts, 1500);
+        let draftSaveTimer = null;
+        function queueVisibleDraftSave() {
+            clearTimeout(draftSaveTimer);
+            draftSaveTimer = setTimeout(saveVisibleDrafts, 300);
+        }
+        document.addEventListener('input', e => {
+            if (e.target && e.target.id && e.target.id.startsWith('reply_text_')) queueVisibleDraftSave();
+            if (e.target && e.target.id && e.target.id.startsWith('custom_prompt_')) queueVisibleDraftSave();
+        }, true);
         document.addEventListener('visibilitychange', () => { if (document.hidden) saveVisibleDrafts(); });
         window.addEventListener('pagehide', saveVisibleDrafts);
 
