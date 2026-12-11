@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, collection, doc, getDoc, getDocs, onSnapshot, setDoc, serverTimestamp, writeBatch, runTransaction, updateDoc, deleteDoc, deleteField, FieldPath, query, where, getCountFromServer } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, getDocs, onSnapshot, setDoc, serverTimestamp, writeBatch, runTransaction, updateDoc, deleteDoc, deleteField, FieldPath, query, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { LZ, lzCode, lzDelOut, lzFeeRows, lzLoad, lzLoadBillData, lzReset, lzSelect, lzStock, lzStore, openLzIn, openLzOut, renderLz, smOutDo } from "./irai-lazada.js";
 import { ZC, openZcCart, openZcIn, openZcShopEdit, renderZc, zcAdd, zcKey, zcLoad } from "./irai-zaico.js";
 
@@ -549,36 +549,23 @@ const ACT_RECENT_DAYS = 90;
 async function listenReqs(denied) {
   const reqCol = collection(db, 'irai_requests'), actCol = collection(db, 'irai_actions');
   const since = Date.now() - REQ_RECENT_DAYS * DAY, actSince = new Date(Date.now() - ACT_RECENT_DAYS * DAY);
-  let narrow = false;
-  try {
-    const cnt = async q => (await getCountFromServer(q)).data().count;
-    const [all, yes, no, tAll, aAll, aAt] = await Promise.all([
-      cnt(reqCol), cnt(query(reqCol, where('done', '==', true))), cnt(query(reqCol, where('done', '==', false))),
-      cnt(query(reqCol, where('t', '>=', 0))), cnt(actCol), cnt(query(actCol, where('at', '>=', new Date(0))))]);
-    narrow = all === yes + no && all === tAll && aAll === aAt;
-    if (!narrow) console.warn('依頼の項目の形が想定と違うため、全件を読み込みます', { all, yes, no, tAll, aAll, aAt });
-  } catch (e) { console.warn('依頼の件数を確かめられなかったため、全件を読み込みます', e); }
   if (!S.user) return;
-  S.narrow = narrow; S.allLoaded = !narrow;
-  const actQ = narrow ? query(actCol, where('at', '>=', actSince)) : actCol;
+  S.narrow = true; S.allLoaded = false;
+  const actQ = query(actCol, where('at', '>=', actSince));
   const apply = (map, c) => c.type === 'removed' ? (S.allLoaded && S.narrow ? null : map.delete(c.doc.id)) : map.set(c.doc.id, c.doc.data());
-  if (narrow) {
-    const inQ = [new Set(), new Set()], ready = [false, false];
-    const watch = (q, i) => onSnapshot(q, snap => {
-      snap.docChanges().forEach(c => {
-        const id = c.doc.id;
-        if (c.type === 'removed') {
-          inQ[i].delete(id);
-          if (!inQ[1 - i].has(id) && !(S.allLoaded && S.narrow)) S.reqs.delete(id);
-        } else { inQ[i].add(id); S.reqs.set(id, c.doc.data()); }
-      });
-      ready[i] = true; if (ready[0] && ready[1]) { S.loaded.reqs = true; render(); }
-    }, denied);
-    S.unsubs.push(watch(query(reqCol, where('done', '==', false)), 0));
-    S.unsubs.push(watch(query(reqCol, where('t', '>=', since)), 1));
-  } else {
-    S.unsubs.push(onSnapshot(reqCol, snap => { snap.docChanges().forEach(c => apply(S.reqs, c)); S.loaded.reqs = true; render(); }, denied));
-  }
+  const inQ = [new Set(), new Set()], ready = [false, false];
+  const watch = (q, i) => onSnapshot(q, snap => {
+    snap.docChanges().forEach(c => {
+      const id = c.doc.id;
+      if (c.type === 'removed') {
+        inQ[i].delete(id);
+        if (!inQ[1 - i].has(id) && !(S.allLoaded && S.narrow)) S.reqs.delete(id);
+      } else { inQ[i].add(id); S.reqs.set(id, c.doc.data()); }
+    });
+    ready[i] = true; if (ready[0] && ready[1]) { S.loaded.reqs = true; render(); }
+  }, denied);
+  S.unsubs.push(watch(query(reqCol, where('done', '==', false)), 0));
+  S.unsubs.push(watch(query(reqCol, where('t', '>=', since)), 1));
   S.unsubs.push(onSnapshot(actQ, snap => { snap.docChanges().forEach(c => apply(S.acts, c)); S.loaded.acts = true; render(); }, denied));
 }
 
