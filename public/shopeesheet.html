@@ -390,7 +390,7 @@ dialog::backdrop{background:rgba(20,30,32,.45)}
 <script src="shukka-auto.js"></script>
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { getAuth, GoogleAuthProvider, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import { getFirestore, collection, getDocs, getDoc, addDoc, deleteDoc, doc, setDoc, updateDoc, writeBatch, onSnapshot, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 /* ===== 設定（ここだけ書き換えてください） ===== */
@@ -1715,12 +1715,18 @@ document.addEventListener('click', e => {
   if (t.dataset.tab){ switchTab(t.dataset.tab); return; }
   if (t.id === 'reload'){ load(); return; }
   if (t.id === 'login'){
-    // ポップアップは使わず、ページを切り替える方式でログイン（ブラウザの制限で失敗しにくい）
-    $('gateMsg').textContent = 'Googleのログイン画面に移動します…';
-    try { sessionStorage.setItem('loginTried', String(Date.now())); } catch(e){}
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt:'select_account' }); // 毎回アカウント選択を出す
-    signInWithRedirect(auth, provider).catch(err => showLoginError(err));
+    $('gateMsg').textContent = 'Googleのログイン画面を開いています…';
+    signInWithPopup(auth, provider).catch(err => {
+      if (err && ['auth/popup-blocked','auth/popup-blocked-by-browser','auth/operation-not-supported-in-this-environment'].includes(err.code)){
+        $('gateMsg').textContent = 'ポップアップを使えないため、ログイン画面へ移動します…';
+        try { sessionStorage.setItem('loginTried', String(Date.now())); } catch(e){}
+        signInWithRedirect(auth, provider).catch(showLoginError);
+        return;
+      }
+      showLoginError(err);
+    });
     return;
   }
   if (t.id === 'logout'){ signOut(auth); return; }
@@ -1979,6 +1985,7 @@ function showLoginError(err){
     'auth/unauthorized-domain':'：' + location.hostname + ' をFirebaseの承認済みドメインに追加してください。',
     'auth/operation-not-allowed':'：FirebaseでGoogleログインを有効にしてください。',
     'auth/network-request-failed':'：通信できませんでした。APIキーの制限やネットワークを確認してください。',
+    'auth/popup-closed-by-user':'：ログイン画面を閉じました。もう一度お試しください。',
   }[err && err.code] || '';
   $('gateMsg').textContent = 'ログインできませんでした（' + code + '）' + hint;
 }
