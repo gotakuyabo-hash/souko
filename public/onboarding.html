@@ -136,7 +136,7 @@ pre.out{margin:0;white-space:pre-wrap;word-break:break-all;background:#F6F8FA;bo
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getFirestore, collection, onSnapshot, doc, updateDoc, serverTimestamp, deleteField }
+import { getFirestore, collection, getDocs, onSnapshot, doc, updateDoc, serverTimestamp, deleteField }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -284,26 +284,36 @@ function toast(msg, err){ const t = $('#toast'); t.textContent = msg; t.classNam
 
 // ===== Firestore（リアルタイム） =====
 let lastSync = 0;
+let reloadAfterSync = false;
 onSnapshot(doc(db, 'onboarding_meta', 'status'), d => {
   const x = d.data() || {};
   if (!x.lastSync || !x.lastSync.toDate) return;
   const t = x.lastSync.toDate();
-  lastSync = t.getTime();
+  const nextSync = t.getTime();
+  if (nextSync !== lastSync && reloadAfterSync){
+    reloadAfterSync = false;
+    loadApps();
+  }
+  lastSync = nextSync;
   $('#synced').textContent = 'シート同期 ' + t.getHours() + ':' + String(t.getMinutes()).padStart(2, '0') + ':' + String(t.getSeconds()).padStart(2, '0');
 });
 
-onSnapshot(collection(db, COLLECTION), snap => {
-  APPS = snap.docs.map(d => {
+async function loadApps(){
+  try {
+    const snap = await getDocs(collection(db, COLLECTION));
+    APPS = snap.docs.map(d => {
     const x = d.data();
     return { id: d.id, source: x.source, prefix: x.prefix, row: x.row, hasRowNo: !!x.hasRowNo,
       stepKeys: x.stepKeys || [], fields: x.info || {}, steps: x.steps || {},
       pending: x.pending || null, syncError: x.syncError || '' };
-  });
-  renderChips(); renderList();
-  if (cur){ const a = APPS.find(x => x.id === cur.a.id); if (a){ cur.a = a; renderStatus(); } }
-}, err => {
-  $('#list').innerHTML = '<p class="empty">読み込めませんでした。' + esc(err.message) + '</p>';
-});
+    });
+    renderChips(); renderList();
+    if (cur){ const a = APPS.find(x => x.id === cur.a.id); if (a){ cur.a = a; renderStatus(); } }
+  } catch (err) {
+    $('#list').innerHTML = '<p class="empty">読み込めませんでした。' + esc(err.message) + '</p>';
+  }
+}
+loadApps();
 
 function renderChips(){
   let h = '<button type="button" class="chip' + (srcFilter ? '' : ' on') + '" data-src="">すべてのフォーム</button>';
@@ -505,6 +515,7 @@ async function save(){
     await updateDoc(doc(db, COLLECTION, a.id), upd);
     cur.base = JSON.parse(JSON.stringify({ fields: Object.assign({}, B.fields, fields), steps: Object.assign({}, B.steps, steps) }));
     cur.suggested = { no: false, pw: false };
+    reloadAfterSync = true;
     triggerSync();
     renderDetail();
     toast('保存しました。シートへ反映しています');
@@ -516,6 +527,7 @@ async function save(){
 
 // ===== 今すぐ同期 =====
 function triggerSync(){
+  reloadAfterSync = true;
   if (SYNC_URL) fetch(SYNC_URL, { method: 'POST', mode: 'no-cors' }).catch(() => {});
 }
 function syncNow(btn){
