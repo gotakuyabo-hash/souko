@@ -422,14 +422,6 @@
             return d;
         }
 
-        function withTimeout(promise, timeoutMs, timeoutMessage) {
-            let timer = null;
-            const timeout = new Promise((_, reject) => {
-                timer = setTimeout(() => reject(new Error(timeoutMessage || '処理がタイムアウトしました')), timeoutMs);
-            });
-            return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
-        }
-
         // Firestore（合言葉ログイン付き）。最初の1回だけGASから通行証をもらい、以降は自動ログイン
         function loadFirestore() {
             if (!_fsPromise) {
@@ -444,7 +436,7 @@
                     await new Promise(res => { const un = authMod.onAuthStateChanged(auth, () => { un(); res(); }); });
                     if (!auth.currentUser) {
                         try {
-                            const t = await callApi("get_fb_token", { device_id: deviceId() }, { timeoutMs: 30000 });
+                            const t = await callApi("get_fb_token", { device_id: deviceId() });
                             await authMod.signInWithCustomToken(auth, t.token);
                         } catch (e) {
                             window.__fsLoginError = e.message || String(e);   // 画面のエラーに理由を出すため
@@ -541,23 +533,13 @@
         async function acquireRoomClaim(roomId) {
             const rid = String(roomId || '');
             if (!rid) return true;
-            try {
-                await withTimeout(startRoomClaimSync(), 12000, 'ルーム情報の準備がタイムアウトしました');
-            } catch (e) {
-                console.error('ルーム占有の同期開始に失敗:', e);
-            }
-            let f;
-            try {
-                f = await withTimeout(loadFirestore(), 15000, '通信の準備がタイムアウトしました');
-            } catch (e) {
-                console.error('ルーム占有の通信準備に失敗:', e);
-                return { ok: true, degraded: true };
-            }
+            await startRoomClaimSync();
+            const f = await loadFirestore();
             const acc = getAccount();
             const ref = f.doc(f.db, 'cw_room_claims', `${acc}_${rid}`);
             const now = Date.now();
             try {
-                const result = await withTimeout(f.runTransaction(f.db, async tx => {
+                const result = await f.runTransaction(f.db, async tx => {
                     const snap = await tx.get(ref);
                     const cur = snap.exists ? snap.data() : null;
                     if (cur && cur.ownerId !== CW_WINDOW_ID && Number(cur.expiresAt || 0) > now) {
@@ -572,7 +554,7 @@
                         updatedAt: f.serverTimestamp()
                     });
                     return { ok: true };
-                }), 15000, 'ルーム占有の確認がタイムアウトしました');
+                });
                 if (result.ok) {
                     activeClaimRoomIds.add(rid);
                     startRoomClaimHeartbeat();
@@ -582,26 +564,22 @@
                 return result;
             } catch (e) {
                 console.error('ルーム占有の取得に失敗:', e);
-                return { ok: true, degraded: true };
+                return { ok: false, ownerName: '別ウィンドウ' };
             }
         }
 
         async function heartbeatRoomClaims() {
             if (!activeClaimRoomIds.size) return;
-            try {
-                const f = await withTimeout(loadFirestore(), 15000, '占有の更新準備がタイムアウトしました');
-                const acc = getAccount();
-                const batch = f.writeBatch(f.db);
-                activeClaimRoomIds.forEach(rid => {
-                    batch.set(f.doc(f.db, 'cw_room_claims', `${acc}_${rid}`), {
-                        account: acc, roomId: rid, ownerId: CW_WINDOW_ID, ownerName: claimOwnerName(),
-                        expiresAt: Date.now() + ROOM_CLAIM_TTL_MS, updatedAt: f.serverTimestamp()
-                    });
+            const f = await loadFirestore();
+            const acc = getAccount();
+            const batch = f.writeBatch(f.db);
+            activeClaimRoomIds.forEach(rid => {
+                batch.set(f.doc(f.db, 'cw_room_claims', `${acc}_${rid}`), {
+                    account: acc, roomId: rid, ownerId: CW_WINDOW_ID, ownerName: claimOwnerName(),
+                    expiresAt: Date.now() + ROOM_CLAIM_TTL_MS, updatedAt: f.serverTimestamp()
                 });
-                await withTimeout(batch.commit(), 15000, '占有の更新がタイムアウトしました');
-            } catch (e) {
-                console.error('占有の更新に失敗:', e);
-            }
+            });
+            try { await batch.commit(); } catch (e) { console.error('占有の更新に失敗:', e); }
         }
 
         function startRoomClaimHeartbeat() {
@@ -647,10 +625,10 @@
         async function claimSendRequest(roomId, body, mid) {
             const key = hashSendKey(`${getAccount()}|${roomId}|${mid || ''}|${body}`);
             try {
-                const f = await withTimeout(loadFirestore(), 15000, '重複送信の確認がタイムアウトしました');
+                const f = await loadFirestore();
                 const ref = f.doc(f.db, 'cw_send_requests', key);
                 const now = Date.now();
-                const result = await withTimeout(f.runTransaction(f.db, async tx => {
+                const result = await f.runTransaction(f.db, async tx => {
                     const snap = await tx.get(ref);
                     const cur = snap.exists ? snap.data() : null;
                     if (cur && Number(cur.expiresAt || 0) > now) return { ok: false };
@@ -660,7 +638,7 @@
                         updatedAt: f.serverTimestamp()
                     });
                     return { ok: true, key };
-                }), 15000, '重複送信の確認がタイムアウトしました');
+                });
                 return result;
             } catch (e) {
                 console.error('重複送信の確認に失敗:', e);
@@ -671,16 +649,12 @@
         async function finishSendRequest(key, success) {
             if (!key) return;
             try {
-                const f = await withTimeout(loadFirestore(), 15000, '送信記録の更新がタイムアウトしました');
+                const f = await loadFirestore();
                 const ref = f.doc(f.db, 'cw_send_requests', key);
                 if (success) {
-                    await withTimeout(
-                        f.setDoc(ref, { status: 'sent', expiresAt: Date.now() + 10 * 60 * 1000, updatedAt: f.serverTimestamp() }, { merge: true }),
-                        15000,
-                        '送信記録の更新がタイムアウトしました'
-                    );
+                    await f.setDoc(ref, { status: 'sent', expiresAt: Date.now() + 10 * 60 * 1000, updatedAt: f.serverTimestamp() }, { merge: true });
                 } else {
-                    await withTimeout(f.deleteDoc(ref), 15000, '送信記録の解除がタイムアウトしました');
+                    await f.deleteDoc(ref);
                 }
             } catch (e) { console.error('重複送信記録の更新に失敗:', e); }
         }
@@ -1589,7 +1563,7 @@
                     mime_type: f.type || 'application/octet-stream',
                     message: i === 0 ? message : '', done: done && i === prepared.length - 1,
                     learn_text: learnText || '', request_id: requestId || ''
-                }, { timeoutMs: 90000 });
+                });
             }
         }
 
@@ -2585,26 +2559,15 @@
             if (!finalMsg && !files.length) { showToast("メッセージを入力するか、ファイルを添付してください"); return; }
             const fileNote = files.length ? `\n\n📎 添付 ${files.length}件：${files.map(f => f.name).join('、').slice(0, 80)}` : '';
             if (!confirm(`「${m.roomName}」に送信しますか？\n\n${finalMsg.slice(0, 80)}${finalMsg.length > 80 ? '…' : ''}${fileNote}`)) return;
-            const label = btn.textContent;
+            const claim = await acquireRoomClaim(m.roomId);
+            if (!claim.ok) { showToast(`このルームは「${claim.ownerName || 'ほかのウィンドウ'}」が編集中です`); return; }
+            const sendClaim = await claimSendRequest(m.roomId, finalMsg, 'compose');
+            if (!sendClaim.ok) { showToast('同じ送信処理がほかのウィンドウで実行中か、直前に送信済みです'); return; }
             btn.disabled = true;
             btn.textContent = "送信中…";
-            const claim = await acquireRoomClaim(m.roomId);
-            if (!claim.ok) {
-                showToast(`このルームは「${claim.ownerName || 'ほかのウィンドウ'}」が編集中です`);
-                btn.disabled = false;
-                btn.textContent = label;
-                return;
-            }
-            const sendClaim = await claimSendRequest(m.roomId, finalMsg, 'compose');
-            if (!sendClaim.ok) {
-                showToast('同じ送信処理がほかのウィンドウで実行中か、直前に送信済みです');
-                btn.disabled = false;
-                btn.textContent = label;
-                return;
-            }
             try {
                 if (files.length) await uploadFiles(m.roomId, files, finalMsg, false, btn, '', sendClaim.key);
-                else await callApi("send_message", { room_id: m.roomId, body: finalMsg, request_id: sendClaim.key }, { timeoutMs: 60000 });
+                else await callApi("send_message", { room_id: m.roomId, body: finalMsg, request_id: sendClaim.key });
                 await finishSendRequest(sendClaim.key, true);
                 attachStore[key] = [];
                 clearDraft(key);
@@ -4590,7 +4553,7 @@
             const id = draftId(key);
             if (!id) return;
             const d = loadDrafts();
-            d[id] = { deleted: true, at: Date.now() };
+            delete d[id];
             saveDrafts(d);
             const ta = document.getElementById(`reply_text_${key}`);
             if (ta) { ta.dataset.hadText = ''; ta.dataset.lastSaved = ''; }
@@ -4603,15 +4566,6 @@
                 if (!dr) return;
                 const m = window.messageStore[key] || {};
                 if (key.startsWith('m_') && dr.mid && (!m.replyTo || m.replyTo.mid !== dr.mid)) return;
-                if (dr.deleted) {
-                    ta.value = '';
-                    ta.dataset.hadText = '';
-                    ta.dataset.lastSaved = '';
-                    const pr = document.getElementById(`custom_prompt_${key}`);
-                    if (pr) pr.value = '';
-                    m.aiDraft = null;
-                    return;
-                }
                 if (ta.value !== (dr.text || '')) {
                     ta.value = dr.text || '';
                     ta.dataset.hadText = dr.text || dr.prompt ? '1' : '';
@@ -4674,7 +4628,7 @@
                 const key = ta.id.slice('reply_text_'.length);
                 const id = draftId(key);
                 const dr = id && d[id];
-                if (!dr || dr.deleted || ta.value.trim()) return;
+                if (!dr || ta.value.trim()) return;
                 const m = window.messageStore[key] || {};
                 // ルーム画面の各メッセージの返信欄は、同じメッセージへの返信のときだけ
                 if (key.startsWith('m_') && dr.mid && (!m.replyTo || m.replyTo.mid !== dr.mid)) return;
@@ -4775,33 +4729,23 @@
             const preview = textarea.value.trim();
             const fileNote = files.length ? `\n\n📎 添付 ${files.length}件：${files.map(f => f.name).join('、').slice(0, 80)}` : '';
             if (!confirm(`「${m.roomName}」に送信しますか？\n\n${preview.slice(0, 80)}${preview.length > 80 ? '…' : ''}${fileNote}`)) return;
-            const label = btn.textContent;
-            btn.disabled = true;
-            btn.textContent = "送信中…";
             const claim = await acquireRoomClaim(m.roomId);
-            if (!claim.ok) {
-                showToast(`このルームは「${claim.ownerName || 'ほかのウィンドウ'}」が編集中です`);
-                btn.disabled = false;
-                btn.textContent = label;
-                return;
-            }
+            if (!claim.ok) { showToast(`このルームは「${claim.ownerName || 'ほかのウィンドウ'}」が編集中です`); return; }
             const myMid = m.inCard && m.replyTo ? m.replyTo.mid : '';
             const sendClaim = await claimSendRequest(m.roomId, finalMsg, myMid);
-            if (!sendClaim.ok) {
-                showToast('同じ送信処理がほかのウィンドウで実行中か、直前に送信済みです');
-                btn.disabled = false;
-                btn.textContent = label;
-                return;
-            }
+            if (!sendClaim.ok) { showToast('同じ送信処理がほかのウィンドウで実行中か、直前に送信済みです'); return; }
 
             // 要対応カードでメッセージごとに返信した時：ほかに未返信が残っていれば、カードは残して完了にしない
             const card = btn.closest('.burst-card');
             const remain = m.inCard ? unrepliedInCard(card, myMid) : 0;
             const partial = m.inCard && remain > 0 && currentMode !== 'normal';
             if (partial) {
+                const label = btn.textContent;
+                btn.disabled = true;
+                btn.textContent = "送信中…";
                 try {
                     if (files.length) await uploadFiles(m.roomId, files, finalMsg, false, btn, '', sendClaim.key);
-                    else await callApi("send_message", { room_id: m.roomId, body: finalMsg, done: false, request_id: sendClaim.key }, { timeoutMs: 60000 });
+                    else await callApi("send_message", { room_id: m.roomId, body: finalMsg, done: false, request_id: sendClaim.key });
                     await finishSendRequest(sendClaim.key, true);
                     attachStore[key] = [];
                     renderAttach(key);
@@ -4834,10 +4778,12 @@
             }
 
             const done = currentMode !== 'normal';
+            btn.disabled = true;
+            btn.textContent = "送信中…";
             try {
                 const learnText = String(m.body || '').slice(0, 600);   // 渡辺さんに聞かずに返した例として記録（要確認のときだけ）
                 if (files.length) await uploadFiles(m.roomId, files, finalMsg, true, btn, learnText, sendClaim.key);
-                else await callApi("send_message", { room_id: m.roomId, body: finalMsg, done: true, learn_text: learnText, request_id: sendClaim.key }, { timeoutMs: 60000 });
+                else await callApi("send_message", { room_id: m.roomId, body: finalMsg, done: true, learn_text: learnText, request_id: sendClaim.key });
                 await finishSendRequest(sendClaim.key, true);
                 attachStore[key] = [];
                 clearDraft(key);
