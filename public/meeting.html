@@ -314,6 +314,49 @@
       color: #80868b;
     }
 
+    .task-form {
+      display: grid;
+      grid-template-columns: minmax(140px, 0.7fr) minmax(150px, 0.7fr) minmax(220px, 2fr);
+      gap: 10px;
+      align-items: end;
+    }
+
+    .task-form label {
+      display: grid;
+      gap: 5px;
+      color: #5f6368;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .task-form select,
+    .task-form input[type="date"],
+    .task-form input[type="text"] {
+      width: 100%;
+      height: 40px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      background: #fff;
+      color: var(--text);
+      font: inherit;
+      font-size: 14px;
+      outline: none;
+    }
+
+    .task-form select:focus,
+    .task-form input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.12);
+    }
+
+    .task-form-actions {
+      grid-column: 1 / -1;
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
     .tile-body .table-row {
       grid-column: 1 / -1;
       padding: 8px 10px;
@@ -494,6 +537,7 @@
       .document-title { font-size: 24px; }
       #documentContent { grid-template-columns: 1fr; }
       .paragraph-row { padding: 14px 12px; }
+      .task-form { grid-template-columns: 1fr; }
       .paragraph-row.heading-1,
       .paragraph-row.heading-2,
       .paragraph-row.heading-3 { padding: 12px; }
@@ -699,6 +743,55 @@
       }
 
       return null;
+    }
+
+    function parseTaskDetails(text) {
+      const task = parseTaskText(text);
+      let content = task ? task.text : String(text || "").trim();
+
+      const assigneeMatch = content.match(/^【([^】]+)】\s*/);
+      const assignee = assigneeMatch ? assigneeMatch[1].trim() : "未設定";
+      if (assigneeMatch) content = content.replace(assigneeMatch[0], "");
+
+      const dateMatch = content.match(/(?:[（\(]期限[：:\s]*([0-9]{4})[\/\-]([0-9]{1,2})[\/\-]([0-9]{1,2})[）\)])\s*$/);
+      let dateValue = "";
+      if (dateMatch) {
+        dateValue =
+          dateMatch[1] + "-" +
+          dateMatch[2].padStart(2, "0") + "-" +
+          dateMatch[3].padStart(2, "0");
+        content = content.replace(dateMatch[0], "").trim();
+      }
+
+      content = content.trim();
+      return {
+        done: task ? task.done : false,
+        assignee,
+        dateValue,
+        content
+      };
+    }
+
+    function composeTaskText(details) {
+      const mark = details.done ? "☑" : "□";
+      const assignee =
+        details.assignee && details.assignee !== "未設定"
+          ? "【" + details.assignee + "】"
+          : "";
+
+      let result = mark + " ";
+      if (assignee) result += assignee;
+      if (details.content) result += (assignee ? "" : "") + details.content;
+
+      if (details.dateValue) {
+        const dateMatch = details.dateValue.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (dateMatch) {
+          result += "（期限: " +
+            dateMatch[1] + "/" + dateMatch[2] + "/" + dateMatch[3] + "）";
+        }
+      }
+
+      return result.trim();
     }
 
     function createTableElement(tableData) {
@@ -964,6 +1057,13 @@
     }
 
     function renderEditMode(row, element) {
+      const task = parseTaskText(element.text || "");
+
+      if (task) {
+        renderTaskEditMode(row, element, task.done);
+        return;
+      }
+
       const container = document.createElement("div");
       container.className = "edit-container";
 
@@ -1005,6 +1105,123 @@
       container.appendChild(textarea);
       container.appendChild(actions);
       row.appendChild(container);
+    }
+
+    function renderTaskEditMode(row, element, done) {
+      const details = parseTaskDetails(element.text || "");
+      const assignees = [
+        "未設定",
+        "松下",
+        "松丸",
+        "藤原",
+        "古川",
+        "濱神",
+        "渡辺",
+        "全員"
+      ];
+
+      const form = document.createElement("div");
+      form.className = "task-form";
+
+      const assigneeLabel = document.createElement("label");
+      assigneeLabel.textContent = "担当者";
+      const assigneeSelect = document.createElement("select");
+      assignees.forEach((assignee) => {
+        const option = document.createElement("option");
+        option.value = assignee;
+        option.textContent = assignee;
+        assigneeSelect.appendChild(option);
+      });
+      assigneeSelect.value =
+        assignees.includes(details.assignee) ? details.assignee : "未設定";
+      assigneeLabel.appendChild(assigneeSelect);
+
+      const dateLabel = document.createElement("label");
+      dateLabel.textContent = "期限";
+      const dateInput = document.createElement("input");
+      dateInput.type = "date";
+      dateInput.value = details.dateValue;
+      dateLabel.appendChild(dateInput);
+
+      const contentLabel = document.createElement("label");
+      contentLabel.textContent = "タスク本文";
+      const contentInput = document.createElement("input");
+      contentInput.type = "text";
+      contentInput.value = details.content;
+      contentLabel.appendChild(contentInput);
+
+      const actions = document.createElement("div");
+      actions.className = "task-form-actions";
+
+      const cancelButton = document.createElement("button");
+      cancelButton.type = "button";
+      cancelButton.className = "cancel-button";
+      cancelButton.textContent = "キャンセル";
+      cancelButton.addEventListener("click", cancelEditing);
+
+      const saveButton = document.createElement("button");
+      saveButton.type = "button";
+      saveButton.className = "save-button";
+      saveButton.textContent = "保存";
+
+      actions.appendChild(cancelButton);
+      actions.appendChild(saveButton);
+
+      form.appendChild(assigneeLabel);
+      form.appendChild(dateLabel);
+      form.appendChild(contentLabel);
+      form.appendChild(actions);
+
+      contentInput.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          cancelEditing();
+        }
+      });
+
+      saveButton.addEventListener("click", async () => {
+        if (saveButton.disabled) return;
+
+        saveButton.disabled = true;
+        cancelButton.disabled = true;
+        assigneeSelect.disabled = true;
+        dateInput.disabled = true;
+        contentInput.disabled = true;
+        saveButton.innerHTML =
+          '<span class="spinner"></span><span>保存中...</span>';
+
+        const newText = composeTaskText({
+          done: done,
+          assignee: assigneeSelect.value,
+          dateValue: dateInput.value,
+          content: contentInput.value.trim()
+        });
+
+        try {
+          await executeSaveParagraph(element, newText);
+          state.editingIndex = null;
+          renderDocument();
+          setStatus("タスクを保存しました");
+          showToast("タスクを保存しました", "success");
+        } catch (error) {
+          console.error(error);
+          saveButton.disabled = false;
+          cancelButton.disabled = false;
+          assigneeSelect.disabled = false;
+          dateInput.disabled = false;
+          contentInput.disabled = false;
+          saveButton.textContent = "保存";
+          showToast(
+            error instanceof Error
+              ? error.message
+              : "タスクの保存に失敗しました",
+            "error"
+          );
+        }
+      });
+
+      row.appendChild(form);
+      contentInput.focus();
     }
 
     function renderDocOptions(docs) {
