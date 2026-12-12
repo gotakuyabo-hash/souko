@@ -81,6 +81,11 @@
     color: #1a252f;
     background: #fff;
   }
+  .doc-search-count {
+    flex: 0 0 auto;
+    font-size: 12px;
+    color: #cbd5e1;
+  }
   .btn-top {
     background: #34495e;
     color: #fff;
@@ -236,6 +241,8 @@
   .task-item.done { background: #f1f5f9; border-color: #cbd5e1; }
   .task-item.done .task-text { text-decoration: line-through; color: #94a3b8; }
   .task-item.hidden-by-filter { display: none; }
+  .task-item.hidden-by-search { display: none; }
+  .section-card.hidden-by-search { display: none; }
 
   .task-actions {
     display: flex;
@@ -316,6 +323,8 @@
 <div class="top-bar">
   <div class="top-bar-row">
     <input type="search" id="doc-search" class="doc-search" placeholder="文書名で検索">
+    <input type="search" id="content-search" class="doc-search" placeholder="選択中の議事録を本文・担当者・期限で検索">
+    <span class="doc-search-count" id="doc-search-count"></span>
     <select id="doc-select">
       <option value="">文書を読み込み中...</option>
     </select>
@@ -393,6 +402,7 @@
   let currentStatus = { checked: {}, overrides: {}, custom: [] };
   let currentFilter = "all";
   let currentAssigneeFilter = "all";
+  let currentContentQuery = "";
   let unsubscribeSnap = null;
   let availableDocs = [];
 
@@ -402,6 +412,8 @@
   const syncStatusEl = document.getElementById("sync-status");
   const openDocBtn = document.getElementById("btn-open-doc");
   const docSearchEl = document.getElementById("doc-search");
+  const contentSearchEl = document.getElementById("content-search");
+  const docSearchCountEl = document.getElementById("doc-search-count");
   const requestedDocId = new URLSearchParams(location.search).get("doc");
 
   const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -488,6 +500,7 @@
     docSelect.innerHTML = "";
     if (!docs || docs.length === 0) {
       docSelect.innerHTML = '<option value="">該当する文書がありません</option>';
+      docSearchCountEl.textContent = "0件";
       return;
     }
     docs.forEach(d => {
@@ -496,6 +509,7 @@
         opt.textContent = d.title;
         docSelect.appendChild(opt);
     });
+    docSearchCountEl.textContent = `${docs.length}件`;
   }
 
   function ensureRequestedDocOption() {
@@ -512,6 +526,8 @@
   async function selectDoc(docId) {
     if (!docId) return;
     currentDocId = docId;
+    contentSearchEl.value = "";
+    currentContentQuery = "";
     openDocBtn.style.display = "inline-block";
     openDocBtn.href = `https://docs.google.com/document/d/${docId}/edit`;
     contentArea.innerHTML = '<div class="empty-state">文書データを解析中...</div>';
@@ -619,6 +635,7 @@
     (currentDocData.sections || []).forEach(sec => {
       const card = document.createElement("div");
       card.className = "section-card";
+      const cardSearchText = [sec.title];
 
       const h2 = document.createElement("h2");
       h2.className = "section-title";
@@ -632,6 +649,7 @@
           const st = document.createElement("div");
           st.className = "sub-title";
           st.textContent = blk.subtitle;
+          cardSearchText.push(blk.subtitle);
           sub.appendChild(st);
         }
         if (blk.items && blk.items.length > 0) {
@@ -645,6 +663,7 @@
               li.textContent = it.text;
               if (it.level > 0) li.classList.add("lv1");
             }
+            cardSearchText.push(li.textContent);
             ul.appendChild(li);
           });
           sub.appendChild(ul);
@@ -677,11 +696,14 @@
               saveStatusToFirestore();
             }
           });
+          row.dataset.searchText = [t.text, meta.assignee, meta.limit].join(" ");
+          cardSearchText.push(row.dataset.searchText);
           tbox.appendChild(row);
         });
         card.appendChild(tbox);
       }
 
+      card.dataset.searchText = cardSearchText.join(" ");
       grid.appendChild(card);
     });
 
@@ -689,6 +711,7 @@
     const customCard = document.createElement("div");
     customCard.className = "section-card span-full";
     customCard.innerHTML = `<h2 class="section-title">➕ 追加タスクメモ（クラウド共有）</h2>`;
+    const customSearchText = ["追加タスクメモ"];
     const cBox = document.createElement("div");
     cBox.className = "task-box";
     cBox.style.marginTop = "0";
@@ -713,6 +736,8 @@
           saveStatusToFirestore();
         }
       });
+      row.dataset.searchText = [item.text, item.person || "", item.limit || ""].join(" ");
+      customSearchText.push(row.dataset.searchText);
       cBox.appendChild(row);
     });
 
@@ -739,6 +764,7 @@
       saveStatusToFirestore();
     });
     cBox.appendChild(addArea);
+    customCard.dataset.searchText = customSearchText.join(" ");
     customCard.appendChild(cBox);
     grid.appendChild(customCard);
 
@@ -860,6 +886,7 @@
 
   function updateProgressAndFilter() {
     const items = document.querySelectorAll(".task-item");
+    const contentQuery = currentContentQuery.toLocaleLowerCase();
     let total = 0;
     let doneCount = 0;
     items.forEach(item => {
@@ -876,6 +903,14 @@
       if (currentAssigneeFilter === "__unassigned__" && itemAssignee !== "") show = false;
       if (currentAssigneeFilter !== "all" && currentAssigneeFilter !== "__unassigned__" && itemAssignee !== currentAssigneeFilter) show = false;
       item.classList.toggle("hidden-by-filter", !show);
+      const matchesSearch = !contentQuery ||
+        String(item.dataset.searchText || item.textContent || "").toLocaleLowerCase().includes(contentQuery);
+      item.classList.toggle("hidden-by-search", !matchesSearch);
+    });
+    document.querySelectorAll(".section-card").forEach(card => {
+      const matchesSearch = !contentQuery ||
+        String(card.dataset.searchText || card.textContent || "").toLocaleLowerCase().includes(contentQuery);
+      card.classList.toggle("hidden-by-search", !matchesSearch);
     });
     const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
     document.getElementById("progress-count").textContent = `${doneCount} / ${total} 完了 (${pct}%)`;
@@ -890,6 +925,10 @@
       !query || String(d.title || "").toLocaleLowerCase().includes(query)
     );
     renderDocOptions(filtered);
+  });
+  contentSearchEl.addEventListener("input", () => {
+    currentContentQuery = contentSearchEl.value.trim();
+    updateProgressAndFilter();
   });
   assigneeFilterEl.addEventListener("change", () => {
     currentAssigneeFilter = assigneeFilterEl.value;
