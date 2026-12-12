@@ -264,7 +264,7 @@
       border-bottom-color: #e2e8f0;
     }
 
-    /* ▼▼▼ タスク専用のカード・見出しスタイル ▼▼▼ */
+    /* タスク専用カード・見出し */
     .tile-card.task-card {
       border-color: #fde68a;
       box-shadow: 0 4px 12px rgba(245, 158, 11, 0.08);
@@ -335,7 +335,7 @@
       border-color: #cbd5e1;
     }
 
-    /* ▼▼▼ タスク行の特別スタイル ▼▼▼ */
+    /* タスク行の特別スタイル */
     .paragraph-row.task-row {
       border: 1px solid #f1f5f9;
       border-left: 4px solid var(--task-accent);
@@ -410,7 +410,7 @@
       border-right: 0;
     }
 
-    /* ▼▼▼ タスクアイテム・バッジ表示 ▼▼▼ */
+    /* タスクアイテム・バッジ表示 */
     .todo-item {
       display: flex;
       align-items: flex-start;
@@ -978,7 +978,7 @@
 
       let result = mark + " ";
       if (assignee) result += assignee;
-      if (details.content) result += (assignee ? "" : "") + details.content;
+      if (details.content) result += details.content;
 
       if (details.dateValue) {
         const dateMatch = details.dateValue.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -1033,7 +1033,7 @@
       return value;
     }
 
-    // タスク本文・バッジ（担当者、期限）のレンダリング
+    // タスクバッジと本文の生成
     function renderTaskContent(container, rawText, isDone) {
       container.replaceChildren();
       const details = parseTaskDetails(rawText);
@@ -1267,7 +1267,7 @@
           card.classList.add("full-width");
         }
 
-        // タスクセクションかどうかの判定（タイトル名または中にタスクが含まれるか）
+        // タスクセクションかどうかの判定
         const isTaskSection =
           /タスク|TODO|ToDo|Action|アクション|宿題|決定事項/i.test(headingText) ||
           group.elements.some((el) => parseTaskText(el.text || ""));
@@ -1512,6 +1512,81 @@
       elements.docSearchCount.textContent = docs.length + "件";
     }
 
+    // ドキュメント読み込み関数（loadDocListより前に定義）
+    async function loadDocument(docId) {
+      const normalizedDocId = String(docId || "").trim();
+
+      if (!normalizedDocId) {
+        showToast("ドキュメントIDを入力してください", "error");
+        elements.docIdInput.focus();
+        return;
+      }
+
+      elements.loadButton.disabled = true;
+      elements.loadButton.textContent = "読込中...";
+      setStatus("ドキュメントを読み込んでいます...");
+      state.editingIndex = null;
+
+      try {
+        const url = window.APP_URL +
+          "?action=getDocument&docId=" +
+          encodeURIComponent(normalizedDocId);
+
+        const response = await fetch(url, {
+          method: "GET",
+          credentials: "same-origin"
+        });
+
+        if (!response.ok) {
+          throw new Error("サーバーエラー: " + response.status);
+        }
+
+        let data;
+        try {
+          data = await response.json();
+        } catch (error) {
+          throw new Error("レスポンスJSONの解析に失敗しました");
+        }
+
+        if (!data || data.ok !== true) {
+          throw new Error(data && data.error
+            ? data.error
+            : "ドキュメントの取得に失敗しました");
+        }
+
+        const documentData =
+          data.data && typeof data.data === "object" ? data.data : data;
+
+        state.docId = normalizedDocId;
+        state.elements = Array.isArray(documentData.elements)
+          ? documentData.elements
+          : [];
+
+        elements.docIdInput.value = normalizedDocId;
+        elements.documentTitle.textContent = documentData.title || "議事録";
+        elements.documentTitle.hidden = false;
+        updateDirectDocumentLink(normalizedDocId);
+        renderDocument();
+        setStatus(state.elements.length + "件の段落を読み込みました");
+      } catch (error) {
+        console.error(error);
+        state.docId = "";
+        state.elements = [];
+        elements.documentTitle.hidden = true;
+        elements.documentContent.innerHTML =
+          '<div class="error-state">ドキュメントを読み込めませんでした</div>';
+        setStatus("読み込みに失敗しました");
+        showToast(
+          error instanceof Error ? error.message : "ドキュメントの取得に失敗しました",
+          "error"
+        );
+      } finally {
+        elements.loadButton.disabled = false;
+        elements.loadButton.textContent = "読込";
+      }
+    }
+
+    // 文書一覧読み込み関数
     async function loadDocList() {
       elements.docSelect.innerHTML =
         '<option value="">文書一覧を読み込み中...</option>';
@@ -1627,10 +1702,7 @@
           alert(message);
         }
 
-        showToast(
-          message,
-          "error"
-        );
+        showToast(message, "error");
       }
     }
 
@@ -1665,6 +1737,7 @@
       updateDirectDocumentLink(initialDocId);
     }
 
+    // 初回読み込み開始
     loadDocList();
   </script>
 </body>
