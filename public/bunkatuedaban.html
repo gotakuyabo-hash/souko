@@ -1556,17 +1556,69 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                         }))
                     };
                 });
-                return orders;
-            }
-            processedDataRows.forEach(r => {
-                const sn = String(r.orderSn ?? '').trim() || "UNKNOWN";
-                if (!orders[sn]) orders[sn] = { tracking: r.trackingNum, items: [] };
-                orders[sn].items.push({
-                    name: r.jpName, sku: r.sku, qty: String(r.baseQty * r.multiplier),
-                    visual: needsVisualCheck(r.baseSku)
+            } else {
+                processedDataRows.forEach(r => {
+                    const sn = String(r.orderSn ?? '').trim() || "UNKNOWN";
+                    if (!orders[sn]) orders[sn] = { tracking: r.trackingNum, items: [] };
+                    orders[sn].items.push({
+                        name: r.jpName, sku: r.sku, qty: String(r.baseQty * r.multiplier),
+                        visual: needsVisualCheck(r.baseSku)
+                    });
                 });
-            });
+            }
             return orders;
+        }
+
+        // 検品書の印刷順：まとまるくんと同じく棚番の降順。
+        // 1注文に複数SKUがあるものは棚番に関係なく最後にする。
+        function compareInspectionShelf(a, b) {
+            const sa = String(a || '').trim();
+            const sb = String(b || '').trim();
+            if (!sa && sb) return 1;
+            if (sa && !sb) return -1;
+            if (!sa && !sb) return 0;
+            return -sa.localeCompare(sb, 'ja', { numeric: true, sensitivity: 'base' });
+        }
+
+        function getInspectionShelfKeys(sn) {
+            const keys = new Set();
+            processedDataRows.forEach(r => {
+                const rowSn = String(r.orderSn ?? '').trim() || "UNKNOWN";
+                if (rowSn !== String(sn ?? '').trim()) return;
+                const shelf = String(r.shelf || '').trim();
+                if (shelf) keys.add(shelf);
+            });
+            return [...keys].sort(compareInspectionShelf);
+        }
+
+        function inspectionHasMultipleSkus(sn) {
+            const skus = new Set();
+            processedDataRows.forEach(r => {
+                const rowSn = String(r.orderSn ?? '').trim() || "UNKNOWN";
+                if (rowSn !== String(sn ?? '').trim()) return;
+                const sku = String(r.baseSku || r.sku || '').trim();
+                if (sku) skus.add(sku);
+            });
+            return skus.size > 1;
+        }
+
+        function getInspectionOrderNosInPrintOrder(orders) {
+            return Object.keys(orders).sort((snA, snB) => {
+                const multiA = inspectionHasMultipleSkus(snA) ? 1 : 0;
+                const multiB = inspectionHasMultipleSkus(snB) ? 1 : 0;
+                if (multiA !== multiB) return multiA - multiB;
+
+                const shelvesA = getInspectionShelfKeys(snA);
+                const shelvesB = getInspectionShelfKeys(snB);
+                const max = Math.max(shelvesA.length, shelvesB.length);
+                for (let i = 0; i < max; i++) {
+                    if (i >= shelvesA.length) return 1;
+                    if (i >= shelvesB.length) return -1;
+                    const c = compareInspectionShelf(shelvesA[i], shelvesB[i]);
+                    if (c) return c;
+                }
+                return String(snA).localeCompare(String(snB), 'ja', { numeric: true });
+            });
         }
 
         // 検品書1枚（スキャン照合用：QR・注文番号・追跡番号を上に大きく、商品は確認用に一覧）
@@ -1631,7 +1683,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
             const area = document.getElementById('inspectionPrintArea');
             area.innerHTML = '';
             const orders = buildInspectionOrders();
-            Object.keys(orders).forEach(sn => area.appendChild(buildInspectionSlip(sn, orders[sn])));
+            getInspectionOrderNosInPrintOrder(orders).forEach(sn => area.appendChild(buildInspectionSlip(sn, orders[sn])));
             document.getElementById('inspectionModal').classList.remove('hidden');
         }
 
