@@ -6,6 +6,9 @@
   let memoryPairs = [];
   let initialized = false;
   let lastMatches = {};
+  let lastHistory = {};
+  const RECENT_HISTORY_LIMIT = 50;
+  const RELATED_HISTORY_LIMIT = 20;
 
   function openDb() {
     return new Promise((resolve, reject) => {
@@ -167,6 +170,72 @@ function findSimilarPairs(params) {
     }).join("\n\n");
   }
 
+  function cleanMessageBody(body) {
+    return String(body || "")
+      .replace(/\[rp aid=\d+ to=\d+-\d+\][^\n]*\n?/gi, "")
+      .replace(/\[To:\d+\][^\n]*\n?/gi, "")
+      .replace(/\[toall\]/gi, "")
+      .replace(/\[reply\][^\n]*\n?/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function historyText(messages) {
+    return (Array.isArray(messages) ? messages : []).map(m => {
+      const name = m.account && m.account.name ? m.account.name : "";
+      const body = cleanMessageBody(m.body);
+      if (!body) return "";
+      const date = m.send_time
+        ? new Date(Number(m.send_time) * 1000).toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+        : "";
+      return `${date ? `[${date}] ` : ""}${name ? name + ": " : ""}${body}`.slice(0, 500);
+    }).filter(Boolean).join("\n");
+  }
+
+  function selectHistory(messages, latestText) {
+    const list = (Array.isArray(messages) ? messages : []).filter(m => cleanMessageBody(m.body));
+    const recent = list.slice(-RECENT_HISTORY_LIMIT);
+    const recentSet = new Set(recent);
+    const older = list.filter(m => !recentSet.has(m));
+    const queryTokens = tokenize([latestText, cleanMessageBody(list[list.length - 1]?.body)].filter(Boolean).join("\n"));
+
+    const ranked = older.map(m => {
+      const body = cleanMessageBody(m.body);
+      const score = jaccard(queryTokens, tokenize(body));
+      return { m, score };
+    }).sort((a, b) => b.score - a.score)
+      .filter(x => x.score > 0)
+      .slice(0, RELATED_HISTORY_LIMIT)
+      .sort((a, b) => Number(a.m.send_time || 0) - Number(b.m.send_time || 0))
+      .map(x => x.m);
+
+    return { recent, related: ranked };
+  }
+
+  async function fetchHistory(m) {
+    if (!m.roomId) return { recent: [], related: [] };
+    try {
+      const data = await callApi("get_room_data", { room_id: m.roomId });
+      return selectHistory(data.messages || [], m.body || m.context || "");
+    } catch (e) {
+      console.warn("履歴参照の取得に失敗しました:", e.message);
+      return { recent: [], related: [] };
+    }
+  }
+
+  function buildReferenceText(matches, history) {
+    const parts = [];
+    const fewShot = buildFewShot(matches);
+    if (fewShot) parts.push("類似した過去事例（最大5件）\n" + fewShot);
+    if (history.recent && history.recent.length) {
+      parts.push("直近のやり取り（最大50件）\n" + historyText(history.recent));
+    }
+    if (history.related && history.related.length) {
+      parts.push("今回の内容に関連する過去メッセージ（最大20件）\n" + historyText(history.related));
+    }
+    return parts.join("\n\n");
+  }
+
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
@@ -178,7 +247,7 @@ function findSimilarPairs(params) {
       <div class="mt-2 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 space-y-2">
         <input id="ai_memo_${key}" type="text" class="inp bg-white" placeholder="AIへの指示メモ（任意）">
         <div class="flex gap-2">
-          <button type="button" onclick="AutoReplyAddon.generate('${key}','通常',this)" class="btn btn-ai flex-1">✨ AI返信案を生成</button>
+          <button type="button" onclick="AutoReplyAddon.generate('${key}','通常',this)" class="btn btn-ai flex-1">✨ 履歴を参照して生成</button>
           <button type="button" onclick="AutoReplyAddon.manage()" class="btn btn-sub shrink-0" title="ナレッジ管理">📚</button>
         </div>
         <textarea id="ai_result_${key}" rows="6" class="inp bg-white" placeholder="生成された返信案（編集できます）"></textarea>
@@ -200,6 +269,7 @@ function findSimilarPairs(params) {
   async function open(key) {
     await init();
     render(key);
+    await generate(key, "通常");
   }
 
   async function generate(key, tone, btn) {
@@ -214,6 +284,9 @@ function findSimilarPairs(params) {
       instructionMemo: memo
     });
     lastMatches[key] = matches;
+    const history = await fetchHistory(m);
+    lastHistory[key] = history;
+    const referenceText = buildReferenceText(matches, history);
     const result = document.getElementById("ai_result_" + key);
     if (btn) { btn.disabled = true; btn.textContent = "生成中…"; }
     try {
@@ -225,7 +298,7 @@ function findSimilarPairs(params) {
         custom_prompt: memo,
         instructionMemo: memo,
         tone,
-        few_shot: buildFewShot(matches)
+        few_shot: referenceText
       });
       const text = data.ai_reply || "";
       if (result) result.value = text;
@@ -241,16 +314,26 @@ function findSimilarPairs(params) {
 
   function updateMatches(key) {
     const matches = lastMatches[key] || [];
+    const history = lastHistory[key] || { recent: [], related: [] };
     const host = document.getElementById("ai_matches_" + key);
     const toggle = host?.previousElementSibling;
-    if (toggle) toggle.textContent = "▼ 参照した過去事例（" + matches.length + "件）";
-    if (host) host.innerHTML = matches.map(x => `
-      <div class="rounded-lg bg-white border p-2 text-xs space-y-1">
-        <b>${esc(x.pair.room_name || "ルーム未設定")} / ${esc(x.pair.category)}</b>
-        <div>相手: ${esc(x.pair.incoming_latest || "")}</div>
-        <div>方針: ${esc(x.pair.intent_hint || "")}</div>
-        <div>返信: ${esc(x.pair.ideal_reply || "")}</div>
-      </div>`).join("");
+    if (toggle) {
+      toggle.textContent = "▼ 参照内容（直近" + history.recent.length + "件・関連" + history.related.length + "件・類似事例" + matches.length + "件）";
+    }
+    if (host) {
+      const historyHtml = `
+        <div class="rounded-lg bg-white border p-2 text-xs space-y-1">
+          <b>このルームの履歴</b>
+          <div>直近${history.recent.length}件・今回の内容に関連する過去メッセージ${history.related.length}件を参照</div>
+        </div>`;
+      host.innerHTML = historyHtml + matches.map(x => `
+        <div class="rounded-lg bg-white border p-2 text-xs space-y-1">
+          <b>${esc(x.pair.room_name || "ルーム未設定")} / ${esc(x.pair.category)}</b>
+          <div>相手: ${esc(x.pair.incoming_latest || "")}</div>
+          <div>方針: ${esc(x.pair.intent_hint || "")}</div>
+          <div>返信: ${esc(x.pair.ideal_reply || "")}</div>
+        </div>`).join("");
+    }
   }
 
   function toggleMatches(key) {
