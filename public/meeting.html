@@ -236,6 +236,8 @@
     .tile-card {
       min-width: 0;
       height: 100%;
+      display: flex;
+      flex-direction: column;
       overflow: hidden;
       border: 1px solid #e2e8f0;
       border-radius: 14px;
@@ -349,6 +351,7 @@
       display: grid;
       gap: 8px;
       padding: 14px;
+      flex: 1 1 auto;
     }
 
     .tile-body .paragraph-row {
@@ -373,6 +376,49 @@
       display: none;
     }
 
+    /* ▼▼▼ タイル最下部のアクションフッター（空欄・タスク追加） ▼▼▼ */
+    .tile-footer {
+      padding: 8px 12px 10px;
+      display: flex;
+      gap: 8px;
+      border-top: 1px dashed #e2e8f0;
+      background: #fafcff;
+    }
+
+    .tile-add-btn {
+      height: 32px;
+      padding: 0 10px;
+      background: #ffffff;
+      color: #475569;
+      border: 1px dashed #cbd5e1;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: all 0.15s ease;
+      flex: 1 1 0;
+    }
+
+    .tile-add-btn:hover {
+      background: #eff6ff;
+      border-color: #93c5fd;
+      color: var(--primary);
+      border-style: solid;
+      box-shadow: none;
+      transform: none;
+    }
+
+    .tile-add-btn.task-btn:hover {
+      background: #fffbeb;
+      border-color: #fde68a;
+      color: #b45309;
+    }
+
     .paragraph-row {
       position: relative;
       height: 100%;
@@ -390,7 +436,6 @@
       border-color: #cbd5e1;
     }
 
-    /* ▼▼▼ 空欄段落のスタイル（見つけやすく削除しやすい） ▼▼▼ */
     .paragraph-row.empty-row {
       border: 1px dashed #cbd5e1;
       background: #f8fafc;
@@ -739,7 +784,6 @@
       font-size: 18px;
     }
 
-    /* ▼▼▼ 行ホバー時のアクションボタングループ ▼▼▼ */
     .row-actions {
       position: absolute;
       top: 50%;
@@ -945,7 +989,6 @@
         <input id="docIdInput" class="doc-input" type="text"
           placeholder="GoogleドキュメントID" autocomplete="off">
         <button id="loadButton" type="button">読込</button>
-        <!-- ▼▼▼ 空行一括削除ボタン ▼▼▼ -->
         <button id="cleanBlankButton" class="link-button clean-btn" type="button" title="ドキュメント内のすべての空欄段落をまとめて削除">🧹 空行を一括削除</button>
         <a id="openDocumentLink" class="link-button" href="#" target="_blank"
           rel="noopener noreferrer">Docsを開く</a>
@@ -1410,7 +1453,6 @@
       }
     }
 
-    // ▼▼▼ 段落個別削除処理（通常段落・空段落・タスク共通） ▼▼▼
     async function deleteParagraphElement(element, rowElement, deleteBtn) {
       const text = String(element.text || "").trim();
       const isBlank = !text;
@@ -1486,14 +1528,12 @@
       }
     }
 
-    // ▼▼▼ 空欄段落の一括削除処理 ▼▼▼
     async function deleteBlankParagraphs() {
       if (!state.docId || !state.elements.length) {
         showToast("ドキュメントが読み込まれていません", "error");
         return;
       }
 
-      // 表や見出し以外で、テキストが空（空白スペースのみ含む）の段落を抽出
       const blankElements = state.elements.filter((el) => {
         const type = String(el.type || "").toUpperCase();
         if (type === "TABLE") return false;
@@ -1514,7 +1554,6 @@
       elements.cleanBlankButton.disabled = true;
       elements.cleanBlankButton.textContent = "削除中...";
 
-      // 降順ソート
       const indices = blankElements.map((el) => el.elementIndex).sort((a, b) => b - a);
 
       try {
@@ -1545,6 +1584,54 @@
       } finally {
         elements.cleanBlankButton.disabled = false;
         elements.cleanBlankButton.textContent = "🧹 空行を一括削除";
+      }
+    }
+
+    // ▼▼▼ 空欄／タスクの新規挿入処理 ▼▼▼
+    async function insertParagraphElement(group, initialText, button) {
+      if (!state.docId) {
+        showToast("ドキュメントが読み込まれていません", "error");
+        return;
+      }
+
+      // 挿入位置（セクション内の最後の要素の次）
+      let targetIndex = null;
+      if (group.elements && group.elements.length > 0) {
+        const lastEl = group.elements[group.elements.length - 1];
+        if (lastEl.elementIndex != null) targetIndex = lastEl.elementIndex + 1;
+      } else if (group.headingElement && group.headingElement.elementIndex != null) {
+        targetIndex = group.headingElement.elementIndex + 1;
+      }
+
+      const originalHtml = button.innerHTML;
+      button.disabled = true;
+      button.innerHTML = '<span class="spinner" style="width:12px;height:12px;border-width:1.5px;border-color:rgba(37,99,235,0.25);border-top-color:#2563eb;"></span><span>追加中...</span>';
+
+      try {
+        const response = await fetch(window.APP_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "insertParagraph",
+            docId: state.docId,
+            insertIndex: targetIndex,
+            text: initialText || ""
+          })
+        });
+
+        if (!response.ok) throw new Error("サーバーエラー: " + response.status);
+        const data = await response.json();
+        if (!data || data.ok !== true) throw new Error(data && data.error ? data.error : "追加に失敗しました");
+
+        // ドキュメント全体を再読み込みしてインデックスを同期
+        await loadDocument(state.docId);
+        showToast(initialText ? "タスクを追加しました" : "空欄を追加しました", "success");
+
+      } catch (error) {
+        console.error("段落追加エラー:", error);
+        button.disabled = false;
+        button.innerHTML = originalHtml;
+        showToast(error instanceof Error ? error.message : "追加に失敗しました", "error");
       }
     }
 
@@ -1607,7 +1694,6 @@
 
           row.appendChild(todo);
         } else {
-          // 通常段落または空段落
           if (isBlank && !headingClass) {
             row.classList.add("empty-row");
             const placeholder = document.createElement("span");
@@ -1622,7 +1708,6 @@
           }
         }
 
-        // ▼▼▼ 行ホバー時アクションボタン（編集 ＆ 削除） ▼▼▼
         if (element.canEdit !== false) {
           const actionsWrap = document.createElement("div");
           actionsWrap.className = "row-actions";
@@ -1637,7 +1722,6 @@
           });
           actionsWrap.appendChild(editButton);
 
-          // すべての段落（通常文・空段落・タスク）に削除ボタンを設置
           const deleteBtn = document.createElement("button");
           deleteBtn.type = "button";
           deleteBtn.className = "action-icon-btn delete-btn";
@@ -1701,6 +1785,7 @@
           card.classList.add("task-card");
         }
 
+        // 1. タイルヘッダー
         const header = document.createElement("div");
         header.className = "tile-header";
         if (isTaskSection) {
@@ -1735,6 +1820,7 @@
 
         header.appendChild(deleteBtn);
 
+        // 2. タイル本体（段落群）
         const body = document.createElement("div");
         body.className = "tile-body";
 
@@ -1742,8 +1828,44 @@
           body.appendChild(createParagraphRow(element));
         });
 
+        // 3. 【新規】タイルフッター（空欄追加 ＆ タスク追加ボタン）
+        const footer = document.createElement("div");
+        footer.className = "tile-footer";
+
+        const addBlankBtn = document.createElement("button");
+        addBlankBtn.type = "button";
+        addBlankBtn.className = "tile-add-btn";
+        addBlankBtn.innerHTML = `
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          <span>空欄を追加</span>
+        `;
+        addBlankBtn.addEventListener("click", () => {
+          insertParagraphElement(group, "", addBlankBtn);
+        });
+
+        const addTaskBtn = document.createElement("button");
+        addTaskBtn.type = "button";
+        addTaskBtn.className = "tile-add-btn task-btn";
+        addTaskBtn.innerHTML = `
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="9 11 12 14 22 4"></polyline>
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+          </svg>
+          <span>タスクを追加</span>
+        `;
+        addTaskBtn.addEventListener("click", () => {
+          insertParagraphElement(group, "□ 【未設定】 新しいタスク", addTaskBtn);
+        });
+
+        footer.appendChild(addBlankBtn);
+        footer.appendChild(addTaskBtn);
+
         card.appendChild(header);
         card.appendChild(body);
+        card.appendChild(footer);
         fragment.appendChild(card);
       });
 
@@ -1802,7 +1924,6 @@
       saveButton.textContent = "保存";
 
       const handleSave = () => {
-        // 空にして保存した場合は削除を確認
         if (!textarea.value.trim()) {
           deleteParagraphElement(element, row, saveButton);
           return;
@@ -1936,7 +2057,6 @@
       saveButton.addEventListener("click", async () => {
         if (saveButton.disabled) return;
 
-        // タスク本文が空の場合は削除を確認
         if (!contentTextarea.value.trim()) {
           deleteParagraphElement(element, row, saveButton);
           return;
@@ -2222,7 +2342,6 @@
       renderDocOptions(filtered);
     });
 
-    // 空行一括削除ボタンのイベント登録
     elements.cleanBlankButton.addEventListener("click", deleteBlankParagraphs);
 
     const initialDocId = getQueryDocId();
