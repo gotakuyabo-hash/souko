@@ -250,6 +250,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 <div class="flex justify-between items-center">
                     <h2 class="text-lg font-semibold"><i class="fa-solid fa-database text-slate-400 mr-2"></i>Firestore商品マスタ管理 (medicarry_products_master)</h2>
                     <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <button onclick="downloadMasterShelfTemplate()" class="bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-700 px-3 py-2 rounded-lg font-semibold"><i class="fa-solid fa-download mr-1"></i>棚番一括登録CSV</button>
                         <button onclick="openMasterImportModal()" class="bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg font-semibold"><i class="fa-solid fa-file-import mr-1 text-slate-400"></i>CSV・コピペ一括インポート</button>
                         <span class="act-sep"></span>
                         <button onclick="clearMasterFirestore()" class="text-rose-600 px-3 py-2 rounded-lg hover:bg-rose-50 font-semibold"><i class="fa-solid fa-trash-can mr-1"></i>全クリア</button>
@@ -304,6 +305,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 <button onclick="closeMasterImportModal()"><i class="fa-solid fa-xmark"></i></button>
             </div>
             <div class="space-y-4 text-xs">
+                <button type="button" onclick="downloadMasterShelfTemplate()" class="bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-700 px-3 py-2 rounded-lg font-semibold"><i class="fa-solid fa-download mr-1"></i>棚番一括登録用CSVテンプレートをダウンロード</button>
                 <div>
                     <label class="font-semibold block mb-1">1. CSVファイルをアップロード</label>
                     <input type="file" id="masterCsvInput" accept=".csv, .xlsx, .xls" class="block w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 cursor-pointer border rounded-lg p-1">
@@ -314,8 +316,8 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                     <div class="flex-grow border-t border-slate-200"></div>
                 </div>
                 <div>
-                    <label class="font-semibold block mb-1">2. タブ区切りテキストを貼り付け（商品名 tab SKU）</label>
-                    <textarea id="masterPasteTextarea" rows="6" class="w-full font-mono text-xs border rounded-xl p-3 bg-slate-50" placeholder="例: Hoyuカラーシャンプー ... [Tab] 4987205825040"></textarea>
+                    <label class="font-semibold block mb-1">2. タブ区切りテキストを貼り付け（SKU tab 商品名 tab 棚番 tab 倍率 tab 画像URL）</label>
+                    <textarea id="masterPasteTextarea" rows="6" class="w-full font-mono text-xs border rounded-xl p-3 bg-slate-50" placeholder="例: 4987205825040 [Tab] Hoyuカラーシャンプー [Tab] A-01 [Tab] 1 [Tab]"></textarea>
                 </div>
             </div>
             <div class="flex justify-end space-x-2 pt-3 border-t">
@@ -675,6 +677,38 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
             document.getElementById('masterImportModal').classList.add('hidden');
         }
 
+        function csvCell(value) {
+            const text = String(value ?? '');
+            return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+        }
+
+        function downloadMasterShelfTemplate() {
+            const data = [['SKU', '商品名', '棚番', '倍率', '画像URL']];
+            multiplierMaster.forEach(rule => {
+                const items = rule.items && rule.items.length ? rule.items : [{ jpName: '', shelf: '', multiplier: 1, imageUrl: '' }];
+                items.forEach(item => {
+                    data.push([
+                        String(rule.key || ''),
+                        String(item.jpName || ''),
+                        String(item.shelf || ''),
+                        String(item.multiplier || 1),
+                        String(item.imageUrl || '')
+                    ]);
+                });
+            });
+
+            const csv = '\uFEFF' + data.map(row => row.map(csvCell).join(',')).join('\r\n');
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `商品マスタ_棚番一括登録_${new Date().toISOString().slice(0, 10)}.csv`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            URL.revokeObjectURL(url);
+        }
+
         async function executeMasterImport() {
             const csvFileInput = document.getElementById('masterCsvInput');
             const pasteText = document.getElementById('masterPasteTextarea').value.trim();
@@ -691,13 +725,19 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                         for (let i = 1; i < rows.length; i++) {
                             let r = rows[i];
                             if (r && r.length >= 2) {
-                                let name = String(r[0] || "").trim();
-                                let sku = String(r[1] || "").trim();
-                                if (/^\d{8,15}$/.test(name) && !/^\d{8,15}$/.test(sku)) {
-                                    let tmp = name; name = sku; sku = tmp;
+                                let first = String(r[0] || "").trim();
+                                let second = String(r[1] || "").trim();
+                                let sku = first;
+                                let name = second;
+                                let shelf = r[2] == null ? '' : String(r[2]).trim();
+                                let multiplier = parseInt(r[3], 10) || 1;
+                                let imageUrl = r[4] == null ? '' : String(r[4]).trim();
+                                if (/^\d{8,15}$/.test(second) && !/^\d{8,15}$/.test(first)) {
+                                    sku = second;
+                                    name = first;
                                 }
                                 if (sku && name) {
-                                    rowsToImport.push({ key: sku, jpName: name });
+                                    rowsToImport.push({ key: sku, jpName: name, shelf, multiplier, imageUrl });
                                 }
                             }
                         }
@@ -713,13 +753,19 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 lines.forEach(line => {
                     const cols = line.split('\t');
                     if (cols.length >= 2) {
-                        let name = cols[0].trim();
-                        let sku = cols[1].trim();
-                        if (/^\d{8,15}$/.test(name) && !/^\d{8,15}$/.test(sku)) {
-                            let tmp = name; name = sku; sku = tmp;
+                        let first = cols[0].trim();
+                        let second = cols[1].trim();
+                        let sku = first;
+                        let name = second;
+                        let shelf = (cols[2] || '').trim();
+                        let multiplier = parseInt(cols[3], 10) || 1;
+                        let imageUrl = (cols[4] || '').trim();
+                        if (/^\d{8,15}$/.test(second) && !/^\d{8,15}$/.test(first)) {
+                            sku = second;
+                            name = first;
                         }
                         if (sku && name) {
-                            rowsToImport.push({ key: sku, jpName: name });
+                            rowsToImport.push({ key: sku, jpName: name, shelf, multiplier, imageUrl });
                         }
                     }
                 });
@@ -737,32 +783,74 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
             const existingKeys = new Set(multiplierMaster.map(m => String(m.key).toLowerCase()));
             const seen = new Set();
             const toAdd = [];
+            const toUpdate = [];
             let existCount = 0, dupCount = 0, invalidCount = 0;
 
             rows.forEach(r => {
                 const lk = r.key.toLowerCase();
                 if (!isValidDocId(r.key)) { invalidCount++; return; }
-                if (existingKeys.has(lk)) { existCount++; return; }   // 登録済みSKUは上書きしない
                 if (seen.has(lk)) { dupCount++; return; }             // インポート内の重複は最初の1件のみ
                 seen.add(lk);
-                toAdd.push(r);
+                if (existingKeys.has(lk)) {
+                    existCount++;
+                    toUpdate.push(r);
+                } else {
+                    toAdd.push(r);
+                }
             });
 
-            const detail = `（登録済みのためスキップ ${existCount}件 / 重複 ${dupCount}件 / 使えないSKU ${invalidCount}件）`;
-            if (toAdd.length === 0) {
+            const detail = `（登録済みなので棚番等を更新 ${existCount}件 / 重複 ${dupCount}件 / 使えないSKU ${invalidCount}件）`;
+            if (toAdd.length === 0 && toUpdate.length === 0) {
                 alert(`新しく追加できるSKUはありませんでした。\n${detail}`);
                 return;
             }
 
             try {
-                await commitInChunks(toAdd.map(r => batch => batch.set(masterDocRef(r.key), {
+                const writes = [];
+                toAdd.forEach(r => writes.push(batch => batch.set(masterDocRef(r.key), {
                     key: r.key,
-                    items: [{ jpName: r.jpName, shelf: "未設定", multiplier: 1 }]
+                    items: [{
+                        jpName: r.jpName,
+                        shelf: r.shelf || '',
+                        multiplier: r.multiplier || 1,
+                        ...(r.imageUrl ? { imageUrl: r.imageUrl } : {})
+                    }]
                 })));
+                toUpdate.forEach(r => writes.push(batch => {
+                    const rule = multiplierMaster.find(m => String(m.key).toLowerCase() === r.key.toLowerCase());
+                    if (!rule) return;
+                    const items = (rule.items || []).map(item => ({ ...item }));
+                    const itemIndex = items.findIndex(item =>
+                        r.jpName && String(item.jpName || '').trim() === r.jpName
+                    );
+                    if (itemIndex >= 0) {
+                        items[itemIndex].jpName = r.jpName;
+                        items[itemIndex].shelf = r.shelf || '';
+                        items[itemIndex].multiplier = r.multiplier || 1;
+                        if (r.imageUrl) items[itemIndex].imageUrl = r.imageUrl;
+                        else delete items[itemIndex].imageUrl;
+                    } else if (items.length === 1) {
+                        items[0] = {
+                            jpName: r.jpName,
+                            shelf: r.shelf || '',
+                            multiplier: r.multiplier || 1,
+                            ...(r.imageUrl ? { imageUrl: r.imageUrl } : {})
+                        };
+                    } else {
+                        items.push({
+                            jpName: r.jpName,
+                            shelf: r.shelf || '',
+                            multiplier: r.multiplier || 1,
+                            ...(r.imageUrl ? { imageUrl: r.imageUrl } : {})
+                        });
+                    }
+                    batch.set(masterDocRef(r.key), { key: r.key, items });
+                }));
+                await commitInChunks(writes);
                 await window.initFirestoreMaster();
                 closeMasterImportModal();
                 if (allFilesRawData.length > 0) processAllData();
-                alert(`${toAdd.length}件のマスタを新規追加しました。\n${detail}`);
+                alert(`${toAdd.length}件を新規追加、${toUpdate.length}件を棚番などに更新しました。\n${detail}`);
             } catch (e) {
                 console.error(e);
                 alert('インポート中にエラーが発生しました');
