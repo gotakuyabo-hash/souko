@@ -60,6 +60,32 @@
       gap: 8px;
     }
 
+    .doc-select,
+    .doc-search {
+      height: 40px;
+      max-width: 260px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      outline: none;
+      background: var(--white);
+      font-size: 14px;
+    }
+
+    .doc-search { width: 220px; }
+
+    .doc-select:focus,
+    .doc-search:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.15);
+    }
+
+    .doc-search-count {
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
     .doc-input {
       width: 260px;
       height: 40px;
@@ -297,6 +323,8 @@
       .app-title { width: 100%; }
       .load-controls { width: 100%; flex-wrap: wrap; }
       .doc-input { width: 100%; flex: 1 1 180px; }
+      .doc-search,
+      .doc-select { width: 100%; max-width: none; flex: 1 1 180px; }
       .link-button { margin-left: auto; }
 
       .main {
@@ -337,6 +365,12 @@
     <div class="header-inner">
       <h1 class="app-title">LOGEX 議事録ビューワ & エディタ</h1>
       <div class="load-controls">
+        <input id="docSearch" class="doc-search" type="search"
+          placeholder="フォルダ内の文書を検索" autocomplete="off">
+        <select id="docSelect" class="doc-select">
+          <option value="">文書一覧を読み込み中...</option>
+        </select>
+        <span id="docSearchCount" class="doc-search-count"></span>
         <input id="docIdInput" class="doc-input" type="text"
           placeholder="GoogleドキュメントID" autocomplete="off">
         <button id="loadButton" type="button">読込</button>
@@ -359,15 +393,25 @@
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
   <script>
-    window.APP_URL = "<?= webAppUrl ?>";
+    const GAS_WEBAPP_URL =
+      "https://script.google.com/macros/s/AKfycbxOQvHX9uYfXwoF2g_aNwVxLwYn3yQTadHR-ZNkBtmtsnvnlv5QLVWkje_yjknCiHen3w/exec";
+    const templateAppUrl = "<?= webAppUrl ?>";
+    window.APP_URL = templateAppUrl &&
+      !templateAppUrl.includes("<?=")
+      ? templateAppUrl
+      : GAS_WEBAPP_URL;
 
     const state = {
       docId: "",
       elements: [],
-      editingIndex: null
+      editingIndex: null,
+      availableDocs: []
     };
 
     const elements = {
+      docSearch: document.getElementById("docSearch"),
+      docSelect: document.getElementById("docSelect"),
+      docSearchCount: document.getElementById("docSearchCount"),
       docIdInput: document.getElementById("docIdInput"),
       loadButton: document.getElementById("loadButton"),
       openDocumentLink: document.getElementById("openDocumentLink"),
@@ -548,6 +592,97 @@
       row.appendChild(container);
     }
 
+    function renderDocOptions(docs) {
+      elements.docSelect.replaceChildren();
+
+      if (!Array.isArray(docs) || docs.length === 0) {
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = "該当する文書がありません";
+        elements.docSelect.appendChild(option);
+        elements.docSearchCount.textContent = "0件";
+        return;
+      }
+
+      docs.forEach((doc) => {
+        if (!doc || !doc.id) return;
+        const option = document.createElement("option");
+        option.value = doc.id;
+        option.textContent = doc.title || doc.id;
+        elements.docSelect.appendChild(option);
+      });
+
+      elements.docSearchCount.textContent = docs.length + "件";
+    }
+
+    async function loadDocList() {
+      elements.docSelect.innerHTML =
+        '<option value="">文書一覧を読み込み中...</option>';
+
+      try {
+        const [normalResponse, morningResponse] = await Promise.all([
+          fetch(window.APP_URL + "?action=list", { credentials: "same-origin" }),
+          fetch(window.APP_URL + "?action=list&type=morning", { credentials: "same-origin" })
+        ]);
+
+        if (!normalResponse.ok) {
+          throw new Error("サーバーエラー: " + normalResponse.status);
+        }
+        if (!morningResponse.ok) {
+          throw new Error("サーバーエラー: " + morningResponse.status);
+        }
+
+        const [normalJson, morningJson] = await Promise.all([
+          normalResponse.json(),
+          morningResponse.json()
+        ]);
+
+        if (!normalJson.ok) {
+          throw new Error(normalJson.error || "一覧取得に失敗しました");
+        }
+        if (!morningJson.ok) {
+          throw new Error(morningJson.error || "朝礼一覧取得に失敗しました");
+        }
+
+        const ids = new Set();
+        state.availableDocs = [
+          ...(Array.isArray(normalJson.docs) ? normalJson.docs : []),
+          ...(Array.isArray(morningJson.docs) ? morningJson.docs : [])
+        ].filter((doc) => doc && doc.id && !ids.has(doc.id) && ids.add(doc.id));
+
+        renderDocOptions(state.availableDocs);
+
+        const requestedDocId =
+          new URL(window.location.href).searchParams.get("doc") ||
+          new URL(window.location.href).searchParams.get("docId");
+
+        if (requestedDocId) {
+          if (!state.availableDocs.some((doc) => doc.id === requestedDocId)) {
+            const option = document.createElement("option");
+            option.value = requestedDocId;
+            option.textContent = "指定されたGoogle Doc";
+            elements.docSelect.appendChild(option);
+          }
+          elements.docSelect.value = requestedDocId;
+          elements.docIdInput.value = requestedDocId;
+          await loadDocument(requestedDocId);
+        } else if (state.availableDocs.length > 0) {
+          elements.docSelect.value = state.availableDocs[0].id;
+          elements.docIdInput.value = state.availableDocs[0].id;
+          await loadDocument(state.availableDocs[0].id);
+        }
+      } catch (error) {
+        console.error(error);
+        elements.docSelect.innerHTML =
+          '<option value="">読込エラー（GAS URLを確認）</option>';
+        elements.docSearchCount.textContent = "";
+        showToast(
+          error instanceof Error ? error.message : "フォルダ一覧の取得に失敗しました",
+          "error"
+        );
+      }
+    }
+
     async function loadDocument(docId) {
       const normalizedDocId = String(docId || "").trim();
 
@@ -709,14 +844,28 @@
       }
     });
 
+    elements.docSelect.addEventListener("change", () => {
+      if (!elements.docSelect.value) return;
+      elements.docIdInput.value = elements.docSelect.value;
+      loadDocument(elements.docSelect.value);
+    });
+
+    elements.docSearch.addEventListener("input", () => {
+      const query = elements.docSearch.value.trim().toLocaleLowerCase();
+      const filtered = state.availableDocs.filter((doc) =>
+        !query ||
+        String(doc.title || "").toLocaleLowerCase().includes(query)
+      );
+      renderDocOptions(filtered);
+    });
+
     const initialDocId = getQueryDocId();
     if (initialDocId) {
       elements.docIdInput.value = initialDocId;
       updateDirectDocumentLink(initialDocId);
-      loadDocument(initialDocId);
-    } else {
-      updateDirectDocumentLink("");
     }
+
+    loadDocList();
   </script>
 </body>
 </html>
