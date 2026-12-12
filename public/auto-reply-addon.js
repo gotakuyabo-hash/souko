@@ -134,7 +134,7 @@
     return same / new Set([...a, ...b]).size;
   }
 
-  function findSimilarPairs(params) {
+function findSimilarPairs(params) {
     const roomId = String(params.roomId || "");
     const roomName = String(params.roomName || "");
     const category = detectCategory(roomName);
@@ -147,7 +147,10 @@
       let score = 0;
       if (roomId && String(pair.room_id) === roomId) score += 10;
       if (pair.category === category) score += 3;
-      const hay = [pair.incoming_latest, pair.incoming_context, pair.intent_hint].filter(Boolean).join("\n").toLower();
+
+      // ↓ ここを .toLower() から .toLowerCase() に修正しました
+      const hay = [pair.incoming_latest, pair.incoming_context, pair.intent_hint].filter(Boolean).join("\n").toLowerCase();
+
       business.forEach(k => {
         if (queryLower.includes(k) && hay.includes(k)) score += 1.5;
       });
