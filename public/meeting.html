@@ -1516,41 +1516,53 @@
       elements.docSelect.innerHTML =
         '<option value="">文書一覧を読み込み中...</option>';
 
+      let normalDocs = [];
+      let morningDocs = [];
+
       try {
-        const [normalResponse, morningResponse] = await Promise.all([
-          fetch(window.APP_URL + "?action=list", { credentials: "same-origin" }),
-          fetch(window.APP_URL + "?action=list&type=morning", { credentials: "same-origin" })
-        ]);
-
-        if (!normalResponse.ok) {
-          throw new Error("サーバーエラー: " + normalResponse.status);
-        }
-        if (!morningResponse.ok) {
-          throw new Error("サーバーエラー: " + morningResponse.status);
-        }
-
-        const [normalJson, morningJson] = await Promise.all([
-          normalResponse.json(),
-          morningJson.json()
-        ]);
-
-        if (!normalJson.ok) {
-          throw new Error(normalJson.error || "一覧取得に失敗しました");
-        }
-        if (!morningJson.ok) {
-          throw new Error(morningJson.error || "朝礼一覧取得に失敗しました");
+        // 1. 通常の議事録一覧を取得
+        try {
+          const resNormal = await fetch(window.APP_URL + "?action=list", { credentials: "same-origin" });
+          if (resNormal.ok) {
+            const dataNormal = await resNormal.json();
+            if (dataNormal && dataNormal.ok) {
+              normalDocs = Array.isArray(dataNormal.data) ? dataNormal.data :
+                           Array.isArray(dataNormal.docs) ? dataNormal.docs : [];
+            }
+          }
+        } catch (errNormal) {
+          console.warn("通常文書の取得をスキップしました:", errNormal);
         }
 
+        // 2. 朝礼一覧を取得
+        try {
+          const resMorning = await fetch(window.APP_URL + "?action=list&type=morning", { credentials: "same-origin" });
+          if (resMorning.ok) {
+            const dataMorning = await resMorning.json();
+            if (dataMorning && dataMorning.ok) {
+              morningDocs = Array.isArray(dataMorning.data) ? dataMorning.data :
+                            Array.isArray(dataMorning.docs) ? dataMorning.docs : [];
+            }
+          }
+        } catch (errMorning) {
+          console.warn("朝礼文書の取得をスキップしました:", errMorning);
+        }
+
+        // 3. IDの重複を排除してリスト化
         const ids = new Set();
-        state.availableDocs = [
-          ...(Array.isArray(normalJson.data) ? normalJson.data :
-              Array.isArray(normalJson.docs) ? normalJson.docs : []),
-          ...(Array.isArray(morningJson.data) ? morningJson.data :
-              Array.isArray(morningJson.docs) ? morningJson.docs : [])
-        ].filter((doc) => doc && doc.id && !ids.has(doc.id) && ids.add(doc.id));
+        state.availableDocs = [...normalDocs, ...morningDocs].filter(
+          (doc) => doc && doc.id && !ids.has(doc.id) && ids.add(doc.id)
+        );
+
+        if (state.availableDocs.length === 0) {
+          elements.docSelect.innerHTML = '<option value="">該当する文書がありません</option>';
+          elements.docSearchCount.textContent = "0件";
+          return;
+        }
 
         renderDocOptions(state.availableDocs);
 
+        // URLパラメータ (doc / docId) の判定と初期読み込み
         const requestedDocId =
           new URL(window.location.href).searchParams.get("doc") ||
           new URL(window.location.href).searchParams.get("docId");
@@ -1571,7 +1583,7 @@
           await loadDocument(state.availableDocs[0].id);
         }
       } catch (error) {
-        console.error(error);
+        console.error("一覧読込エラー:", error);
         elements.docSelect.innerHTML =
           '<option value="">読込エラー（GAS URLを確認）</option>';
         elements.docSearchCount.textContent = "";
@@ -1579,81 +1591,6 @@
           error instanceof Error ? error.message : "フォルダ一覧の取得に失敗しました",
           "error"
         );
-      }
-    }
-
-    async function loadDocument(docId) {
-      const normalizedDocId = String(docId || "").trim();
-
-      if (!normalizedDocId) {
-        showToast("ドキュメントIDを入力してください", "error");
-        elements.docIdInput.focus();
-        return;
-      }
-
-      elements.loadButton.disabled = true;
-      elements.loadButton.textContent = "読込中...";
-      setStatus("ドキュメントを読み込んでいます...");
-      state.editingIndex = null;
-
-      try {
-        const url = window.APP_URL +
-          "?action=getDocument&docId=" +
-          encodeURIComponent(normalizedDocId);
-
-        const response = await fetch(url, {
-          method: "GET",
-          credentials: "same-origin"
-        });
-
-        if (!response.ok) {
-          throw new Error("サーバーエラー: " + response.status);
-        }
-
-        let data;
-        try {
-          data = await response.json();
-        } catch (error) {
-          throw new Error("レスポンスJSONの解析に失敗しました");
-        }
-
-        if (!data || data.ok !== true) {
-          throw new Error(data && data.error
-            ? data.error
-            : "ドキュメントの取得に失敗しました");
-        }
-
-        const documentData =
-          data.data && typeof data.data === "object" ? data.data : data;
-
-        state.docId = normalizedDocId;
-        state.elements = Array.isArray(documentData.elements)
-          ? documentData.elements
-          : [];
-
-        console.log("議事録段落データ:", state.elements.slice(0, 20));
-
-        elements.docIdInput.value = normalizedDocId;
-        elements.documentTitle.textContent = documentData.title || "議事録";
-        elements.documentTitle.hidden = false;
-        updateDirectDocumentLink(normalizedDocId);
-        renderDocument();
-        setStatus(state.elements.length + "件の段落を読み込みました");
-      } catch (error) {
-        console.error(error);
-        state.docId = "";
-        state.elements = [];
-        elements.documentTitle.hidden = true;
-        elements.documentContent.innerHTML =
-          '<div class="error-state">ドキュメントを読み込めませんでした</div>';
-        setStatus("読み込みに失敗しました");
-        showToast(
-          error instanceof Error ? error.message : "ドキュメントの取得に失敗しました",
-          "error"
-        );
-      } finally {
-        elements.loadButton.disabled = false;
-        elements.loadButton.textContent = "読込";
       }
     }
 
