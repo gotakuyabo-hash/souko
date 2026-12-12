@@ -151,35 +151,61 @@
 
     #documentContent {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+      gap: 16px;
       align-items: start;
     }
 
-    .section-card {
+    .tile-card {
       min-width: 0;
       height: 100%;
-      padding: 18px;
+      overflow: hidden;
       border: 1px solid #dde3ea;
       border-radius: 10px;
       background: #fff;
       box-shadow: 0 2px 6px rgba(60, 64, 67, 0.06);
     }
 
-    .section-card .paragraph-row {
+    .tile-card.full-width {
+      grid-column: 1 / -1;
+    }
+
+    .tile-header {
+      margin: 0;
+      padding: 14px 18px;
+      background: #edf4ff;
+      border-bottom: 1px solid #d9e6f8;
+      color: #1557b0;
+      font-size: 18px;
+      line-height: 1.45;
+      font-weight: 700;
+    }
+
+    .tile-header.default-header {
+      color: #5f6368;
+      background: #f7f8fa;
+      border-bottom-color: #e7e9ed;
+    }
+
+    .tile-body {
+      display: grid;
+      gap: 4px;
+      padding: 12px;
+    }
+
+    .tile-body .paragraph-row {
       min-height: 0;
       height: auto;
+      margin: 0;
+      padding: 8px 44px 8px 10px;
       border: 0;
       border-radius: 6px;
     }
 
-    .section-card .paragraph-row.heading-1,
-    .section-card .paragraph-row.heading-2,
-    .section-card .paragraph-row.heading-3 {
-      grid-column: auto;
-      margin: 0 0 10px;
-      padding: 8px 44px 8px 8px;
-      background: #f4f8fd;
+    .tile-body .paragraph-row.heading-1,
+    .tile-body .paragraph-row.heading-2,
+    .tile-body .paragraph-row.heading-3 {
+      display: none;
     }
 
     .section-card-body {
@@ -392,7 +418,7 @@
       }
 
       .document-title { font-size: 24px; }
-      #documentContent { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      #documentContent { grid-template-columns: 1fr; }
       .paragraph-row { padding: 14px 12px; }
       .paragraph-row.heading-1,
       .paragraph-row.heading-2,
@@ -533,17 +559,49 @@
         ""
       ).toUpperCase();
 
-      if (heading === "HEADING_1" ||
-          heading === "HEADING 1" ||
-          heading.includes("HEADING1") ||
-          heading === "TITLE") return "heading-1";
-      if (heading === "HEADING_2" ||
-          heading === "HEADING 2" ||
+      if (heading === "HEADING_1" || heading === "HEADING 1" ||
+          heading.includes("HEADING1") || heading === "TITLE") return "heading-1";
+      if (heading === "HEADING_2" || heading === "HEADING 2" ||
           heading.includes("HEADING2")) return "heading-2";
-      if (heading === "HEADING_3" ||
-          heading === "HEADING 3" ||
+      if (heading === "HEADING_3" || heading === "HEADING 3" ||
           heading.includes("HEADING3")) return "heading-3";
       return "";
+    }
+
+    function isHeadingElement(element) {
+      if (!element) return false;
+      if (getHeadingClass(element)) return true;
+
+      const text = String(element.text || "").trim();
+      return /^(\d+\.\s|#\s)/.test(text);
+    }
+
+    function groupElementsByHeading(elements) {
+      const groups = [];
+      let current = null;
+
+      (Array.isArray(elements) ? elements : []).forEach((element) => {
+        if (isHeadingElement(element)) {
+          current = {
+            heading: String(element.text || "").trim() || "セクション",
+            elements: [],
+            headingElement: element
+          };
+          groups.push(current);
+        } else {
+          if (!current) {
+            current = {
+              heading: "議事録本文",
+              elements: [],
+              headingElement: null
+            };
+            groups.push(current);
+          }
+          current.elements.push(element);
+        }
+      });
+
+      return groups;
     }
 
     function createParagraphRow(element) {
@@ -597,29 +655,36 @@
       }
 
       const fragment = document.createDocumentFragment();
-      let sectionCard = null;
-      let sectionBody = null;
+      const groups = groupElementsByHeading(state.elements);
 
-      state.elements.forEach((element) => {
-        const headingClass = getHeadingClass(element);
+      groups.forEach((group) => {
+        const card = document.createElement("article");
+        card.className = "tile-card";
 
-        if (headingClass) {
-          sectionCard = document.createElement("section");
-          sectionCard.className = "section-card";
-          sectionBody = document.createElement("div");
-          sectionBody.className = "section-card-body";
-          sectionCard.appendChild(sectionBody);
-          fragment.appendChild(sectionCard);
-        } else if (!sectionCard) {
-          sectionCard = document.createElement("section");
-          sectionCard.className = "section-card";
-          sectionBody = document.createElement("div");
-          sectionBody.className = "section-card-body";
-          sectionCard.appendChild(sectionBody);
-          fragment.appendChild(sectionCard);
+        const headingText = group.heading;
+        const fullWidthKeywords =
+          /主要発言|文字起こし|詳細メモ|メモ|議事録本文/i;
+        if (fullWidthKeywords.test(headingText)) {
+          card.classList.add("full-width");
         }
 
-        sectionBody.appendChild(createParagraphRow(element));
+        const header = document.createElement("h3");
+        header.className = "tile-header";
+        if (!group.headingElement) {
+          header.classList.add("default-header");
+        }
+        header.textContent = headingText;
+
+        const body = document.createElement("div");
+        body.className = "tile-body";
+
+        group.elements.forEach((element) => {
+          body.appendChild(createParagraphRow(element));
+        });
+
+        card.appendChild(header);
+        card.appendChild(body);
+        fragment.appendChild(card);
       });
 
       elements.documentContent.appendChild(fragment);
