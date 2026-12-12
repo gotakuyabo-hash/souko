@@ -309,6 +309,11 @@
       flex: 0 0 auto;
     }
 
+    .todo-item.task-checkbox-done .paragraph-text {
+      text-decoration: line-through;
+      color: #80868b;
+    }
+
     .tile-body .table-row {
       grid-column: 1 / -1;
       padding: 8px 10px;
@@ -720,6 +725,97 @@
       return wrap;
     }
 
+    function toggleTaskText(text, checked) {
+      let value = String(text || "");
+
+      if (/^\s*\[([ xX])\]\s*/.test(value)) {
+        value = value.replace(
+          /^\s*\[([ xX])\]\s*/,
+          checked ? "[x] " : "[ ] "
+        );
+      } else if (/^\s*[□☑☐☒]\s*/.test(value)) {
+        value = value.replace(
+          /^\s*[□☑☐☒]\s*/,
+          checked ? "☑ " : "□ "
+        );
+      }
+
+      return value;
+    }
+
+    async function executeSaveParagraph(element, newText) {
+      const oldText = element.text || "";
+
+      const response = await fetch(window.APP_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain;charset=utf-8"
+        },
+        body: JSON.stringify({
+          action: "updateParagraph",
+          docId: state.docId,
+          elementIndex: element.elementIndex,
+          newText: newText,
+          expectedOldText: oldText
+        }),
+        credentials: "same-origin"
+      });
+
+      if (!response.ok) {
+        throw new Error("サーバーエラー: " + response.status);
+      }
+
+      let data;
+      try {
+        data = await response.json();
+      } catch (error) {
+        throw new Error("レスポンスJSONの解析に失敗しました");
+      }
+
+      if (!data || data.ok !== true) {
+        throw new Error(
+          data && data.error ? data.error : "保存に失敗しました"
+        );
+      }
+
+      const target = state.elements.find(
+        (item) => item.elementIndex === element.elementIndex
+      );
+      if (target) target.text = newText;
+      element.text = newText;
+      return true;
+    }
+
+    async function saveTaskCheckbox(element, checkbox, todo, textElement) {
+      if (checkbox.disabled) return;
+
+      const previousChecked = !checkbox.checked;
+      const newText = toggleTaskText(element.text || "", checkbox.checked);
+
+      checkbox.disabled = true;
+      todo.classList.toggle("task-checkbox-done", checkbox.checked);
+
+      try {
+        await executeSaveParagraph(element, newText);
+        const task = parseTaskText(newText);
+        textElement.textContent = task ? task.text : newText;
+        showToast("タスク状態を保存しました", "success");
+      } catch (error) {
+        console.error(error);
+        checkbox.checked = previousChecked;
+        todo.classList.toggle("task-checkbox-done", previousChecked);
+
+        showToast(
+          error instanceof Error
+            ? error.message
+            : "タスク状態の保存に失敗しました",
+          "error"
+        );
+      } finally {
+        checkbox.disabled = false;
+      }
+    }
+
     function createParagraphRow(element) {
       const row = document.createElement("div");
       row.className = "paragraph-row";
@@ -750,11 +846,12 @@
           if (task) {
             const todo = document.createElement("label");
             todo.className = "todo-item";
+            if (task.done) todo.classList.add("task-checkbox-done");
 
             const checkbox = document.createElement("input");
             checkbox.type = "checkbox";
+            checkbox.className = "task-checkbox";
             checkbox.checked = task.done;
-            checkbox.disabled = true;
 
             const text = document.createElement("span");
             text.className = "paragraph-text";
@@ -762,6 +859,11 @@
 
             todo.appendChild(checkbox);
             todo.appendChild(text);
+
+            checkbox.addEventListener("change", () => {
+              saveTaskCheckbox(element, checkbox, todo, text);
+            });
+
             row.appendChild(todo);
           } else {
             const text = document.createElement("p");
@@ -1085,58 +1187,7 @@
       saveButton.innerHTML = '<span class="spinner"></span><span>保存中...</span>';
 
       try {
-        const response = await fetch(window.APP_URL, {
-          method: "POST",
-          headers: {
-            "Content-Type": "text/plain;charset=utf-8"
-          },
-          body: JSON.stringify({
-            action: "updateParagraph",
-            docId: state.docId,
-            elementIndex: element.elementIndex,
-            newText: newText,
-            expectedOldText: oldText
-          }),
-          credentials: "same-origin"
-        });
-
-        if (!response.ok) {
-          throw new Error("サーバーエラー: " + response.status);
-        }
-
-        let data;
-        try {
-          data = await response.json();
-        } catch (error) {
-          throw new Error("レスポンスJSONの解析に失敗しました");
-        }
-
-        if (!data || data.ok !== true) {
-          const conflictMessage = data && data.error
-            ? data.error
-            : "保存に失敗しました";
-
-          if (conflictMessage.includes("更新されている") ||
-              conflictMessage.toLowerCase().includes("conflict")) {
-            alert(conflictMessage);
-            showToast(conflictMessage, "error");
-
-            textarea.disabled = false;
-            cancelButton.disabled = false;
-            saveButton.disabled = false;
-            saveButton.textContent = "保存";
-            textarea.focus();
-            return;
-          }
-
-          throw new Error(conflictMessage);
-        }
-
-        const target = state.elements.find(
-          (item) => item.elementIndex === element.elementIndex
-        );
-        if (target) target.text = newText;
-        element.text = newText;
+        await executeSaveParagraph(element, newText);
         state.editingIndex = null;
         renderDocument();
         setStatus("段落を保存しました");
@@ -1149,8 +1200,16 @@
         saveButton.textContent = "保存";
         textarea.focus();
 
+        const message =
+          error instanceof Error ? error.message : "段落の保存に失敗しました";
+
+        if (message.includes("更新されている") ||
+            message.toLowerCase().includes("conflict")) {
+          alert(message);
+        }
+
         showToast(
-          error instanceof Error ? error.message : "段落の保存に失敗しました",
+          message,
           "error"
         );
       }
