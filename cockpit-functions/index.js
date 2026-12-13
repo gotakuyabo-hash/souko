@@ -117,7 +117,18 @@ async function googleApiGet(url, scopes) {
   const text = await res.text();
   let data;
   try { data = text ? JSON.parse(text) : {}; } catch (e) { throw new Error("Google APIの応答を解析できませんでした"); }
-  if (!res.ok) throw new Error("Google APIエラー (" + res.status + "): " + (data.error && data.error.message ? data.error.message : text));
+  if (!res.ok) {
+    let accountEmail = "";
+    try {
+      const credentials = await auth.getCredentials();
+      accountEmail = credentials && credentials.client_email ? credentials.client_email : "";
+    } catch (e) {}
+    const detail = data.error && data.error.message ? data.error.message : text;
+    if (res.status === 403) {
+      throw new Error("Googleドライブへのアクセス権限がありません。フォルダ共有に「" + (accountEmail || "実行サービスアカウント") + "」を閲覧者で追加してください。詳細: " + detail);
+    }
+    throw new Error("Google APIエラー (" + res.status + "): " + detail);
+  }
   return data;
 }
 
