@@ -1337,80 +1337,95 @@ function toFeedbackLog(acc, rid, roomName, pr) {
   };
 }
 
-// AI添削ログから「AI文章ルール」の改善案を作る
-async function suggestAiRules(p) {
-  const samples = Array.isArray(p.samples) ? p.samples.slice(0, 60) : [];
-  if (samples.length < 3) throw new Error("直された例が少ないため、改善案を作れません（3件以上必要です）");
-  const manualContent = String(p.manualContent || "").slice(0, 40000);
-  const watanabeQaList = Array.isArray(p.watanabeQaList) ? p.watanabeQaList.slice(0, 40) : [];
-  const cfg = await getAiConfig();
-  const cut = (s, n) => { s = String(s || ""); return s.length > n ? s.slice(0, n) + "…" : s; };
+// チャット添削ログ・渡辺さんQ&Aから、マニュアルに未記載／更新が必要なQ&A候補だけを抽出する
+async function extractQaCandidates(p) {
+  const rawSamples = Array.isArray(p.samples) ? p.samples : [];
+  // 実際に送信された修正例を優先し、最大50件に制限
+  const samples = rawSamples
+    .filter(s => s && typeof s.ai === "string" && s.ai.trim())
+    .slice(0, 50);
 
-  const lines = samples.map((s, i) =>
-    "■例" + (i + 1) + "（" + (s.mode === "compose" ? "新規発信" : "返信") + "・" + (s.internal ? "社内" : "社外")
-    + "・" + (s.level || "") + "）\n"
-    + "AIへの指示：" + cut(s.prompt, 300) + "\n"
-    + "AI案：\n" + cut(s.ai, 600) + "\n"
-    + (s.sent ? "実際に送った文：\n" + cut(s.sent, 600) : "（このAI案は送られなかった）")
-  ).join("\n\n");
+  if (samples.length < 1) {
+    throw new Error("対象となる添削ログがありません");
+  }
 
-  const prompt = "あなたは、物流倉庫のカスタマーサポートで使うAI返信ツールの「文章ルール」を改善する担当です。\n"
-    + "下の【いまのルール】でAIが文章を作り、スタッフが【直された例】のように手直しして送りました。\n"
-    + "スタッフが何度も同じように直している点を見つけ、ルールに反映した改善版を作ってください。\n\n"
-    + "【改善の決まり】\n"
-    + "・2件以上の例で同じ直し方が見られるものだけをルールにする。1件だけの直しは findings に書くだけにする\n"
-    + "・スタッフが後から足した具体的な事実（追跡番号、金額、数量、原因など）はAIが知り得ないので、ルールにしない\n"
-    + "・お客様の名前、会社名、ルーム名、URL、番号などの固有の情報はルールに書かない\n"
-    + "・いまのルールで問題が出ていない部分は消さない。言い回しも必要な時以外は変えない\n"
-    + "・書式はいまのルールと同じく、【見出し】と「・」で始まる短い箇条書きにする。各ルールは長くしすぎない\n"
-    + "・社内ルームだけの直しは internal に、社外ルームだけの直しは external に、両方なら common に入れる\n"
-    + "・「指示の言葉をそのまま使う」「短く言い切る」など、文章を雑・失礼にする方向のルールは作らない。丁寧さは保ったまま直す\n\n"
-    + "マニュアル本文と渡辺さんQ&A、添削履歴を照合し、マニュアルに未記載または変更が必要なQ&A候補も抽出してください。\n"
-    + "候補は category, question, answer, reason を持つオブジェクトにしてください。\n\n"
-    + "【出力】次のJSONだけを返す\n"
-    + "{\"findings\": [\"気づき（何件の例で、どう直されていたか）を1文ずつ\"], "
-    + "\"current\": {\"common\":\"現在の共通ルール\",\"external\":\"現在の社外ルール\",\"internal\":\"現在の社内ルール\"}, "
-    + "\"proposed\":{\"common\":\"共通ルールの改善版\",\"external\":\"社外ルールの改善版\",\"internal\":\"社内ルールの改善版\"}, "
-    + "\"qaCandidates\":[{\"category\":\"カテゴリ\",\"question\":\"質問\",\"answer\":\"回答\",\"reason\":\"抽出理由\"}]}\n"
-    + "変更が不要な項目は、いまのルールをそのまま入れる。\n\n"
-    + "【いまのルール：共通】\n" + cfg.common + "\n\n"
-    + "【いまのルール：社外】\n" + cfg.external + "\n\n"
-    + "【いまのルール：社内】\n" + cfg.internal + "\n\n"
-    + "【選択中マニュアル本文】\n" + (manualContent || "（未選択または本文なし）") + "\n\n"
-    + "【渡辺さんへの回答済みQ&A（最新知見）】\n"
-    + (watanabeQaList.length ? watanabeQaList.map((q, i) =>
-      "■Q&A" + (i + 1) + "\n質問：" + String(q.question || q.q || "") + "\n"
-      + "回答：" + String(q.answer || q.a || "") + "\n"
-      + (q.roomName ? "ルーム：" + q.roomName : "")
-    ).join("\n\n") : "（なし）") + "\n\n"
-    + "【直された例】\n" + lines;
+  const manualContent = String(p.manualContent || "").slice(0, 30000);
+  const watanabeQaList = Array.isArray(p.watanabeQaList) ? p.watanabeQaList.slice(0, 30) : [];
+
+  const cut = (s, n) => {
+    s = String(s || "");
+    return s.length > n ? s.slice(0, n) + "…" : s;
+  };
+
+  const lines = samples.map((s, i) => {
+    const modeLabel = s.mode === "compose" ? "新規発信" : "返信";
+    const scopeLabel = s.internal ? "社内" : "社外";
+    const statusLabel = s.sent
+      ? (s.sent.trim() === s.ai.trim() ? "（AI案のまま送信）" : "（修正して送信）")
+      : "（未送信）";
+
+    return [
+      `■例${i + 1}（${modeLabel}・${scopeLabel}${s.level ? "・" + s.level : ""}）${statusLabel}`,
+      `AIへの指示：${cut(s.prompt, 250)}`,
+      `AI案：\n${cut(s.ai, 500)}`,
+      s.sent ? `実際に送った文：\n${cut(s.sent, 500)}` : ""
+    ].filter(Boolean).join("\n");
+  }).join("\n\n");
+
+  const qaText = watanabeQaList.length
+    ? watanabeQaList.map((q, i) => [
+        `■Q&A${i + 1}${q.roomName ? "（ルーム：" + q.roomName + "）" : ""}`,
+        `質問：${cut(q.question || q.q || "", 200)}`,
+        `回答：${cut(q.answer || q.a || "", 400)}`
+      ].join("\n")).join("\n\n")
+    : "（なし）";
+
+  const prompt = [
+    "あなたは、物流倉庫のカスタマーサポート運用マニュアルを整備する担当です。",
+    "返信文の書き方・トーン・改行などの文章ルールは別途ドキュメントで管理しているため、文体や表現の直しは対象外です。",
+    "【マニュアル本文】【渡辺さんへの回答済みQ&A】【添削ログ】を照合し、業務ルール・手順・仕様・請求や契約条件など、",
+    "マニュアルに未記載または更新が必要なQ&A候補だけを抽出してください。",
+    "",
+    "【抽出の決まり】",
+    "・すでにマニュアルに十分記載されている内容は除外する",
+    "・単なる言い回し変更、敬語調整、改行・空行・宛名の修正、単発の固有名詞（追跡番号・金額・特定案件の個別事情など）は除外する",
+    "・他の問い合わせ対応や今後の案内にも再利用できる汎用的な業務知識・例外ルールを優先する",
+    "・reason には「新規追加／既存記載の補足・修正」の別と、なぜ必要かの根拠を簡潔に書く",
+    "",
+    "【出力】次のJSONだけを返してください（コードブロックや前置き・後書きは不要）",
+    '{"qaCandidates":[{"category":"カテゴリ","question":"質問","answer":"回答","reason":"抽出理由"}]}',
+    "",
+    "【マニュアル本文】\n" + (manualContent || "（未選択または本文なし）"),
+    "【渡辺さんへの回答済みQ&A（最新知見）】\n" + qaText,
+    "【添削ログ】\n" + lines
+  ].join("\n");
 
   const text = await callAI(prompt, { json: true });
+
   let data;
   try {
-    data = JSON.parse(String(text).replace(/^```(?:json)?\s*|\s*```$/g, ""));
+    const cleaned = String(text)
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+    data = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
   } catch (e) {
-    throw new Error("AIの改善案を読み取れませんでした。もう一度お試しください");
+    throw new Error("Q&A候補の抽出結果を読み取れませんでした。もう一度お試しください");
   }
-  const pick = k => (typeof data[k] === "string" && data[k].trim()) ? data[k] : cfg[k];
+
   return {
-    findings: Array.isArray(data.findings) ? data.findings.map(String).slice(0, 20) : [],
-    current: { common: cfg.common, external: cfg.external, internal: cfg.internal, internalRoomIds: cfg.internalRoomIds },
-    proposed: data.proposed && typeof data.proposed === "object"
-      ? {
-          common: typeof data.proposed.common === "string" && data.proposed.common.trim() ? data.proposed.common : cfg.common,
-          external: typeof data.proposed.external === "string" && data.proposed.external.trim() ? data.proposed.external : cfg.external,
-          internal: typeof data.proposed.internal === "string" && data.proposed.internal.trim() ? data.proposed.internal : cfg.internal
-        }
-      : { common: pick("common"), external: pick("external"), internal: pick("internal") },
-    qaCandidates: Array.isArray(data.qaCandidates) ? data.qaCandidates
-      .filter(x => x && typeof x.question === "string" && typeof x.answer === "string")
-      .map(x => ({
-        category: String(x.category || ""),
-        question: String(x.question || "").trim(),
-        answer: String(x.answer || "").trim(),
-        reason: String(x.reason || "")
-      })).slice(0, 30) : []
+    qaCandidates: Array.isArray(data.qaCandidates)
+      ? data.qaCandidates
+          .filter(x => x && typeof x.question === "string" && typeof x.answer === "string" && x.question.trim() && x.answer.trim())
+          .map(x => ({
+            category: String(x.category || "その他").trim(),
+            question: String(x.question || "").trim(),
+            answer: String(x.answer || "").trim(),
+            reason: String(x.reason || "").trim()
+          }))
+          .slice(0, 30)
+      : []
   };
 }
 
