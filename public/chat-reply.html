@@ -4720,12 +4720,45 @@
             }
         };
 
-        // ===== 返信の下書き（別の画面に移っても消えないように、この端末に保存） =====
+        // ===== 返信の下書き（端末に保存し、Firestoreにも同期） =====
         //   ・要対応カード／新規発信：同じルームを開くと下書きを戻す
         //   ・ルーム画面の各メッセージの返信欄：同じメッセージへの返信のときだけ戻す
         //   ・送信したら消す。3日たった下書きも消す
         const DRAFT_KEY = "cw_drafts_v1";
         const DRAFT_KEEP_MS = 3 * 86400 * 1000;
+        const DRAFT_COLLECTION = "reply_drafts";
+        function draftFirestoreId(id) {
+            return encodeURIComponent(id).replace(/%/g, '_');
+        }
+        async function syncDraftToFirestore(id, draft) {
+            if (!id) return;
+            try {
+                const f = await loadFirestore();
+                await f.setDoc(f.doc(f.collection(f.db, DRAFT_COLLECTION), draftFirestoreId(id)), {
+                    account: String(getAccount()),
+                    draftId: id,
+                    text: draft ? String(draft.text || '') : '',
+                    prompt: draft ? String(draft.prompt || '') : '',
+                    mid: draft ? String(draft.mid || '') : '',
+                    aiDraft: draft ? (draft.aiDraft || null) : null,
+                    localAt: draft ? Number(draft.at || Date.now()) : 0,
+                    updatedAt: f.serverTimestamp()
+                });
+            } catch (e) {
+                handleFsDenied(e);
+                console.warn("下書きのFirestore同期に失敗:", e);
+            }
+        }
+        async function deleteDraftFromFirestore(id) {
+            if (!id) return;
+            try {
+                const f = await loadFirestore();
+                await f.deleteDoc(f.doc(f.collection(f.db, DRAFT_COLLECTION), draftFirestoreId(id)));
+            } catch (e) {
+                handleFsDenied(e);
+                console.warn("Firestore下書きの削除に失敗:", e);
+            }
+        }
         function loadDrafts() {
             try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}') || {}; } catch (e) { return {}; }
         }
@@ -4746,6 +4779,7 @@
             const d = loadDrafts();
             delete d[id];
             saveDrafts(d);
+            deleteDraftFromFirestore(id);
             const ta = document.getElementById(`reply_text_${key}`);
             if (ta) { ta.dataset.hadText = ''; ta.dataset.lastSaved = ''; }
         }
@@ -4765,10 +4799,13 @@
                 if (ta.dataset.lastSaved === sig) return;
                 d = d || loadDrafts();
                 if (text.trim() || prompt.trim()) {
-                    d[id] = { text, prompt, mid: (m.replyTo && m.replyTo.mid) || '', aiDraft: m.aiDraft || null, at: Date.now() };
+                    const draft = { text, prompt, mid: (m.replyTo && m.replyTo.mid) || '', aiDraft: m.aiDraft || null, at: Date.now() };
+                    d[id] = draft;
+                    syncDraftToFirestore(id, draft);
                     ta.dataset.hadText = '1';
                 } else if (ta.dataset.hadText === '1') {
                     delete d[id];            // 自分で全部消した時だけ下書きも消す
+                    deleteDraftFromFirestore(id);
                     ta.dataset.hadText = '';
                 }
                 ta.dataset.lastSaved = sig;
@@ -4816,6 +4853,69 @@
                 }
                 if (!restoreDraftsIn.toasted) { restoreDraftsIn.toasted = true; showToast('書きかけの返信を戻しました'); setTimeout(() => { restoreDraftsIn.toasted = false; }, 3000); }
             });
+            syncRemoteDraftsToVisibleAreas(areas);
+        }
+        async function syncRemoteDraftsToVisibleAreas(areas) {
+            try {
+                const f = await loadFirestore();
+                const account = String(getAccount());
+                const snap = await f.getDocs(f.query(f.collection(f.db, DRAFT_COLLECTION), f.where('account', '==', account)));
+                fsOk(snap);
+                let d = loadDrafts();
+                let changed = false;
+                const now = Date.now();
+                const deletions = [];
+                snap.forEach(docSnap => {
+                    const remote = docSnap.data() || {};
+                    const id = String(remote.draftId || '');
+                    if (!id) return;
+                    const remoteAt = Number(remote.localAt || 0);
+                    if (!remoteAt || now - remoteAt > DRAFT_KEEP_MS) {
+                        deletions.push(f.deleteDoc(docSnap.ref));
+                        delete d[id];
+                        changed = true;
+                        return;
+                    }
+                    const local = d[id];
+                    if (!local || remoteAt >= Number(local.at || 0)) {
+                        d[id] = {
+                            text: String(remote.text || ''),
+                            prompt: String(remote.prompt || ''),
+                            mid: String(remote.mid || ''),
+                            aiDraft: remote.aiDraft || null,
+                            at: remoteAt
+                        };
+                        changed = true;
+                    }
+                });
+                if (deletions.length) await Promise.all(deletions);
+                if (changed) saveDrafts(d);
+
+                areas.forEach(ta => {
+                    if (ta.value.trim()) return;
+                    const key = ta.id.slice('reply_text_'.length);
+                    const id = draftId(key);
+                    const dr = id && d[id];
+                    if (!dr) return;
+                    const m = window.messageStore[key] || {};
+                    if (key.startsWith('m_') && dr.mid && (!m.replyTo || m.replyTo.mid !== dr.mid)) return;
+                    ta.value = dr.text || '';
+                    const pr = document.getElementById(`custom_prompt_${key}`);
+                    if (pr && dr.prompt) pr.value = dr.prompt;
+                    if (dr.aiDraft) m.aiDraft = dr.aiDraft;
+                    ta.dataset.hadText = '1';
+                    ta.dataset.lastSaved = ta.value + '^@' + (pr ? pr.value : '');
+                    const panel = document.getElementById(`reply_panel_${key}`);
+                    if (panel && panel.style.display === 'none') {
+                        const btn = document.querySelector(`[onclick^="toggleReply('${key}'"]`);
+                        if (btn) toggleReply(key, btn); else panel.style.display = 'block';
+                    }
+                });
+            } catch (e) {
+                fsOk({ metadata: {} });
+                handleFsDenied(e);
+                console.warn("下書きのFirestore読込に失敗:", e);
+            }
         }
         new MutationObserver(muts => {
             muts.forEach(mu => mu.addedNodes.forEach(n => { if (n.nodeType === 1) restoreDraftsIn(n); }));
