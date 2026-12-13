@@ -764,30 +764,47 @@
             return s;
         }
         async function callApi(action, params = {}, opt = {}) {
-            const body = Object.assign({}, params, { action: action, account: getAccount(), secret: getSecret() });
-            // opt.timeoutMs を指定したときは、その時間で打ち切る（「読み込み中」のまま固まらないように）
-            const ctrl = opt.timeoutMs ? new AbortController() : null;
-            const timer = ctrl ? setTimeout(() => ctrl.abort(), opt.timeoutMs) : null;
-            let res;
-            try {
-                res = await fetch(GAS_URL, { method: "POST", body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined });
-            } catch (e) {
-                if (e && e.name === 'AbortError') throw new Error(`${Math.round(opt.timeoutMs / 1000)}秒待っても応答がありませんでした。少し待ってからもう一度お試しください`);
-                throw new Error("通信できませんでした（電波・ネット接続を確認してください）");
-            } finally {
-                if (timer) clearTimeout(timer);
-            }
-            if (!res.ok) throw new Error(`サーバーエラー（${res.status}）`);
-            const data = await res.json();
-            if (data.code === "auth") {
-                localStorage.removeItem(SECRET_KEY);
-                throw new Error("合言葉が違います。🔄を押して入力し直してください");
-            }
-            if (data.status !== "success") throw new Error(data.message || "エラー");
-            if (data.my_ids) updateMyIds(data.my_ids);
-            if (data.later) saveLaterLocal(data.later);
-            return data;
-        }
+    const body = Object.assign({}, params, { action: action, account: typeof getAccount === 'function' ? getAccount() : "", secret: typeof getSecret === 'function' ? getSecret() : "" });
+    
+    // opt.timeoutMs を指定したときは、その時間で打ち切る
+    const ctrl = opt.timeoutMs ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), opt.timeoutMs) : null;
+    let res;
+    
+    try {
+        // すべて POST で送る仕様に合わせて維持
+        res = await fetch(GAS_URL, { 
+            method: "POST", 
+            body: JSON.stringify(body), 
+            signal: ctrl ? ctrl.signal : undefined 
+        });
+    } catch (e) {
+        if (e && e.name === 'AbortError') throw new Error(`${Math.round(opt.timeoutMs / 1000)}秒待っても応答がありませんでした。少し待ってからもう一度お試しください`);
+        throw new Error("通信できませんでした（電波・ネット接続を確認してください）");
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+
+    if (!res.ok) throw new Error(`サーバーエラー（${res.status}）`);
+    
+    const data = await res.json();
+
+    // --- ここからGAS側のレスポンス仕様（successプロパティ）に合わせる ---
+    if (data.success === false) {
+        throw new Error(data.error || "エラーが発生しました");
+    }
+    
+    // 互換性のための保険（古い仕様のステータスチェックがある場合）
+    if (data.status && data.status !== "success") {
+        throw new Error(data.message || "エラー");
+    }
+    // -------------------------------------------------------------
+
+    if (typeof updateMyIds === 'function' && data.my_ids) updateMyIds(data.my_ids);
+    if (typeof saveLaterLocal === 'function' && data.later) saveLaterLocal(data.later);
+    
+    return data;
+}
 
         let manualsCache = [];
 
