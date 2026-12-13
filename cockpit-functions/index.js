@@ -941,6 +941,20 @@ async function getAiConfig(ttlSec) {
 // 各ルールの末尾に空行をそろえる
 const block = s => String(s || "").replace(/\s+$/, "") + "\n\n";
 
+function extractPromptRulesFromManual(text) {
+  const source = String(text || "").replace(/\r/g, "");
+  const getSection = name => {
+    const re = new RegExp("(?:^|\\n)[#【［\\[]*\\s*" + name + "\\s*[】］\\]]*[#：:]?\\s*\\n([\\s\\S]*?)(?=\\n[#【［\\[]*\\s*(?:共通ルール|社外ルール|社内ルール)\\s*[】］\\]]*[#：:]?\\s*(?:\\n|$)|$)", "i");
+    const match = source.match(re);
+    return match ? match[1].replace(/^\s+|\s+$/g, "") : "";
+  };
+  return {
+    common: getSection("共通ルール"),
+    external: getSection("社外ルール"),
+    internal: getSection("社内ルール")
+  };
+}
+
 function isInternalRoom(roomId, cfg) {
   const rid = String(roomId || "");
   if (!rid) return false;
@@ -1092,7 +1106,21 @@ async function generateAiReply(params) {
   const cfg = await getAiConfig();
   const internal = isInternalRoom(params.room_id, cfg)
     || (await getAutoInternal(params.account)).indexOf(String(params.room_id || "").replace(/[^0-9]/g, "")) !== -1;
-  const rules = block(String(cfg.common || "").trim() + "\n" + String((internal ? cfg.internal : cfg.external) || "").trim());
+  let commonRule = String(cfg.common || "").trim();
+  let externalRule = String(cfg.external || "").trim();
+  let internalRule = String(cfg.internal || "").trim();
+  if (params.doc_id) {
+    try {
+      const doc = await getManualContent(params.doc_id);
+      const docRules = extractPromptRulesFromManual(doc.text || "");
+      commonRule = docRules.common || commonRule;
+      externalRule = docRules.external || externalRule;
+      internalRule = docRules.internal || internalRule;
+    } catch (e) {
+      console.error("マニュアルの基本ルールを取得できませんでした: " + e.message);
+    }
+  }
+  const rules = block(commonRule + "\n" + String(internal ? internalRule : externalRule).trim());
   const note = params.room_id ? (await getRoomNote(params.room_id)).summary : "";
   const qa = await qaForPrompt(params.room_id);
   const facts = params.mode === "compose" ? null : await roomFacts(params.account, params.room_id);
