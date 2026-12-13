@@ -3509,6 +3509,12 @@ exports.sendPackingListToChatwork = onCall(
     if (!PACKING_LIST_EXT[ext]) {
       throw new HttpsError("invalid-argument", "Excel（xlsx/xls）かCSVだけ送れます");
     }
+    if (fileBase64.length > 6990512) {
+      throw new HttpsError("invalid-argument", "5MBを超えているため送れません");
+    }
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(fileBase64)) {
+      throw new HttpsError("invalid-argument", "ファイルデータが正しいBase64形式ではありません");
+    }
     const buf = Buffer.from(fileBase64, "base64");
     if (buf.length === 0) throw new HttpsError("invalid-argument", "ファイルが空です");
     if (buf.length > PACKING_LIST_MAX_BYTES) {
@@ -3695,10 +3701,25 @@ exports.sendNisshintoaReport = onCall(
     if (text.indexOf(String(n)) === -1) throw new HttpsError("invalid-argument", "本文に件数が入っていません");
 
     const ref = db.collection("settings").doc("nisshintoa_report");
-    const cur = await ref.get();
-    const prev = (cur.exists && cur.get("sent") && cur.get("sent")[date]) || null;
-    const sends = prev ? Number(prev.sends || 0) : 0;
-    if (sends >= NISSHINTOA_MAX_SENDS_PER_DAY) {
+    const sends = await db.runTransaction(async tx => {
+      const snap = await tx.get(ref);
+      const sent = snap.exists && snap.get("sent") && snap.get("sent")[date]
+        ? snap.get("sent")[date]
+        : null;
+      const previousSends = sent ? Number(sent.sends || 0) : 0;
+      if (previousSends >= NISSHINTOA_MAX_SENDS_PER_DAY) return -1;
+      const nextSends = previousSends + 1;
+      tx.set(ref, {
+        sent: {
+          [date]: {
+            ...sent,
+            sends: nextSends
+          }
+        }
+      }, { merge: true });
+      return nextSends;
+    });
+    if (sends < 0) {
       throw new HttpsError("resource-exhausted", `この日はもう${NISSHINTOA_MAX_SENDS_PER_DAY}回送っています。直す時はChatworkで直接送ってください`);
     }
 
