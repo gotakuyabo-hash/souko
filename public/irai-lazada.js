@@ -1,5 +1,7 @@
 // 依頼まとめ管理（irai.html）の「ラザダくん在庫」タブ。共通の部品は irai.js から読み込む
 import { collection, doc, getDoc, getDocs, onSnapshot, serverTimestamp, setDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
 import { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, showSheet, toNum, toast, todayYmd } from "./irai.js";
 
 // ========== ラザダくん（配送管理シート shopeesheet.html）の在庫を見る・手動出庫する ==========
@@ -583,6 +585,18 @@ function openLzIn(opt = {}) {
       }
       closeSheet();
       toast(entry.inDate ? `${entry.name} を ${entry.inQty}点 入庫しました` : `${entry.name} を入荷待ちとして登録しました`);
+      if (entry.inDate) {
+        try {
+          const notify = httpsCallable(
+            getFunctions(getApp(), "asia-northeast1"),
+            "notifyLazadaInboundToChatwork",
+            { timeout: 120000 }
+          );
+          await notify({ name: entry.name, code: entry.code, quantity: entry.inQty });
+        } catch (e) {
+          toast(`入庫登録は完了しましたが、Chatwork通知に失敗しました：${e.message}`, 8000);
+        }
+      }
       if (typeof opt.onDone === 'function') {
         try { await opt.onDone(); toast('依頼を完了にしました'); } catch (e) { toast('在庫登録は完了しましたが、依頼の完了更新に失敗しました：' + e.message); }
       }

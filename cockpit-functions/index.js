@@ -3526,6 +3526,50 @@ exports.sendPackingListToChatwork = onCall(
   }
 );
 
+// ラザダくん入庫完了通知
+const LAZADA_INBOUND_ROOM_ID = "450617165";
+
+exports.notifyLazadaInboundToChatwork = onCall(
+  { region: REGION, secrets: [CW_TOKEN_STAFF], memory: "256MiB", timeoutSeconds: 60 },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "ログインが必要です");
+    }
+
+    const { name, code, quantity } = request.data || {};
+    const itemName = typeof name === "string" ? name.trim().slice(0, 300) : "";
+    const itemCode = typeof code === "string" ? code.trim().slice(0, 100) : "";
+    const qty = Number(quantity);
+    if (!itemName || !Number.isInteger(qty) || qty <= 0) {
+      throw new HttpsError("invalid-argument", "商品名と入庫数量を正しく指定してください");
+    }
+
+    const token = CW_TOKEN_STAFF.value();
+    if (!token) {
+      throw new HttpsError("failed-precondition", "ラクロジスタッフのChatworkトークンが登録されていません");
+    }
+
+    const body =
+      "いつもお世話になっております。\n" +
+      "下記の商品の入庫が完了致しました。\n\n" +
+      `商品名：${itemName}\n` +
+      `商品コード：${itemCode || "なし"}\n` +
+      `数量：${qty}点`;
+
+    try {
+      await cw(token, "post", `/rooms/${LAZADA_INBOUND_ROOM_ID}/messages`, {
+        body,
+        self_unread: "0"
+      });
+    } catch (e) {
+      console.error(e);
+      throw new HttpsError("internal", `Chatworkに送れませんでした：${e.message}`);
+    }
+
+    return { ok: true };
+  }
+);
+
 
 // ==============================
 // 日次報告チェックリスト（checklist.html）に自動でレ点を付ける
