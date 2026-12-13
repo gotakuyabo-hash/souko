@@ -314,6 +314,16 @@
                 <input type="text" id="aiRule_questionToId" class="inp text-sm" placeholder="空欄なら、質問ルームのメンバーから自動で探します" inputmode="numeric">
                 <div class="text-xs text-slate-500 mt-1">空欄の時は、質問ルームにいる自社アカウント以外の人（渡辺さんだけのルームなら渡辺さん）を宛先にして、[To:]＋タスクで送ります。ほかの人もいるルームの時は、渡辺さんのアカウントID（プロフィール画面で確認）を入れてください</div>
             </div>
+            <div class="border-t border-slate-200 pt-4 space-y-3">
+                <label class="field-label">対象マニュアル（Googleドキュメント）</label>
+                <div class="flex gap-2">
+                    <select id="manualSelect" class="inp flex-1 min-w-0"><option value="">マニュアルを読み込み中…</option></select>
+                    <button type="button" onclick="loadManuals(true)" class="btn btn-sub shrink-0">🔄 更新</button>
+                </div>
+                <button id="suggestRulesBtn" type="button" onclick="suggestRules(this)" class="btn btn-ai w-full">🔍 マニュアル・Q&Aも使って改善案を分析</button>
+                <div id="suggestRulesResult" class="space-y-3"></div>
+                <div id="qaCandidatesArea" class="space-y-3"></div>
+            </div>
             <div class="text-xs text-slate-500">空欄の項目は、GASに書いてある初期値が使われます。保存すると1分以内に反映されます。</div>
             <button id="aiRulesSaveBtn" onclick="saveAiRules(this)" class="btn btn-main w-full">💾 保存する</button>
             <button onclick="closeAllModals()" class="btn btn-sub w-full">閉じる</button>
@@ -797,6 +807,14 @@
             const data = await callApi("list_manuals", fresh ? { fresh: true } : {});
             manualsCache = Array.isArray(data.manuals) ? data.manuals : [];
             const savedId = localStorage.getItem("manual_doc_id") || "";
+            const manualSelect = document.getElementById("manualSelect");
+            if (manualSelect) {
+                manualSelect.innerHTML = '<option value="">マニュアルを選択</option>' + manualsCache.map(doc =>
+                    `<option value="${esc(doc.id)}">${esc(doc.name)}</option>`
+                ).join("");
+                if (manualsCache.some(doc => doc.id === savedId)) manualSelect.value = savedId;
+                else manualSelect.value = "";
+            }
             document.querySelectorAll('[id^="sel-manual-doc-"]').forEach(select => {
                 const key = select.id.slice("sel-manual-doc-".length);
                 select.innerHTML = '<option value="">マニュアルを選択</option>' + manualsCache.map(doc =>
@@ -859,6 +877,144 @@
             }
             btn.textContent = "✅ コピー完了";
             setTimeout(() => { btn.textContent = "📋 コピー"; }, 2000);
+        };
+
+        if (document.getElementById("manualSelect")) {
+            document.getElementById("manualSelect").addEventListener("change", function() {
+                if (this.value) localStorage.setItem("manual_doc_id", this.value);
+                else localStorage.removeItem("manual_doc_id");
+            });
+        }
+
+        async function fetchWatanabeQa() {
+            try {
+                const fs = await loadFirestore();
+                const snap = await fs.getDoc(fs.doc(fs.db, "cw_server", "qa_recent"));
+                if (!snap.exists()) return [];
+                const data = snap.data() || {};
+                let list = [];
+                if (typeof data.json === "string") {
+                    try { list = JSON.parse(data.json); } catch (e) {}
+                } else if (Array.isArray(data.items)) list = data.items;
+                return (Array.isArray(list) ? list : []).map(item => ({
+                    question: String(item.question || item.q || ""),
+                    answer: String(item.answer || item.a || ""),
+                    roomName: String(item.roomName || "")
+                })).filter(item => item.question && item.answer).slice(0, 40);
+            } catch (e) {
+                console.warn("渡辺さんQ&Aを取得できませんでした:", e);
+                return [];
+            }
+        }
+
+        let qaCandidates = [];
+
+        window.suggestRules = async function(btn) {
+            const manualSelect = document.getElementById("manualSelect");
+            const docId = manualSelect ? manualSelect.value : "";
+            if (!docId) {
+                alert("対象マニュアルを選択してください");
+                return;
+            }
+            btn.disabled = true;
+            btn.textContent = "分析中...";
+            const resultEl = document.getElementById("suggestRulesResult");
+            const qaArea = document.getElementById("qaCandidatesArea");
+            resultEl.innerHTML = '<div class="text-sm text-slate-500">マニュアル・Q&A・添削履歴を分析しています…</div>';
+            qaArea.innerHTML = "";
+            try {
+                const [manualData, watanabeQaList, fs] = await Promise.all([
+                    callApi("get_manual_content", { docId }),
+                    fetchWatanabeQa(),
+                    loadFirestore()
+                ]);
+                let samples = [];
+                try {
+                    const snap = await fs.getDocs(fs.query(fs.collection(fs.db, "ai_brushup_feedback")));
+                    samples = [];
+                    snap.forEach(docSnap => {
+                        const d = docSnap.data() || {};
+                        samples.push({
+                            mode: d.mode || "reply",
+                            internal: !!d.internal,
+                            level: d.level || "",
+                            prompt: d.customPrompt || d.prompt || "",
+                            ai: d.aiGeneratedText || d.aiText || d.draftText || "",
+                            sent: d.userEditedText || d.finalText || d.replyText || ""
+                        });
+                    });
+                } catch (e) {}
+                samples = samples.filter(x => x.ai || x.sent).slice(-60);
+                const data = await callApi("suggest_ai_rules", {
+                    samples,
+                    manualContent: manualData.text || "",
+                    watanabeQaList
+                }, { timeoutMs: 70000 });
+
+                const findings = (data.findings || []).map(x => "・" + esc(String(x))).join("<br>");
+                const proposed = data.proposed || {};
+                resultEl.innerHTML =
+                    '<div class="rounded-xl bg-slate-50 p-3 text-sm"><div class="font-bold mb-2">気づき</div>' + (findings || "特に変更候補はありません") + '</div>' +
+                    '<div class="space-y-2"><label class="field-label">改善案・共通</label><textarea id="suggestCommon" rows="5" class="inp text-sm">' + esc(proposed.common || "") + '</textarea>' +
+                    '<label class="field-label">改善案・社外</label><textarea id="suggestExternal" rows="4" class="inp text-sm">' + esc(proposed.external || "") + '</textarea>' +
+                    '<label class="field-label">改善案・社内</label><textarea id="suggestInternal" rows="4" class="inp text-sm">' + esc(proposed.internal || "") + '</textarea></div>';
+                qaCandidates = Array.isArray(data.qaCandidates) ? data.qaCandidates : [];
+                renderQaCandidates();
+            } catch (e) {
+                resultEl.innerHTML = '<div class="text-sm text-rose-600">' + esc(e.message) + '</div>';
+            } finally {
+                btn.disabled = false;
+                btn.textContent = "🔍 マニュアル・Q&Aも使って改善案を分析";
+            }
+        };
+
+        function renderQaCandidates() {
+            const area = document.getElementById("qaCandidatesArea");
+            if (!area) return;
+            if (!qaCandidates.length) {
+                area.innerHTML = '<div class="text-sm text-slate-500">マニュアル追記候補はありません。</div>';
+                return;
+            }
+            area.innerHTML = '<div class="font-bold text-sm">マニュアル追記候補</div>' + qaCandidates.map((item, i) => `
+                <div class="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2" data-qa-index="${i}">
+                    <label class="flex items-center gap-2 text-sm font-bold"><input type="checkbox" class="qa-check" checked> 承認して追記する</label>
+                    <input class="inp text-sm qa-category" value="${esc(item.category || "")}" placeholder="カテゴリ">
+                    <label class="field-label">質問</label><textarea class="inp text-sm qa-question" rows="2">${esc(item.question || "")}</textarea>
+                    <label class="field-label">回答</label><textarea class="inp text-sm qa-answer" rows="4">${esc(item.answer || "")}</textarea>
+                    <label class="field-label">備考</label><textarea class="inp text-sm qa-reason" rows="2">${esc(item.reason || "")}</textarea>
+                </div>`).join("") +
+                '<button type="button" onclick="appendApprovedQa(this)" class="btn btn-ok w-full">✅ 承認したQ&Aを選択中マニュアルDocに追記</button>';
+        }
+
+        window.appendApprovedQa = async function(btn) {
+            const docId = document.getElementById("manualSelect").value;
+            if (!docId) { alert("対象マニュアルを選択してください"); return; }
+            const boxes = [...document.querySelectorAll("#qaCandidatesArea [data-qa-index]")];
+            const items = [];
+            boxes.forEach(box => {
+                if (!box.querySelector(".qa-check").checked) return;
+                items.push({
+                    category: box.querySelector(".qa-category").value.trim(),
+                    question: box.querySelector(".qa-question").value.trim(),
+                    answer: box.querySelector(".qa-answer").value.trim(),
+                    reason: box.querySelector(".qa-reason").value.trim()
+                });
+            });
+            if (!items.length) { alert("追記する項目をチェックしてください"); return; }
+            btn.disabled = true;
+            btn.textContent = "追記中...";
+            try {
+                await callApi("append_qa_to_doc", { docId, qaItems: items, by: "担当者" }, { timeoutMs: 70000 });
+                const approvedIndexes = new Set(boxes.filter(box => box.querySelector(".qa-check").checked).map(box => Number(box.dataset.qaIndex)));
+                qaCandidates = qaCandidates.filter((_, i) => !approvedIndexes.has(i));
+                renderQaCandidates();
+                showToast("マニュアルへ追記しました");
+            } catch (e) {
+                alert("マニュアルへの追記に失敗しました: " + e.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = "✅ 承認したQ&Aを選択中マニュアルDocに追記";
+            }
         };
 
         function setStatus(text, cls) {
@@ -4394,6 +4550,7 @@
             saveBtn.disabled = true;
             AI_RULE_FIELDS.forEach(k => { document.getElementById(`aiRule_${k}`).value = ''; });
             openSheet('modalAiRules');
+            loadManuals(false).catch(e => console.error("マニュアル一覧を取得できませんでした:", e));
             try {
                 const d = await callApi("get_ai_config");
                 aiRuleDefaults = d.defaults || {};
