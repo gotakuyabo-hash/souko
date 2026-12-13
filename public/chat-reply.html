@@ -373,8 +373,7 @@
     </div>
 
     <script>
-        const GAS_URL = "https://script.google.com/macros/s/AKfycbzJfMvy0F4SJamiJ9lhe0dO4OuSJgfdnhCDmAwCNGWSsazg7FV34PtoKS1r3RwfwHnbCg/exec";
-        const CLOUD_API_URL = "https://asia-northeast1-souko-2de57.cloudfunctions.net/api";
+        const API_URL = "https://asia-northeast1-souko-2de57.cloudfunctions.net/api";
         const SECRET_KEY = "chatwork_cockpit_secret_v1";
         const BUNDLE_CACHE_KEY = "cw_unread_bundle_v2_";
         const LATER_CACHE_KEY = "cw_later_cache_v1_";
@@ -766,8 +765,7 @@
         }
         async function callApi(action, params = {}, opt = {}) {
     const body = Object.assign({}, params, { action: action, account: typeof getAccount === 'function' ? getAccount() : "", secret: typeof getSecret === 'function' ? getSecret() : "" });
-    const manualActions = ["list_manuals", "generate_manual_draft", "get_manual_content", "append_qa_to_doc"];
-    const endpoint = manualActions.includes(action) ? CLOUD_API_URL : GAS_URL;
+    const endpoint = API_URL;
     
     // opt.timeoutMs を指定したときは、その時間で打ち切る
     const ctrl = opt.timeoutMs ? new AbortController() : null;
@@ -812,27 +810,37 @@
         let manualsCache = [];
 
         async function loadManuals(fresh = false) {
-            const data = await callApi("list_manuals", fresh ? { fresh: true } : {});
-            manualsCache = Array.isArray(data.manuals) ? data.manuals : [];
-            const savedId = localStorage.getItem("manual_doc_id") || "";
-            const manualSelect = document.getElementById("manualSelect");
-            if (manualSelect) {
-                manualSelect.innerHTML = '<option value="">マニュアルを選択</option>' + manualsCache.map(doc =>
-                    `<option value="${esc(doc.id)}">${esc(doc.name)}</option>`
-                ).join("");
-                if (manualsCache.some(doc => doc.id === savedId)) manualSelect.value = savedId;
-                else manualSelect.value = "";
+            try {
+                const data = await callApi("list_manuals", fresh ? { fresh: true } : {});
+                manualsCache = Array.isArray(data.manuals) ? data.manuals : [];
+                const savedId = localStorage.getItem("manual_doc_id") || "";
+                const manualSelect = document.getElementById("manualSelect");
+                if (manualSelect) {
+                    manualSelect.innerHTML = '<option value="">マニュアルを選択</option>' + manualsCache.map(doc =>
+                        `<option value="${esc(doc.id)}">${esc(doc.name)}</option>`
+                    ).join("");
+                    if (manualsCache.some(doc => doc.id === savedId)) manualSelect.value = savedId;
+                    else manualSelect.value = "";
+                }
+                document.querySelectorAll('[id^="sel-manual-doc-"]').forEach(select => {
+                    const key = select.id.slice("sel-manual-doc-".length);
+                    select.innerHTML = '<option value="">マニュアルを選択</option>' + manualsCache.map(doc =>
+                        `<option value="${esc(doc.id)}">${esc(doc.name)}</option>`
+                    ).join("");
+                    if (manualsCache.some(doc => doc.id === savedId)) select.value = savedId;
+                    else select.value = "";
+                    selectManualDoc(key, select);
+                });
+                return manualsCache;
+            } catch (e) {
+                const message = "マニュアル一覧を取得できません: " + e.message;
+                const manualSelect = document.getElementById("manualSelect");
+                if (manualSelect) manualSelect.innerHTML = '<option value="">一覧取得エラー</option>';
+                document.querySelectorAll('[id^="sel-manual-doc-"]').forEach(select => {
+                    select.innerHTML = '<option value="">一覧取得エラー</option>';
+                });
+                throw new Error(message);
             }
-            document.querySelectorAll('[id^="sel-manual-doc-"]').forEach(select => {
-                const key = select.id.slice("sel-manual-doc-".length);
-                select.innerHTML = '<option value="">マニュアルを選択</option>' + manualsCache.map(doc =>
-                    `<option value="${esc(doc.id)}">${esc(doc.name)}</option>`
-                ).join("");
-                if (manualsCache.some(doc => doc.id === savedId)) select.value = savedId;
-                else select.value = "";
-                selectManualDoc(key, select);
-            });
-            return manualsCache;
         }
 
         window.selectManualDoc = function(key, select) {
