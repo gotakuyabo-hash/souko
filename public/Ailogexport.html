@@ -47,7 +47,7 @@
 </head>
 <body>
 <main>
-    <h1>🧾 AI添削ログ ダウンロード・改善</h1>
+    <h1>🧾 AI添削ログ・マニュアルQ&A改善</h1>
 
     <div class="card stack">
         <div class="row">
@@ -66,10 +66,10 @@
             <div id="topPrompts" style="margin-top:12px"></div>
         </div>
 
-        <!-- ルール改善 ＋ マニュアルQ&A追記 セクション -->
+        <!-- マニュアルQ&A追記 セクション -->
         <div class="card stack">
-            <div style="font-weight:800">🤖 AI文章ルール ＆ マニュアルQ&A改善</div>
-            <div class="note">直近の「直された」「送らなかった」履歴と、現在のマニュアル本文を突き合わせ、<strong>プロンプト改善案</strong>と<strong>マニュアルに追記すべきQ&A</strong>を同時に自動抽出します。</div>
+            <div style="font-weight:800">📖 マニュアルQ&A改善</div>
+            <div class="note">直近の「直された」「送らなかった」履歴と、現在のマニュアル本文を突き合わせ、マニュアルに追記すべき<strong>問い合わせQ&A</strong>を抽出します。</div>
             
             <!-- マニュアル選択エリア -->
             <div style="margin-top:6px;">
@@ -80,7 +80,7 @@
                 </div>
             </div>
 
-            <button id="suggestBtn" onclick="suggestRules()">直された例とマニュアルから改善案を作る</button>
+            <button id="suggestBtn" onclick="suggestRules()">直された例とマニュアルからQ&A候補を作る</button>
             <div id="suggestMsg" class="note"></div>
 
             <div id="suggestArea" class="stack" style="display:none"></div>
@@ -402,18 +402,15 @@ window.fetchManualList = async function () {
     }
 };
 
-// ===== AIルール改善案 ＆ Q&A自動抽出 =====
-const RULE_LABELS = { common: '共通ルール（すべてのルーム）', external: '社外ルーム（セラー様・取引先様）', internal: '社内ルーム' };
-let suggestCurrent = null;
+// ===== マニュアルQ&A自動抽出 =====
 let currentQaCandidates = [];
 
-function buildSamples(internalIds) {
-    const isIn = id => internalIds.indexOf(String(id)) !== -1;
+function buildSamples() {
     const edited = rows.filter(r => r.usedAi && !r.reused && (r.level === '大幅修正' || r.level === '軽い修正'))
         .sort((a, b) => (b.ratio || 0) - (a.ratio || 0))
-        .map(r => ({ mode: r.mode, internal: isIn(r.roomId), level: r.level, prompt: r.prompt, ai: r.aiText, sent: r.sent }));
+        .map(r => ({ mode: r.mode, level: r.level, prompt: r.prompt, ai: r.aiText, sent: r.sent }));
     const unsent = (window._unsent || []).filter(a => a.aiGeneratedText).slice(-15)
-        .map(a => ({ mode: a.type === 'compose' ? 'compose' : 'reply', internal: isIn(a.roomId), level: '送らなかった',
+        .map(a => ({ mode: a.type === 'compose' ? 'compose' : 'reply', level: '送らなかった',
             prompt: a.customPrompt || '', ai: bodyForCompare(a.aiGeneratedText), sent: '' }));
     return edited.slice(0, 60 - Math.min(unsent.length, 15)).concat(unsent).slice(0, 60);
 }
@@ -439,52 +436,37 @@ window.suggestRules = async function () {
         }
 
         msg.textContent = '直された例を集計中…';
-        const cfg = await callGas('get_ai_config');
-        const idsText = (cfg.saved && cfg.saved.internalRoomIds) || (cfg.defaults && cfg.defaults.internalRoomIds) || '';
-        const ids = idsText.split(/[,、\s]+/).filter(x => /^\d+$/.test(x));
-        const samples = buildSamples(ids);
+        const samples = buildSamples();
 
         if (samples.length < 3) {
-            msg.textContent = '直された例が少ないため改善案を作れません（3件以上必要）。期間を広げてください。';
+            msg.textContent = '直された例が少ないためQ&A候補を作れません（3件以上必要）。期間を広げてください。';
             return;
         }
 
-        msg.textContent = 'AIがプロンプト改善案とマニュアル追記Q&Aを生成中…';
+        msg.textContent = 'AIがマニュアル追記用Q&Aを生成中…';
         const d = await callGas('suggest_ai_rules', { samples, manualContent, docId });
 
-        suggestCurrent = d.current;
         // 抽出されたQ&A候補をセット（初期選択ON）
         currentQaCandidates = (d.qaCandidates || []).map(q => Object.assign({ selected: true }, q));
 
         renderSuggestion(d, samples.length);
-        msg.textContent = `履歴 ${samples.length} 件とマニュアルから改善案を作りました。`;
+        msg.textContent = `履歴 ${samples.length} 件とマニュアルからQ&A候補を作りました。`;
     } catch (e) {
         msg.textContent = '改善案の生成に失敗しました：' + e.message;
     } finally {
         btn.disabled = false;
-        btn.textContent = '直された例とマニュアルから改善案を作る';
+        btn.textContent = '直された例とマニュアルからQ&A候補を作る';
     }
 };
 
 function renderSuggestion(d, sampleCount) {
     const area = document.getElementById('suggestArea');
     
-    // 1. 気づいたこと
+    // 気づいたこと
     const findings = (d.findings || []).length
         ? `<div><div style="font-weight:700">気づいたこと</div><ol>${d.findings.map(f => `<li>${escHtml(f)}</li>`).join('')}</ol></div>` : '';
-    
-    // 2. プロンプト改善項目
-    const fields = Object.keys(RULE_LABELS).map(k => {
-        const cur = (d.current[k] || '').trim(), pro = (d.proposed[k] || '').trim();
-        const changed = cur !== pro;
-        return `<div class="stack">
-            <div class="field-head"><label>${RULE_LABELS[k]}<span class="badge ${changed ? 'chg' : 'same'}">${changed ? '変更あり' : '変更なし'}</span></label></div>
-            <details><summary>いまのルールを見る</summary><pre>${escHtml(cur)}</pre></details>
-            <textarea id="sg_${k}" rows="${Math.min(18, Math.max(5, pro.split('\n').length + 1))}">${escHtml(pro)}</textarea>
-        </div>`;
-    }).join('');
 
-    // 3. マニュアル追記用Q&A候補リスト
+    // マニュアル追記用Q&A候補リスト
     let qaHtml = '';
     if (currentQaCandidates.length > 0) {
         qaHtml = `
@@ -497,10 +479,7 @@ function renderSuggestion(d, sampleCount) {
         `;
     }
 
-    area.innerHTML = findings + fields + `
-        <div class="note">そのまま使えない部分は上の欄で直してから保存してください。保存するとスタッフ全員に1分以内で反映されます。</div>
-        <button class="ok" id="applyBtn" onclick="applySuggestion()">この内容でAI文章ルールを保存</button>
-    ` + qaHtml;
+    area.innerHTML = findings + qaHtml;
 
     area.style.display = 'block';
 
@@ -574,25 +553,6 @@ window.applyQaToDoc = async function () {
     } finally {
         btn.disabled = false;
         btn.textContent = '承認したQ&Aを選択中のマニュアルDocに追記';
-    }
-};
-
-window.applySuggestion = async function () {
-    if (!suggestCurrent) return;
-    if (!confirm('AI文章ルールを保存しますか？\nスタッフ全員のAI作成に反映されます。')) return;
-    const btn = document.getElementById('applyBtn');
-    btn.disabled = true;
-    btn.textContent = '保存中…';
-    try {
-        const params = { internalRoomIds: suggestCurrent.internalRoomIds || '', by: getStaffName() };
-        Object.keys(RULE_LABELS).forEach(k => { params[k] = document.getElementById(`sg_${k}`).value; });
-        await callGas('save_ai_config', params);
-        btn.textContent = '✓ 保存しました';
-        document.getElementById('suggestMsg').textContent = 'AI文章ルールを保存しました。数日使ってから、またこの画面で効果を確認してみてください。';
-    } catch (e) {
-        alert('保存に失敗しました：' + e.message);
-        btn.disabled = false;
-        btn.textContent = 'この内容でAI文章ルールを保存';
     }
 };
 
