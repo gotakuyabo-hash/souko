@@ -399,6 +399,7 @@
             restoreHandledCache(getAccount());
             loadMsgCache();
             fetchAllUnreadRooms();
+            loadManuals(false).catch(e => console.error("マニュアル一覧を取得できませんでした:", e));
             setTimeout(() => { loadOptionSellers(false); startOptionOvSync(); }, 1500);
         });
 
@@ -790,6 +791,76 @@
             return data;
         }
 
+        let manualsCache = [];
+
+        async function loadManuals(fresh = false) {
+            const data = await callApi("list_manuals", fresh ? { fresh: true } : {});
+            manualsCache = Array.isArray(data.manuals) ? data.manuals : [];
+            const savedId = localStorage.getItem("manual_doc_id") || "";
+            document.querySelectorAll('[id^="sel-manual-doc-"]').forEach(select => {
+                const key = select.id.slice("sel-manual-doc-".length);
+                select.innerHTML = '<option value="">マニュアルを選択</option>' + manualsCache.map(doc =>
+                    `<option value="${esc(doc.id)}">${esc(doc.name)}</option>`
+                ).join("");
+                if (manualsCache.some(doc => doc.id === savedId)) select.value = savedId;
+                else select.value = "";
+                selectManualDoc(key, select);
+            });
+            return manualsCache;
+        }
+
+        window.selectManualDoc = function(key, select) {
+            const docId = select ? select.value : "";
+            const manual = manualsCache.find(doc => doc.id === docId);
+            if (docId) localStorage.setItem("manual_doc_id", docId);
+            else localStorage.removeItem("manual_doc_id");
+            document.querySelectorAll('[id^="sel-manual-doc-"]').forEach(other => {
+                if (other !== select) other.value = docId;
+            });
+            document.querySelectorAll('[id^="manual_name_"]').forEach(nameEl => {
+                nameEl.textContent = manual ? manual.name : "未選択";
+            });
+        };
+
+        window.generateManualDraft = async function(key, btn) {
+            const m = window.messageStore[key] || {};
+            const select = document.querySelector('[id^="sel-manual-doc-"]');
+            const docId = select ? select.value : "";
+            const textarea = document.getElementById(`manual_draft_${key}`);
+            if (!docId) {
+                alert("マニュアルを選択してください");
+                return;
+            }
+            btn.disabled = true;
+            btn.textContent = "生成中...";
+            try {
+                const question = (m.context || m.body || "").trim();
+                if (!question) throw new Error("対象メッセージまたは質問文がありません");
+                const data = await callApi("generate_manual_draft", { doc_id: docId, question }, { timeoutMs: 70000 });
+                textarea.value = data.draft || "";
+            } catch (e) {
+                alert("マニュアル回答案の生成に失敗しました: " + e.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = "✨ マニュアルから回答案を作成";
+            }
+        };
+
+        window.copyManualDraft = async function(key, btn) {
+            const textarea = document.getElementById(`manual_draft_${key}`);
+            const text = textarea ? textarea.value : "";
+            if (!text) return;
+            try {
+                await navigator.clipboard.writeText(text);
+            } catch (e) {
+                textarea.focus();
+                textarea.select();
+                document.execCommand("copy");
+            }
+            btn.textContent = "✅ コピー完了";
+            setTimeout(() => { btn.textContent = "📋 コピー"; }, 2000);
+        };
+
         function setStatus(text, cls) {
             const el = document.getElementById('loadStatus');
             el.textContent = text;
@@ -1036,6 +1107,18 @@
             const rp = st.replyTo;
             return `
                 <div id="reply_panel_${key}" class="mt-3 pt-3 border-t border-slate-100 space-y-2" style="display:none;">
+                    <div class="rounded-xl border border-indigo-100 bg-indigo-50/40 p-2 space-y-2">
+                        <div class="text-xs font-bold text-indigo-700">参照マニュアル: <span id="manual_name_${key}">未選択</span></div>
+                        <div class="flex gap-2">
+                            <select id="sel-manual-doc-${key}" class="inp flex-1 min-w-0" onchange="selectManualDoc('${key}', this)">
+                                <option value="">マニュアルを選択</option>
+                            </select>
+                            <button type="button" onclick="loadManuals(true)" class="btn btn-sub shrink-0" title="マニュアル一覧を更新">🔄 更新</button>
+                        </div>
+                        <button type="button" id="manual_draft_btn_${key}" onclick="generateManualDraft('${key}', this)" class="btn btn-ai w-full">✨ マニュアルから回答案を作成</button>
+                        <textarea id="manual_draft_${key}" rows="6" placeholder="マニュアルから生成した回答案（編集できます）" class="inp"></textarea>
+                        <button type="button" id="manual_copy_${key}" onclick="copyManualDraft('${key}', this)" class="btn btn-sub w-full">📋 コピー</button>
+                    </div>
                     <select id="member_select_${key}" ${members ? 'data-loaded="1"' : ''} onchange="insertMentionForMsg('${key}')" class="inp" ${isLine() ? 'style="display:none"' : ''}>${memberOptionsHtml(members)}</select>
                     <div class="flex gap-2">
                         <input type="text" id="custom_prompt_${key}" placeholder="AIへの指示（任意）例：丁寧にお断り" class="inp flex-1 min-w-0 bg-slate-50">

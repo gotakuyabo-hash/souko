@@ -103,6 +103,118 @@ function cacheRemove(key) { memCache.delete(key); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const nowSec = () => Math.floor(Date.now() / 1000);
 
+const MANUAL_FOLDER_ID = "15M1pYLXTcmZzS_uZEIEWrFNVJ8aNbnv2";
+const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+const GOOGLE_DOCS_SCOPE = "https://www.googleapis.com/auth/documents.readonly";
+
+async function googleApiGet(url, scopes) {
+  const auth = new GoogleAuth({ scopes });
+  const client = await auth.getClient();
+  const token = await client.getAccessToken();
+  const accessToken = typeof token === "string" ? token : token && token.token;
+  if (!accessToken) throw new Error("Google APIの認証トークンを取得できませんでした");
+  const res = await fetch(url, { headers: { Authorization: "Bearer " + accessToken } });
+  const text = await res.text();
+  let data;
+  try { data = text ? JSON.parse(text) : {}; } catch (e) { throw new Error("Google APIの応答を解析できませんでした"); }
+  if (!res.ok) throw new Error("Google APIエラー (" + res.status + "): " + (data.error && data.error.message ? data.error.message : text));
+  return data;
+}
+
+async function listManuals(fresh) {
+  const cacheKey = "manuals:list:" + MANUAL_FOLDER_ID;
+  if (fresh) cacheRemove(cacheKey);
+  const cached = cacheGet(cacheKey);
+  if (cached) return cached;
+
+  const q = "'" + MANUAL_FOLDER_ID + "' in parents"
+    + " and mimeType='application/vnd.google-apps.document'"
+    + " and trashed=false";
+  const url = "https://www.googleapis.com/drive/v3/files?"
+    + new URLSearchParams({
+      q,
+      fields: "files(id,name,modifiedTime)",
+      pageSize: "100",
+      orderBy: "name",
+      includeItemsFromAllDrives: "true",
+      supportsAllDrives: "true"
+    }).toString();
+  const data = await googleApiGet(url, [GOOGLE_DRIVE_SCOPE]);
+  const manuals = (Array.isArray(data.files) ? data.files : [])
+    .map(file => ({
+      id: String(file.id || ""),
+      name: String(file.name || ""),
+      updatedAt: file.modifiedTime || null
+    }))
+    .filter(file => file.id)
+    .sort((a, b) => a.name.localeCompare(b.name, "ja"));
+  cachePut(cacheKey, manuals, 300);
+  return manuals;
+}
+
+function extractGoogleDocText(content) {
+  const parts = [];
+  function visit(node) {
+    if (!node) return;
+    if (node.paragraph && Array.isArray(node.paragraph.elements)) {
+      const text = node.paragraph.elements.map(element => {
+        if (element.textRun && typeof element.textRun.content === "string") return element.textRun.content;
+        return "";
+      }).join("");
+      if (text) parts.push(text);
+    }
+    if (node.table && Array.isArray(node.table.tableRows)) {
+      node.table.tableRows.forEach(row => {
+        if (!Array.isArray(row.tableCells)) return;
+        row.tableCells.forEach(cell => {
+          if (Array.isArray(cell.content)) cell.content.forEach(visit);
+          parts.push("\n");
+        });
+      });
+    }
+    if (Array.isArray(node.content)) node.content.forEach(visit);
+  }
+  if (Array.isArray(content)) content.forEach(visit);
+  return parts.join("").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+async function getManualDocumentText(docId) {
+  const id = String(docId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!id) throw new Error("マニュアルを選択してください");
+  const cacheKey = "manual:doc:" + id;
+  const cached = cacheGet(cacheKey);
+  if (cached) return cached;
+
+  const data = await googleApiGet(
+    "https://docs.googleapis.com/v1/documents/" + encodeURIComponent(id) + "?includeTabsContent=false",
+    [GOOGLE_DOCS_SCOPE]
+  );
+  const text = extractGoogleDocText(data.body && data.body.content).slice(0, 40000);
+  cachePut(cacheKey, text, 1800);
+  return text;
+}
+
+async function generateManualDraft(params) {
+  const docId = String(params.doc_id || "").trim();
+  const question = String(params.question || "").trim();
+  if (!question) throw new Error("質問文を入力してください");
+
+  const [manualText, manuals] = await Promise.all([
+    getManualDocumentText(docId),
+    listManuals(false)
+  ]);
+  const manual = manuals.find(item => item.id === docId);
+  if (!manualText) throw new Error("マニュアル本文を取得できませんでした");
+
+  const system = "マニュアルの内容を最優先の事実として回答してください。マニュアルに事実や根拠がない場合は推測せず、確認が必要である旨を伝えてください。余計な前置きや説明は省き、チャットにそのまま送信できる文面だけを作成してください。";
+  const prompt = "【参照マニュアル】\n"
+    + (manual ? manual.name : docId) + "\n\n"
+    + "【マニュアル本文】\n" + manualText + "\n\n"
+    + "【質問・問い合わせ内容】\n" + question;
+  const draft = await callAI(prompt, { system, timeoutMs: 60000 });
+  return { draft };
+}
+
 function onlyIds(ids) {
   return (Array.isArray(ids) ? ids : []).map(String).filter(id => /^\d+$/.test(id));
 }
@@ -187,6 +299,10 @@ async function handleRequest(p) {
       result = await getSellerInfoByChatworkId(p.chatwork_id);
     } else if (action === "generate_ai_reply") {
       result = await generateAiReply(p);
+    } else if (action === "list_manuals") {
+      result = { manuals: await listManuals(p.fresh === true || p.fresh === "true") };
+    } else if (action === "generate_manual_draft") {
+      result = await generateManualDraft(p);
     } else if (action === "get_ai_config") {
       result = await getAiConfigForEdit();
     } else if (action === "save_ai_config") {
