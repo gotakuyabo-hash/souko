@@ -215,6 +215,109 @@ async function generateManualDraft(params) {
   return { draft };
 }
 
+async function googleApiPost(url, scopes, body) {
+  const auth = new GoogleAuth({ scopes });
+  const client = await auth.getClient();
+  const token = await client.getAccessToken();
+  const accessToken = typeof token === "string" ? token : token && token.token;
+  if (!accessToken) throw new Error("Google APIの認証トークンを取得できませんでした");
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + accessToken, "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const text = await res.text();
+  let data;
+  try { data = text ? JSON.parse(text) : {}; } catch (e) { throw new Error("Google APIの応答を解析できませんでした"); }
+  if (!res.ok) throw new Error("Google APIエラー (" + res.status + "): " + (data.error && data.error.message ? data.error.message : text));
+  return data;
+}
+
+async function getManualContent(docId) {
+  return { text: await getManualDocumentText(docId), docId: String(docId || "") };
+}
+
+async function appendQaToDoc(params) {
+  const docId = String(params.docId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  const items = Array.isArray(params.qaItems) ? params.qaItems.slice(0, 50) : [];
+  const by = String(params.by || "担当者").trim().slice(0, 80) || "担当者";
+  if (!docId) throw new Error("マニュアルを選択してください");
+  if (!items.length) throw new Error("追記するQ&Aがありません");
+
+  const docsScope = ["https://www.googleapis.com/auth/documents"];
+  const doc = await googleApiGet(
+    "https://docs.googleapis.com/v1/documents/" + encodeURIComponent(docId),
+    docsScope
+  );
+  const content = doc.body && doc.body.content;
+  const endIndex = content && content.length
+    ? (content[content.length - 1].endIndex || content.length)
+    : 1;
+  const insertIndex = Math.max(1, endIndex - 1);
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mi = String(now.getMinutes()).padStart(2, "0");
+  let text = "\n━━━━━━━━━━━━━━━━━━━━\n";
+  text += "【自動抽出Q&A追記 - " + yyyy + "/" + mm + "/" + dd + " " + hh + ":" + mi + " / 担当: " + by + "】\n";
+
+  items.forEach((item, i) => {
+    const category = String(item.category || "").trim();
+    const question = String(item.question || "").trim();
+    const answer = String(item.answer || "").trim();
+    const reason = String(item.reason || "").trim();
+    if (!question || !answer) return;
+    text += "\n" + (category ? "カテゴリ：" + category + "\n" : "");
+    text += "Q：" + question + "\n";
+    text += "A：" + answer + "\n";
+    if (reason) text += "備考：" + reason + "\n";
+  });
+  text += "\n";
+
+  const requests = [{ insertText: { location: { index: insertIndex }, text } }];
+  let searchFrom = insertIndex;
+  items.forEach(item => {
+    const question = String(item.question || "").trim();
+    const answer = String(item.answer || "").trim();
+    if (!question || !answer) return;
+    const qText = "Q：" + question;
+    const aText = "A：" + answer;
+    const qStart = text.indexOf(qText, searchFrom - insertIndex);
+    const aStart = text.indexOf(aText, searchFrom - insertIndex);
+    if (qStart >= 0) {
+      const start = insertIndex + qStart;
+      requests.push({
+        updateTextStyle: {
+          range: { startIndex: start, endIndex: start + qText.length },
+          fields: "bold",
+          textStyle: { bold: true }
+        }
+      });
+      searchFrom = start + qText.length;
+    }
+    if (aStart >= 0) {
+      const start = insertIndex + aStart;
+      requests.push({
+        updateParagraphStyle: {
+          range: { startIndex: start, endIndex: start + aText.length },
+          paragraphStyle: { indentStart: { magnitude: 36, unit: "PT" } },
+          fields: "indentStart"
+        }
+      });
+    }
+  });
+  await googleApiPost(
+    "https://docs.googleapis.com/v1/documents/" + encodeURIComponent(docId) + ":batchUpdate",
+    docsScope,
+    { requests }
+  );
+
+  cacheRemove("manual:doc:" + docId);
+  return { ok: true, appended: items.filter(item => item.question && item.answer).length };
+}
+
 function onlyIds(ids) {
   return (Array.isArray(ids) ? ids : []).map(String).filter(id => /^\d+$/.test(id));
 }
@@ -303,6 +406,10 @@ async function handleRequest(p) {
       result = { manuals: await listManuals(p.fresh === true || p.fresh === "true") };
     } else if (action === "generate_manual_draft") {
       result = await generateManualDraft(p);
+    } else if (action === "get_manual_content") {
+      result = await getManualContent(p.docId);
+    } else if (action === "append_qa_to_doc") {
+      result = await appendQaToDoc(p);
     } else if (action === "get_ai_config") {
       result = await getAiConfigForEdit();
     } else if (action === "save_ai_config") {
@@ -1194,6 +1301,8 @@ function toFeedbackLog(acc, rid, roomName, pr) {
 async function suggestAiRules(p) {
   const samples = Array.isArray(p.samples) ? p.samples.slice(0, 60) : [];
   if (samples.length < 3) throw new Error("直された例が少ないため、改善案を作れません（3件以上必要です）");
+  const manualContent = String(p.manualContent || "").slice(0, 40000);
+  const watanabeQaList = Array.isArray(p.watanabeQaList) ? p.watanabeQaList.slice(0, 40) : [];
   const cfg = await getAiConfig();
   const cut = (s, n) => { s = String(s || ""); return s.length > n ? s.slice(0, n) + "…" : s; };
 
@@ -1216,13 +1325,24 @@ async function suggestAiRules(p) {
     + "・書式はいまのルールと同じく、【見出し】と「・」で始まる短い箇条書きにする。各ルールは長くしすぎない\n"
     + "・社内ルームだけの直しは internal に、社外ルームだけの直しは external に、両方なら common に入れる\n"
     + "・「指示の言葉をそのまま使う」「短く言い切る」など、文章を雑・失礼にする方向のルールは作らない。丁寧さは保ったまま直す\n\n"
+    + "マニュアル本文と渡辺さんQ&A、添削履歴を照合し、マニュアルに未記載または変更が必要なQ&A候補も抽出してください。\n"
+    + "候補は category, question, answer, reason を持つオブジェクトにしてください。\n\n"
     + "【出力】次のJSONだけを返す\n"
     + "{\"findings\": [\"気づき（何件の例で、どう直されていたか）を1文ずつ\"], "
-    + "\"common\": \"共通ルールの改善版の全文\", \"external\": \"社外ルールの改善版の全文\", \"internal\": \"社内ルールの改善版の全文\"}\n"
+    + "\"current\": {\"common\":\"現在の共通ルール\",\"external\":\"現在の社外ルール\",\"internal\":\"現在の社内ルール\"}, "
+    + "\"proposed\":{\"common\":\"共通ルールの改善版\",\"external\":\"社外ルールの改善版\",\"internal\":\"社内ルールの改善版\"}, "
+    + "\"qaCandidates\":[{\"category\":\"カテゴリ\",\"question\":\"質問\",\"answer\":\"回答\",\"reason\":\"抽出理由\"}]}\n"
     + "変更が不要な項目は、いまのルールをそのまま入れる。\n\n"
     + "【いまのルール：共通】\n" + cfg.common + "\n\n"
     + "【いまのルール：社外】\n" + cfg.external + "\n\n"
     + "【いまのルール：社内】\n" + cfg.internal + "\n\n"
+    + "【選択中マニュアル本文】\n" + (manualContent || "（未選択または本文なし）") + "\n\n"
+    + "【渡辺さんへの回答済みQ&A（最新知見）】\n"
+    + (watanabeQaList.length ? watanabeQaList.map((q, i) =>
+      "■Q&A" + (i + 1) + "\n質問：" + String(q.question || q.q || "") + "\n"
+      + "回答：" + String(q.answer || q.a || "") + "\n"
+      + (q.roomName ? "ルーム：" + q.roomName : "")
+    ).join("\n\n") : "（なし）") + "\n\n"
     + "【直された例】\n" + lines;
 
   const text = await callAI(prompt, { json: true });
@@ -1236,7 +1356,21 @@ async function suggestAiRules(p) {
   return {
     findings: Array.isArray(data.findings) ? data.findings.map(String).slice(0, 20) : [],
     current: { common: cfg.common, external: cfg.external, internal: cfg.internal, internalRoomIds: cfg.internalRoomIds },
-    proposed: { common: pick("common"), external: pick("external"), internal: pick("internal") }
+    proposed: data.proposed && typeof data.proposed === "object"
+      ? {
+          common: typeof data.proposed.common === "string" && data.proposed.common.trim() ? data.proposed.common : cfg.common,
+          external: typeof data.proposed.external === "string" && data.proposed.external.trim() ? data.proposed.external : cfg.external,
+          internal: typeof data.proposed.internal === "string" && data.proposed.internal.trim() ? data.proposed.internal : cfg.internal
+        }
+      : { common: pick("common"), external: pick("external"), internal: pick("internal") },
+    qaCandidates: Array.isArray(data.qaCandidates) ? data.qaCandidates
+      .filter(x => x && typeof x.question === "string" && typeof x.answer === "string")
+      .map(x => ({
+        category: String(x.category || ""),
+        question: String(x.question || "").trim(),
+        answer: String(x.answer || "").trim(),
+        reason: String(x.reason || "")
+      })).slice(0, 30) : []
   };
 }
 
