@@ -104,6 +104,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 const MANUAL_FOLDER_ID = "15M1pYLXTcmZzS_uZEIEWrFNVJ8aNbnv2";
+const MANUAL_DOC_ID = "1LtgeGZrbiQPM0Th2FW2i9ptnzaiKbBHbQx6KJwIOPHw";
 const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 const GOOGLE_DOCS_SCOPE = "https://www.googleapis.com/auth/documents.readonly";
 
@@ -206,7 +207,7 @@ async function getManualDocumentText(docId) {
 }
 
 async function generateManualDraft(params) {
-  const docId = String(params.doc_id || "").trim();
+  const docId = String(params.doc_id || MANUAL_DOC_ID).trim();
   const question = String(params.question || "").trim();
   if (!question) throw new Error("質問文を入力してください");
 
