@@ -742,7 +742,6 @@ function fillSheet(r, force) {
     ...(r.fields || []).map(f => [f.k, f.v])].filter(x => x[1]);
   const isUrl = v => /^https?:\/\//.test(v);
   const val = v => isUrl(v) ? `<a href="${esc(v)}" target="_blank" rel="noopener">ファイルを開く</a>` : esc(v);
-  const needStock = !r.done && !r.canceled && needsHokanDialog(r);
   $('sheet').dataset.f = r.form;
   $('sheet').innerHTML = `
     <div class="sheet-h">
@@ -758,7 +757,7 @@ function fillSheet(r, force) {
     ${r.canceled ? '' : hokanPanel(r)}
     ${shipCancelPanel(r)}
     <div class="actions">
-      ${needStock ? '' : `<button class="primary ${r.done ? 'undo' : ''}" id="toggleDone">${r.canceled ? '取り消しをやめる（未対応に戻す）' : r.done ? '未対応に戻す' : '完了にする'}</button>`}
+      <button class="primary ${r.done ? 'undo' : ''}" id="toggleDone">${r.canceled ? '取り消しをやめる（未対応に戻す）' : r.done ? '未対応に戻す' : '完了にする'}</button>
       <a class="link" href="${esc(r.url)}" target="_blank" rel="noopener">シートで開く</a>
     </div>
     ${r.canceled ? '' : `<div class="actions" style="margin-top:10px;justify-content:flex-end"><button class="mini danger" id="cancelReq">この依頼を取り消す</button></div>`}`;
@@ -1846,8 +1845,7 @@ async function toggleDone(id, isUndo) {
   if (r.canceled) { await restoreReq(id); return; }
   const next = !r.done;
   try {
-    if (next && !isUndo && (isHokanIn(r) || isHokanOut(r) || isLzHokanIn(r) || isLzHokanOut(r) ||
-      (isShopeeHokan(r) && (/保管/.test(r.type || '') || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''))))) {
+    if (next && !isUndo && needsHokanDialog(r)) {
       openSheet(r, true);
       toast((isHokanOut(r) || isLzHokanOut(r) || (/出荷|発送|出庫/.test(r.type || '') || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '')))
         ? 'どの在庫品を出荷するか選択し、出庫して完了してください'
