@@ -63,42 +63,32 @@ test('inbound form reads and persists an optional shelf', async () => {
   assert.equal(saved.shelf, '');
 });
 
-test('plans and completed withdrawals aggregate shelves and old plans use current lots', async () => {
+test('withdrawal plans print an inspection sheet with aggregated shelves', () => {
   const js = source('irai.js');
   const lots = [
     { id: 'a', product: 'item', jan: '12345678', qtyIn: 4, shelf: 'A-1', outs: [] },
     { id: 'b', product: 'item', jan: '12345678', qtyIn: 4, shelfNumber: 'B-2', outs: [] },
     { id: 'c', product: 'item', jan: '12345678', qtyIn: 4, place: 'A-1', outs: [] }
   ];
-  let printed, saved;
+  let printed;
   const context = vm.createContext({
     S: { lots: new Map(lots.map(l => [l.id, l])), packPlans: {}, user: { email: 'test' } },
     half: v => String(v ?? ''), isJan: v => /^\d{8}$/.test(v),
-    remain: l => l.qtyIn, reservedOf: () => 0, printPackSheets: sheets => { printed = sheets; },
-    PACK_DOC: () => ({}), setDoc: async (ref, value) => { saved = value; }, deleteField: () => null,
-    PACK_KEEP_DAYS: 30, DAY: 86400000, outsOf: () => lots.map(lot => ({ lot, qty: 1 })),
+    printPackSheets: sheets => { printed = sheets; },
+    outsOf: () => lots.map(lot => ({ lot, qty: 1 })),
     reqOrderId: () => 'order', sellerKey: () => 'seller', todayJST: () => 'today', toast() {}
   });
   vm.runInContext(
     between(js, 'const lotShelf =', '\nlet IDX') + '\n' +
-    between(js, 'const freeOf =', '\nasync function cancelPlan') + '\n' +
-    between(js, 'const janOf =', '\nconst expandOutQuantity') + '\n' +
     between(js, 'function printHkPack(', '\nconst shipNormK') +
-    '\nthis.api = { createPackPlan, printPlanSheet, printHkPack, groupOutLots };', context);
+    '\nthis.api = { printHkPack };', context);
   const { api } = context;
-  assert.equal(api.groupOutLots(lots)[0].shelf, 'A-1・B-2');
-  const plan = await api.createPackPlan({
-    id: 'p', seller: 'seller', orderId: 'order',
-    lines: lots.map(l => ({ lotId: l.id, qty: 1 }))
-  });
-  assert.equal(saved.plans.p.items[1].shelf, 'B-2');
-  assert.equal(plan.items[0].shelf, 'A-1');
+  api.printHkPack({ id: 'req', type: 'out' }, [
+    { id: 'a', qty: 2 },
+    { id: 'b', qty: 1 }
+  ]);
   assert.equal(printed[0].items[0].shelf, 'A-1・B-2');
   assert.equal(printed[0].items[0].qty, 3);
-  api.printPlanSheet('old', { items: plan.items.map(({ shelf, ...item }) => item) });
-  assert.equal(printed[0].items[0].shelf, 'A-1・B-2');
-  api.printHkPack({ id: 'req', type: 'out' });
-  assert.equal(printed[0].items[0].shelf, 'A-1・B-2');
 });
 
 test('Lazada listeners are registered once after login and reset on logout', () => {

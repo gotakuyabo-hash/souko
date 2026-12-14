@@ -1028,7 +1028,9 @@ function bindHokanPanel(r) {
     try {
       await applyOut(plan, { date, reqId: r.id });
       if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
-      toast(`在庫を${sumQty(plan)}点出庫しました`); refill();
+      toast(`在庫を${sumQty(plan)}点出庫しました`);
+      printHkPack(r, plan);
+      refill();
     } catch (e) { toast('出庫できませんでした：' + e.message); }
   };
 }
@@ -1074,14 +1076,17 @@ function printOrderIdLabels(items){
   return true;
 }
 
-function printHkPack(r){
+function printHkPack(r, plan){
   const m = new Map();
-  outsOf(r.id).forEach(o => {
-    const l = o.lot, jan = half(l.jan || '').replace(/\s/g, '');
+  const printRows = plan
+    ? plan.map(p => ({ lot: S.lots.get(p.id), qty: p.qty })).filter(row => row.lot)
+    : outsOf(r.id).map(o => ({ lot: o.lot, qty: o.qty }));
+  printRows.forEach(({ lot: l, qty }) => {
+    const jan = half(l.jan || '').replace(/\s/g, '');
     const key = isJan(jan) ? 'j:' + jan : 'l:' + l.id;
     if (!m.has(key)) m.set(key, { code: isJan(jan) ? jan : '', name: l.product + (l.model ? ' ' + l.model : ''), qty: 0, unknown: !isJan(jan), shelves: new Set() });
     const item = m.get(key), shelf = lotShelf(l);
-    item.qty += o.qty;
+    item.qty += qty;
     if (shelf && shelf !== '-') item.shelves.add(shelf);
   });
   const items = [...m.values()].filter(x => x.qty > 0).map(({ shelves, ...item }) => ({ ...item, shelf: [...shelves].join('・') }));
