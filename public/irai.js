@@ -1839,7 +1839,36 @@ async function restoreReq(id, isUndo) {
     toast('取り消しをやめて、未対応に戻しました');
   } catch (e) { toast('戻せませんでした：' + e.message); }
 }
+async function toggleDone(id, isUndo) {
+  const r = find(id); if (!r) return;
 
+  // --- ここで何が評価されているか強制出力 ---
+  console.log('=== toggleDone 実行 ===');
+  console.log('r.done:', r.done);
+  console.log('isUndo:', isUndo);
+  console.log('needsHokanDialog(r):', needsHokanDialog(r));
+  console.log('next ( !r.done ):', !r.done);
+  console.log('条件一致 (next && !isUndo && needsHokanDialog(r)):', (!r.done) && !isUndo && needsHokanDialog(r));
+  // ----------------------------------------
+
+  if (r.canceled) { await restoreReq(id); return; }
+  const next = !r.done;
+  try {
+    if (next && !isUndo && needsHokanDialog(r)) {
+      console.log('【成功】ダイアログを開く処理に入ります'); // ここが出るか？
+      openSheet(r, true);
+      toast((isHokanOut(r) || isLzHokanOut(r)) ? 'どの在庫品を出荷するか選択し、出庫して完了してください' : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
+      return;
+    }
+    
+    console.log('【注意】ダイアログ条件をスルーして完了処理(writeAction)に進みます'); // ここが出ていないか？
+
+    if (!next) await stockOnUndo(r, isUndo);
+    await writeAction(r, { done: next, doneDate: next ? todayJST() : '' });
+    if (!isUndo) toast(next ? '完了にしました' : '未対応に戻しました', () => toggleDone(id, true));
+    if (next && !isUndo) promptSheetIfNone(r);
+  } catch (e) { toast('保存できませんでした：' + e.message); }
+}
 async function toggleDone(id, isUndo) {
   const r = find(id); if (!r) return;
   if (r.canceled) { await restoreReq(id); return; }
