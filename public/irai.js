@@ -483,6 +483,7 @@ function needsHokanDialog(r) {
   if (isHokanOut(r)) return true;
   if (isLzHokanIn(r)) return true;
   if (isLzHokanOut(r)) return true;
+  if (isShopeeHokan(r) && (/保管/.test(r.type || '') || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''))) return true;
   return false;
 }
 
@@ -1845,9 +1846,12 @@ async function toggleDone(id, isUndo) {
   if (r.canceled) { await restoreReq(id); return; }
   const next = !r.done;
   try {
-    if (next && !isUndo && needsHokanDialog(r)) {
+    if (next && !isUndo && (isHokanIn(r) || isHokanOut(r) || isLzHokanIn(r) || isLzHokanOut(r) ||
+      (isShopeeHokan(r) && (/保管/.test(r.type || '') || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''))))) {
       openSheet(r, true);
-      toast((isHokanOut(r) || isLzHokanOut(r)) ? 'どの在庫品を出荷するか選択し、出庫して完了してください' : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
+      toast((isHokanOut(r) || isLzHokanOut(r) || (/出荷|発送|出庫/.test(r.type || '') || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '')))
+        ? 'どの在庫品を出荷するか選択し、出庫して完了してください'
+        : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
       return;
     }
     if (!next) await stockOnUndo(r, isUndo);
