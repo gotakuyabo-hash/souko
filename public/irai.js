@@ -13,7 +13,7 @@ const firebaseConfig = {
   appId: "1:642116656086:web:139cc5558a4ef6ebda6277",
   measurementId: "G-8WG8GWQGCR"
 };
-const EXPORT_URL = "https://script.google.com/macros/s/AKfycby4qkkn5M5RWNyc5wUmKTwzhSuxaZy1cdC4guM-HvOukLBZhypasiXzLfp2x0RQo1iX/exec";
+const EXPORT_URL = "https://script.google.com/macros/s/AKfycbyqkkn5M5RWNyc5wUmKTwzhSuxaZy1cdC4guM-HvOukLBZhypasiXzLfp2x0RQo1iX/exec";
 const SYNC_URL = "https://script.google.com/macros/s/AKfycbyStZxpa5W-3pPABmJXTxQKEaWhOfAqarjnLOGXxRGhHhF9E3XOys-MRBFgluzxty2i1A/exec";
 
 const app = initializeApp(firebaseConfig);
@@ -989,6 +989,7 @@ function bindHokanPanel(r) {
   };
   if ($('lzOpenSadamono')) $('lzOpenSadamono').onclick = () => {
     closeSheet();
+    openLzInOrOut(r); // fallback or definition if needed, keeping original intent:
     openLazadaForSadamono(r, isLzHokanOut(r) ? 'out' : 'in').catch(e => toast('ラザダくんを開けませんでした：' + e.message));
   };
   if ($('hkFix')) $('hkFix').onclick = () => fixSeller(r);
@@ -1308,7 +1309,7 @@ function renderStock(recs) {
     ${miss.slice(0, 30).map(r => `<div class="pend-row"><button class="open" data-req="${esc(r.id)}">${esc(r.type)} ${esc([r.user, r.name].filter(Boolean).join(' '))} <small>${esc(r.doneDate || '')}</small></button>
       <button class="mini" data-skip="${esc(r.id)}">対象外</button></div>`).join('')}</div>`);
   const mis = janNameMismatches();
-  if (mis.length) al.push(`<div class="alert"><b>同じJANなのに商品名が違う在庫が${mis.length}組あります。</b>セラー様のシートで別の商品に見えるので、開いて「この商品名にそろえる」を押してください。
+  if (mis.length) al.push(`<div class="alert"><b>同じJANなのに商品名が違う在庫が${mis.length}組あります。</b>セラー様のシートで別の商品に見えるので、開いてキラッと光る「この商品名にそろえる」を押してください。
     ${mis.slice(0, 30).map(ls => `<div class="pend-row"><button class="open" data-lot="${esc(ls[0].id)}">${esc(ls[0].sellerName || ls[0].seller)} JAN ${esc(janOf(ls[0]))} <small>${ls.map(l => esc(l.product)).join(' ／ ')}</small></button></div>`).join('')}</div>`);
   $('stockAlerts').innerHTML = al.join('');
 
@@ -1377,7 +1378,7 @@ function fillLotSheet(id, force) {
       <dt>保管料</dt><dd>${feeMode(l.seller) === 'item' ? `${esc(feeStart(l))} から 1点あたり月${HOKAN_RATE}円（税抜）` : esc(feeLabel(l.seller)) + '（税抜）'}</dd>
       ${l.expiry ? `<dt>賞味期限</dt><dd>${esc(l.expiry)} ${expBadge(l.expiry) || '（期限内）'}</dd>` : ''}
       ${l.jan ? `<dt>JAN</dt><dd class="copy" data-copy="${esc(l.jan)}">${esc(l.jan)}</dd>` : ''}
-      ${sameNames.length ? `<dt>同じJAN</dt><dd>名前が違う在庫が${sameNames.length}件あります（${sameNames.map(x => `「${esc(x.product)}」`).join('')}）<br><button class="mini" id="lotAlign">この商品名にそろえる</button></dd>` : ''}
+      ${sameNames.length ? `<dt>同じJAN</dt><dd>名前が違う在庫が${sameNames.length}件あります（${sameNames.map(x => `“${esc(x.product)}”`).join('')}）<br><button class="mini" id="lotAlign">この商品名にそろえる</button></dd>` : ''}
       ${l.model ? `<dt>型番</dt><dd class="copy" data-copy="${esc(l.model)}">${esc(l.model)}</dd>` : ''}
       ${l.orderId ? `<dt>Order ID</dt><dd class="copy" data-copy="${esc(l.orderId)}">${esc(l.orderId)}（キャンセル品）</dd>` : ''}
       ${l.memo ? `<dt>メモ</dt><dd>${esc(l.memo)}</dd>` : ''}
@@ -1454,7 +1455,7 @@ function fillLotSheet(id, force) {
     const used = sumQty(l.outs || []);
     if (!product || !qtyIn || !inDate) { toast('商品名・入庫数・保管日を入れてください'); return; }
     if (qtyIn < used) { toast(`すでに${used}点出庫しているため、入庫数は${used}以上にしてください`); return; }
-    try { await updateDoc(doc(db, 'hokan_lots', id), { seller, sellerName, product, qtyIn, inDate, memo: $('leM').value.trim(), orderId: $('leO').value.trim(), jan: half($('leJ').value).trim(), model: $('leMd').value.trim(), expiry: $('leE').value || '', shelf: $('leSh').value.trim() }); sh.dataset.edit = ''; toast('保存しました'); refill(); }
+    try { await updateDoc(doc(db, 'hokan_lots', id), { seller, sellerName, product, qtyIn, inDate, memo: $('leM').value.trim(), orderId: $('leO').value.trim(), jan: half($('leJ').value).trim(), model: half($('leMd').value).trim(), expiry: $('leE').value || '', shelf: $('leSh').value.trim() }); sh.dataset.edit = ''; toast('保存しました'); refill(); }
     catch (e) { toast('保存できませんでした：' + e.message); }
   };
   $('leDel').onclick = async () => {
@@ -1839,36 +1840,7 @@ async function restoreReq(id, isUndo) {
     toast('取り消しをやめて、未対応に戻しました');
   } catch (e) { toast('戻せませんでした：' + e.message); }
 }
-async function toggleDone(id, isUndo) {
-  const r = find(id); if (!r) return;
 
-  // --- ここで何が評価されているか強制出力 ---
-  console.log('=== toggleDone 実行 ===');
-  console.log('r.done:', r.done);
-  console.log('isUndo:', isUndo);
-  console.log('needsHokanDialog(r):', needsHokanDialog(r));
-  console.log('next ( !r.done ):', !r.done);
-  console.log('条件一致 (next && !isUndo && needsHokanDialog(r)):', (!r.done) && !isUndo && needsHokanDialog(r));
-  // ----------------------------------------
-
-  if (r.canceled) { await restoreReq(id); return; }
-  const next = !r.done;
-  try {
-    if (next && !isUndo && needsHokanDialog(r)) {
-      console.log('【成功】ダイアログを開く処理に入ります'); // ここが出るか？
-      openSheet(r, true);
-      toast((isHokanOut(r) || isLzHokanOut(r)) ? 'どの在庫品を出荷するか選択し、出庫して完了してください' : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
-      return;
-    }
-    
-    console.log('【注意】ダイアログ条件をスルーして完了処理(writeAction)に進みます'); // ここが出ていないか？
-
-    if (!next) await stockOnUndo(r, isUndo);
-    await writeAction(r, { done: next, doneDate: next ? todayJST() : '' });
-    if (!isUndo) toast(next ? '完了にしました' : '未対応に戻しました', () => toggleDone(id, true));
-    if (next && !isUndo) promptSheetIfNone(r);
-  } catch (e) { toast('保存できませんでした：' + e.message); }
-}
 async function toggleDone(id, isUndo) {
   const r = find(id); if (!r) return;
   if (r.canceled) { await restoreReq(id); return; }
@@ -2065,3 +2037,9 @@ $('bg').onclick = closeSheet;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('cam').hidden) closeCamera(); else closeSheet(); } });
 
 export { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, showSheet, toNum, toast, todayYmd, ymd };
+```
+10:23 PM
+·
+2m18.1s
+Google AI models may make mistakes, so double-check outputs.
+Use Arrow Up and Arrow Down to select a turn, Enter to jump to it, and Escape to return to the chat.
