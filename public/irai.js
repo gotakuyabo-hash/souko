@@ -989,7 +989,6 @@ function bindHokanPanel(r) {
   };
   if ($('lzOpenSadamono')) $('lzOpenSadamono').onclick = () => {
     closeSheet();
-    openLzInOrOut(r); // fallback or definition if needed, keeping original intent:
     openLazadaForSadamono(r, isLzHokanOut(r) ? 'out' : 'in').catch(e => toast('ラザダくんを開けませんでした：' + e.message));
   };
   if ($('hkFix')) $('hkFix').onclick = () => fixSeller(r);
@@ -2037,9 +2036,3 @@ $('bg').onclick = closeSheet;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('cam').hidden) closeCamera(); else closeSheet(); } });
 
 export { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, showSheet, toNum, toast, todayYmd, ymd };
-```
-10:23 PM
-·
-2m18.1s
-Google AI models may make mistakes, so double-check outputs.
-Use Arrow Up and Arrow Down to select a turn, Enter to jump to it, and Escape to return to the chat.
