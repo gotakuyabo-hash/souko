@@ -44,11 +44,12 @@ const isSadamono = r => {
   const n = String(r.name || '');
   return u === 'IP191' || u === '191' || /定者/.test(n);
 };
-const isHokanIn  = r => !isSadamono(r) && HOKAN_FORMS.includes(r.form) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
-const isHokanOut = r => !isSadamono(r) && HOKAN_FORMS.includes(r.form) &&
+const isShopeeHokan = r => HOKAN_FORMS.includes(norm(r.form)) || /shopee/i.test(String(r.formLabel || ''));
+const isHokanIn  = r => !isSadamono(r) && isShopeeHokan(r) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
+const isHokanOut = r => !isSadamono(r) && isShopeeHokan(r) &&
   ((/保管/.test(r.type || '') && /出荷|発送|出庫/.test(r.type || '')) || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''));
-const isLzHokanIn  = r => isSadamono(r) && HOKAN_FORMS.includes(r.form) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
-const isLzHokanOut = r => isSadamono(r) && HOKAN_FORMS.includes(r.form) &&
+const isLzHokanIn  = r => isSadamono(r) && isShopeeHokan(r) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
+const isLzHokanOut = r => isSadamono(r) && isShopeeHokan(r) &&
   ((/保管/.test(r.type || '') && /出荷|発送|出庫/.test(r.type || '')) || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''));
 
 const toYmd = v => { const m = half(v).trim().match(/^(\d{4})[\/\-.年](\d{1,2})[\/\-.月](\d{1,2})日?$/); return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : ''; };
@@ -480,6 +481,8 @@ const sumQty = a => a.reduce((s, x) => s + x.qty, 0);
 function needsHokanDialog(r) {
   if (isHokanIn(r)) return true;
   if (isHokanOut(r)) return true;
+  if (isLzHokanIn(r)) return true;
+  if (isLzHokanOut(r)) return true;
   return false;
 }
 
@@ -1844,7 +1847,7 @@ async function toggleDone(id, isUndo) {
   try {
     if (next && !isUndo && needsHokanDialog(r)) {
       openSheet(r, true);
-      toast(isHokanOut(r) ? 'どの在庫品を出荷するか選択し、出庫して完了してください' : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
+      toast((isHokanOut(r) || isLzHokanOut(r)) ? 'どの在庫品を出荷するか選択し、出庫して完了してください' : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
       return;
     }
     if (!next) await stockOnUndo(r, isUndo);
