@@ -14,3 +14,8 @@ test('needsHokanDialog accepts shipment and return keywords for Shopee hokan req
   assert.ok(fallback);
   assert.match(fallback[1], /出荷\|発送\|出庫\|返品/);
 });
+
+test('storage withdrawal prints inspection sheet immediately from the withdrawal plan', () => {
+  assert.match(source, /await applyOut\(plan, \{ date, reqId: r\.id \}\);[\s\S]*?printHkPack\(r, plan\);/);
+  assert.match(source, /const printRows = plan[\s\S]*?plan\.map\(p => \(\{ lot: S\.lots\.get\(p\.id\), qty: p\.qty \}\)/);
+});
