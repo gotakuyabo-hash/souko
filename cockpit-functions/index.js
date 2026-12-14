@@ -3577,14 +3577,25 @@ exports.notifyLazadaInboundToChatwork = onCall(
       `商品コード：${itemCode || "なし"}\n` +
       `数量：${qty}点`;
 
-    try {
-      await cw(token, "post", `/rooms/${LAZADA_INBOUND_ROOM_ID}/messages`, {
-        body,
-        self_unread: "0"
-      });
-    } catch (e) {
-      console.error(e);
-      throw new HttpsError("internal", `Chatworkに送れませんでした：${e.message}`);
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await cw(token, "post", `/rooms/${LAZADA_INBOUND_ROOM_ID}/messages`, {
+          body,
+          self_unread: "0"
+        });
+        lastError = null;
+        break;
+      } catch (e) {
+        lastError = e;
+        if (attempt === 0) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+      }
+    }
+    if (lastError) {
+      console.error(lastError);
+      throw new HttpsError("internal", `Chatworkに送れませんでした：${lastError.message}`);
     }
 
     return { ok: true };

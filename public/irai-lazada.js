@@ -586,15 +586,29 @@ function openLzIn(opt = {}) {
       closeSheet();
       toast(entry.inDate ? `${entry.name} を ${entry.inQty}点 入庫しました` : `${entry.name} を入荷待ちとして登録しました`);
       if (entry.inDate) {
-        try {
-          const notify = httpsCallable(
-            getFunctions(getApp(), "asia-northeast1"),
-            "notifyLazadaInboundToChatwork",
-            { timeout: 120000 }
-          );
-          await notify({ name: entry.name, code: entry.code, quantity: entry.inQty });
-        } catch (e) {
-          toast(`入庫登録は完了しましたが、Chatwork通知に失敗しました：${e.message}`, 8000);
+        const quantity = toNum(entry.inQty);
+        if (quantity > 0) {
+          let notified = false;
+          let notifyError = null;
+          for (let attempt = 0; attempt < 2 && !notified; attempt++) {
+            try {
+              const notify = httpsCallable(
+                getFunctions(getApp(), "asia-northeast1"),
+                "notifyLazadaInboundToChatwork",
+                { timeout: 60000 }
+              );
+              await notify({ name: entry.name, code: entry.code, quantity });
+              notified = true;
+            } catch (e) {
+              notifyError = e;
+              if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+          }
+          if (!notified) {
+            toast(`入庫登録は完了しましたが、Chatwork通知に失敗しました：${notifyError?.message || '不明なエラー'}`, 8000);
+          }
+        } else {
+          toast('入庫登録は完了しましたが、入庫数量が通知できる形式ではありません', 8000);
         }
       }
       if (typeof opt.onDone === 'function') {
