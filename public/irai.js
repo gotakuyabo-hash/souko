@@ -47,10 +47,10 @@ const isSadamono = r => {
 const isShopeeHokan = r => HOKAN_FORMS.includes(norm(r.form)) || /shopee/i.test(String(r.formLabel || ''));
 const isHokanIn  = r => !isSadamono(r) && isShopeeHokan(r) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
 const isHokanOut = r => !isSadamono(r) && isShopeeHokan(r) &&
-  ((/保管/.test(r.type || '') && /出荷|発送|出庫/.test(r.type || '')) || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''));
+ /出荷|発送|出庫|返品|Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
 const isLzHokanIn  = r => isSadamono(r) && isShopeeHokan(r) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
 const isLzHokanOut = r => isSadamono(r) && isShopeeHokan(r) &&
-  ((/保管/.test(r.type || '') && /出荷|発送|出庫/.test(r.type || '')) || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''));
+ /出荷|発送|出庫|返品|Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
 
 const toYmd = v => { const m = half(v).trim().match(/^(\d{4})[\/\-.年](\d{1,2})[\/\-.月](\d{1,2})日?$/); return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : ''; };
 const EXP_SOON_DAYS = 30;
@@ -483,7 +483,7 @@ function needsHokanDialog(r) {
   if (isHokanOut(r)) return true;
   if (isLzHokanIn(r)) return true;
   if (isLzHokanOut(r)) return true;
-  if (isShopeeHokan(r) && (/保管/.test(r.type || '') || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''))) return true;
+  if (isShopeeHokan(r) && (/保管/.test(r.type || '') || /出荷|発送|出庫|返品|Amazon\s*返品|アマゾン\s*返品/i.test(r.type || ''))) return true;
   return false;
 }
 
