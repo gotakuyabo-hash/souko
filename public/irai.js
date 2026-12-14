@@ -478,8 +478,8 @@ function shareLine(seller) {
 const sumQty = a => a.reduce((s, x) => s + x.qty, 0);
 
 function needsHokanDialog(r) {
-  if (isHokanIn(r)) return !lotsIn(r.id).length;
-  if (isHokanOut(r)) return !outsOf(r.id).length;
+  if (isHokanIn(r)) return true;
+  if (isHokanOut(r)) return true;
   return false;
 }
 
@@ -1841,12 +1841,7 @@ async function toggleDone(id, isUndo) {
   const r = find(id); if (!r) return;
   if (r.canceled) { await restoreReq(id); return; }
   const next = !r.done;
-  const fromReqSheet = $('sheet').classList.contains('open') && $('sheet').dataset.kind === 'req' && $('sheet').dataset.id === id;
   try {
-    if (next && !isUndo && !fromReqSheet && (isLzHokanOut(r) || isLzHokanIn(r))) {
-      await openLazadaForSadamono(r, isLzHokanOut(r) ? 'out' : 'in');
-      return;
-    }
     if (next && !isUndo && needsHokanDialog(r)) {
       openSheet(r, true);
       toast(isHokanOut(r) ? 'どの在庫品を出荷するか選択し、出庫して完了してください' : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
