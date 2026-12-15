@@ -1499,6 +1499,68 @@ function parseTeishaColumns(html) {
     };
 }
 
+exports.apiLookupProduct = onRequest(
+    { region: "asia-northeast1", timeoutSeconds: 30, secrets: [yahooAppIdSecret] },
+    async (req, res) => {
+        res.set("Access-Control-Allow-Origin", "*");
+        res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+        res.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+        if (req.method === "OPTIONS") {
+            res.status(204).send("");
+            return;
+        }
+
+        const caller = await requireAppUser(req, res);
+        if (!caller) return;
+        const code = String(req.body && req.body.code || "").replace(/[^0-9A-Za-z]/g, "").trim();
+        if (!code) {
+            res.status(400).json({ ok: false, message: "JANか型番を入れてください" });
+            return;
+        }
+
+        const appid = yahooAppIdSecret.value().trim();
+        if (!appid || appid.toLowerCase() === "none") {
+            res.status(503).json({ ok: false, message: "商品検索APIの設定が完了していません" });
+            return;
+        }
+
+        try {
+            const params = new URLSearchParams({
+                appid,
+                results: "5",
+                image_size: "300"
+            });
+            if (/^\d{8,14}$/.test(code)) params.set("jan_code", code);
+            else params.set("query", code);
+
+            const response = await fetch("https://shopping.yahooapis.jp/ShoppingWebService/V3/itemSearch?" + params.toString());
+            if (!response.ok) {
+                res.status(response.status).json({ ok: false, message: "商品検索APIでエラーが発生しました" });
+                return;
+            }
+            const data = await response.json();
+            const items = (data.hits || []).map(hit => {
+                const jan = String(hit.code || hit.janCode || hit.jan_code || "").trim();
+                return {
+                    name: String(hit.name || "").trim(),
+                    clean: String(hit.name || "").trim(),
+                    brand: hit.seller && hit.seller.name ? String(hit.seller.name) : "",
+                    jan,
+                    image: hit.exImage && hit.exImage.url
+                        ? hit.exImage.url
+                        : hit.image && hit.image.medium
+                            ? hit.image.medium
+                            : ""
+                };
+            });
+            res.status(200).json({ ok: true, items });
+        } catch (error) {
+            logger.warn("商品検索プロキシでエラー", error);
+            res.status(502).json({ ok: false, message: "商品検索APIに接続できませんでした" });
+        }
+    }
+);
+
 function parseTeishaRows(html, cols) {
     const body = html.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<!--[\s\S]*?-->/g, "");
     const out = [];

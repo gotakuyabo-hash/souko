@@ -15,6 +15,7 @@ const firebaseConfig = {
 };
 const EXPORT_URL = "https://script.google.com/macros/s/AKfycbyqkkn5M5RWNyc5wUmKTwzhSuxaZy1cdC4guM-HvOukLBZhypasiXzLfp2x0RQo1iX/exec";
 const SYNC_URL = "https://script.google.com/macros/s/AKfycbyStZxpa5W-3pPABmJXTxQKEaWhOfAqarjnLOGXxRGhHhF9E3XOys-MRBFgluzxty2i1A/exec";
+const LOOKUP_URL = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiLookupProduct";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -828,33 +829,48 @@ async function findProduct(row, btn) {
     const idToken = await S.user.getIdToken();
     let r;
     let lastError;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
-      try {
-        const res = await fetch(EXPORT_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-          body: JSON.stringify({ idToken, action: 'lookup', code }),
-          cache: 'no-store',
-          signal: controller.signal
-        });
-        clearTimeout(timer);
-        if (!res.ok) {
-          lastError = new Error(`商品検索サーバーが応答しませんでした（HTTP ${res.status}）`);
-          if (res.status >= 500 || res.status === 429) continue;
-          lastError.noRetry = true;
-          throw lastError;
-        }
-        try { r = await res.json(); }
-        catch (_) { throw new Error('商品検索サーバーから読み取れない応答が返りました'); }
-        break;
-      } catch (e) {
-        clearTimeout(timer);
-        lastError = e;
-        if (e && e.noRetry) throw e;
-        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+    const endpoints = [
+      {
+        url: EXPORT_URL,
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({ idToken, action: 'lookup', code })
+      },
+      {
+        url: LOOKUP_URL,
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+        body: JSON.stringify({ code })
       }
+    ];
+    for (const endpoint of endpoints) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+        try {
+          const res = await fetch(endpoint.url, {
+            method: 'POST',
+            headers: endpoint.headers,
+            body: endpoint.body,
+            cache: 'no-store',
+            signal: controller.signal
+          });
+          clearTimeout(timer);
+          if (!res.ok) {
+            lastError = new Error(`商品検索サーバーが応答しませんでした（HTTP ${res.status}）`);
+            if (res.status >= 500 || res.status === 429) continue;
+            throw lastError;
+          }
+          try { r = await res.json(); }
+          catch (_) { throw new Error('商品検索サーバーから読み取れない応答が返りました'); }
+          if (r && r.ok) break;
+          lastError = new Error(r && r.message ? r.message : '商品検索サーバーからエラー応答が返りました');
+        } catch (e) {
+          clearTimeout(timer);
+          lastError = e;
+          if (attempt < 1) await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+        }
+        if (r && r.ok) break;
+      }
+      if (r && r.ok) break;
     }
     if (!r) throw lastError || new Error('商品検索サーバーに接続できませんでした');
     if (!r.ok) { box.innerHTML = ''; toast(r.message || '検索できませんでした'); return; }
