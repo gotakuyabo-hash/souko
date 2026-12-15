@@ -826,10 +826,39 @@ async function findProduct(row, btn) {
   btn.disabled = true; btn.textContent = '検索中…';
   try {
     const idToken = await S.user.getIdToken();
-    const res = await fetch(EXPORT_URL, { method: 'POST', body: JSON.stringify({ idToken, action: 'lookup', code }) });
-    const r = await res.json();
+    let r;
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        const res = await fetch(EXPORT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: JSON.stringify({ idToken, action: 'lookup', code }),
+          cache: 'no-store',
+          signal: controller.signal
+        });
+        clearTimeout(timer);
+        if (!res.ok) {
+          lastError = new Error(`商品検索サーバーが応答しませんでした（HTTP ${res.status}）`);
+          if (res.status >= 500 || res.status === 429) continue;
+          lastError.noRetry = true;
+          throw lastError;
+        }
+        try { r = await res.json(); }
+        catch (_) { throw new Error('商品検索サーバーから読み取れない応答が返りました'); }
+        break;
+      } catch (e) {
+        clearTimeout(timer);
+        lastError = e;
+        if (e && e.noRetry) throw e;
+        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+      }
+    }
+    if (!r) throw lastError || new Error('商品検索サーバーに接続できませんでした');
     if (!r.ok) { box.innerHTML = ''; toast(r.message || '検索できませんでした'); return; }
-    if (!r.items.length) { box.innerHTML = '<p class="hint">見つかりませんでした。商品名を手で入れてください。</p>'; return; }
+    if (!(r.items || []).length) { box.innerHTML = '<p class="hint">見つかりませんでした。商品名を手で入れてください。</p>'; return; }
     box.innerHTML = r.items.map((h, i) => `<button class="hk-hit" data-i="${i}">${h.image ? `<img src="${esc(h.image)}" alt="" loading="lazy">` : ''}
         <span>${esc(h.clean || h.name)}<small>${esc([h.brand, h.jan && 'JAN ' + h.jan].filter(Boolean).join('・'))}</small></span></button>`).join('')
       + '<div class="credit"><a href="https://developer.yahoo.co.jp/sitemap/" target="_blank" rel="noopener">Web Services by Yahoo! JAPAN</a></div>';
@@ -843,7 +872,9 @@ async function findProduct(row, btn) {
       const q = row.querySelector('.hk-q'); if (!q.value) q.focus();
     });
   } catch (e) {
-    toast('検索できませんでした。少し待ってから、もう一度お試しください。');
+    const message = e && e.message ? e.message : '商品検索サーバーに接続できませんでした';
+    box.innerHTML = '';
+    toast(`${message}。少し待ってから、もう一度お試しください。`);
   } finally {
     btn.disabled = false; btn.textContent = '🔍 検索';
   }

@@ -19,3 +19,10 @@ test('storage withdrawal prints inspection sheet immediately from the withdrawal
   assert.match(source, /await applyOut\(plan, \{ date, reqId: r\.id \}\);[\s\S]*?printHkPack\(r, plan\);/);
   assert.match(source, /const printRows = plan[\s\S]*?plan\.map\(p => \(\{ lot: S\.lots\.get\(p\.id\), qty: p\.qty \}\)/);
 });
+
+test('JAN product lookup retries network failures and uses a plain text JSON request', () => {
+  assert.match(source, /async function findProduct[\s\S]*?for \(let attempt = 0; attempt < 3; attempt\+\+\)/);
+  assert.match(source, /headers: \{ 'Content-Type': 'text\/plain;charset=UTF-8' \}/);
+  assert.match(source, /signal: controller\.signal/);
+  assert.match(source, /new AbortController\(\)/);
+});
