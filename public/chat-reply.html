@@ -214,9 +214,15 @@
     <!-- 選択中バー -->
     <div id="selectionBar" class="fixed inset-x-0 z-30" style="display:none; bottom: calc(60px + env(safe-area-inset-bottom, 0px));">
         <div class="app-w mx-auto px-3 pb-2">
-            <div class="bg-slate-900 text-white rounded-2xl flex items-center justify-between pl-4 pr-2 py-2 shadow-lg">
-                <span class="text-sm font-bold"><span id="selectedCount">0</span>件 選択中</span>
-                <button onclick="batchMarkAsRead()" class="btn btn-ok">✓ 対応済みにする</button>
+            <div class="bg-slate-900 text-white rounded-2xl p-2 shadow-lg space-y-2">
+                <div class="flex items-center justify-between px-1">
+                    <span class="text-sm font-bold"><span id="selectedCount">0</span>件 選択中</span>
+                    <button onclick="batchMarkAsRead()" class="btn btn-ok shrink-0">✓ 対応済みにする</button>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <button onclick="batchCreateDrafts(this)" class="btn btn-ai">✨ 下書きを一括作成</button>
+                    <button onclick="batchSendDrafts(this)" class="btn btn-ok">📤 下書きを一括送信</button>
+                </div>
             </div>
         </div>
     </div>
@@ -1161,6 +1167,111 @@
             } catch (e) {
                 alert("対応済みの保存に失敗しました: " + e.message);
             }
+            refreshCurrentView(true);
+        };
+        window.batchCreateDrafts = async function(btn) {
+            const checked = document.querySelectorAll(`#${activeListId()} .room-checkbox:checked`);
+            if (!checked.length) return;
+            const cards = Array.from(checked).map(cb => cb.closest('.burst-card')).filter(Boolean);
+            const targets = cards.map(card => ({
+                card,
+                key: card.getAttribute('data-card-key') || '',
+                roomId: card.getAttribute('data-room-id') || '',
+                roomName: card.getAttribute('data-room-name') || ''
+            })).filter(x => x.key);
+            if (!targets.length) { showToast("下書き作成できるカードがありません"); return; }
+            const replace = confirm(`${targets.length} 件のAI下書きを作成します。\n既存の本文があるルームも、作成した本文で置き換えますか？`);
+            btn.disabled = true;
+            let created = 0;
+            let failed = 0;
+            for (let i = 0; i < targets.length; i++) {
+                const target = targets[i];
+                const m = window.messageStore[target.key] || {};
+                const textarea = document.getElementById(`reply_text_${target.key}`);
+                const promptInput = document.getElementById(`custom_prompt_${target.key}`);
+                if (!textarea) continue;
+                const id = draftId(target.key);
+                const savedDraft = id ? (loadDrafts()[id] || null) : null;
+                if (!replace && (textarea.value.trim() || savedDraft && String(savedDraft.text || "").trim())) continue;
+                btn.textContent = `作成中…（${i + 1}/${targets.length}）`;
+                try {
+                    const data = await callApi("generate_ai_reply", {
+                        room_id: m.roomId || target.roomId,
+                        room_name: m.roomName || target.roomName || "ルーム",
+                        context: m.context || m.body || "",
+                        custom_prompt: promptInput ? promptInput.value.trim() : "",
+                        doc_id: MANUAL_DOC_ID
+                    }, { timeoutMs: 70000 });
+                    textarea.value = (data.ai_reply || "").trim();
+                    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+                    logAiDraft(m, data.ai_reply || "", promptInput ? promptInput.value.trim() : "", m.context || m.body || "", 'reply');
+                    const panel = document.getElementById(`reply_panel_${target.key}`);
+                    if (panel && panel.style.display === 'none') panel.style.display = 'block';
+                    created++;
+                } catch (e) {
+                    failed++;
+                    console.error("一括下書き作成エラー:", target.roomName, e);
+                }
+            }
+            btn.disabled = false;
+            btn.textContent = "✨ 下書きを一括作成";
+            showToast(`下書き作成: ${created}件${failed ? `、失敗 ${failed}件` : ""}`);
+        };
+        window.batchSendDrafts = async function(btn) {
+            const checked = document.querySelectorAll(`#${activeListId()} .room-checkbox:checked`);
+            if (!checked.length) return;
+            const cards = Array.from(checked).map(cb => cb.closest('.burst-card')).filter(Boolean);
+            const targets = cards.map(card => ({
+                card,
+                key: card.getAttribute('data-card-key') || '',
+                roomId: card.getAttribute('data-room-id') || ''
+            })).filter(x => x.key).map(target => {
+                const textarea = document.getElementById(`reply_text_${target.key}`);
+                const files = attachStore[target.key] || [];
+                const visibleText = textarea ? textarea.value.trim() : "";
+                const eligible = textarea && textarea.dataset.batchSendEligible === '1';
+                return Object.assign(target, { textarea, text: eligible ? visibleText : "", files, eligible });
+            }).filter(x => x.eligible && (x.text || x.files.length));
+            if (!targets.length) { showToast("送信できる下書きがありません"); return; }
+            if (!confirm(`下書き ${targets.length} 件を一斉に送信しますか？\n送信後は選択したルームを対応済みにします。`)) return;
+            btn.disabled = true;
+            let sent = 0;
+            let failed = 0;
+            for (let i = 0; i < targets.length; i++) {
+                const target = targets[i];
+                const m = window.messageStore[target.key] || {};
+                let finalMsg = target.text;
+                const rpBox = document.getElementById(`rp_${target.key}`);
+                if (rpBox && rpBox.checked && m.replyTo && m.replyTo.mid) {
+                    finalMsg = `[rp aid=${m.replyTo.aid} to=${m.roomId}-${m.replyTo.mid}]${m.replyTo.name}さん\n` + finalMsg;
+                }
+                btn.textContent = `送信中…（${i + 1}/${targets.length}）`;
+                try {
+                    if (target.files.length) await uploadFiles(m.roomId || target.roomId, target.files, finalMsg, true, null);
+                    else await callApi("send_message", {
+                        room_id: m.roomId || target.roomId,
+                        body: finalMsg,
+                        done: true,
+                        learn_text: String(m.body || '').slice(0, 600)
+                    });
+                    attachStore[target.key] = [];
+                    clearDraft(target.key);
+                    if (target.text) {
+                        rememberLastSent(m, finalMsg);
+                        saveSendLog(m, finalMsg, 'reply');
+                    }
+                    setHandled([m.roomId || target.roomId], { reopen: false, at: Math.floor(Date.now() / 1000) + 5 }).catch(e => console.error(e));
+                    markReadInCache([m.roomId || target.roomId]);
+                    removeCard(m.roomId || target.roomId);
+                    sent++;
+                } catch (e) {
+                    failed++;
+                    console.error("一括送信エラー:", m.roomName, e);
+                }
+            }
+            btn.disabled = false;
+            btn.textContent = "📤 下書きを一括送信";
+            showToast(`送信完了: ${sent}件${failed ? `、失敗 ${failed}件` : ""}`);
             refreshCurrentView(true);
         };
 
@@ -4809,7 +4920,7 @@
             saveDrafts(d);
             deleteDraftFromFirestore(id);
             const ta = document.getElementById(`reply_text_${key}`);
-            if (ta) { ta.dataset.hadText = ''; ta.dataset.lastSaved = ''; }
+            if (ta) { ta.dataset.hadText = ''; ta.dataset.lastSaved = ''; ta.dataset.batchSendEligible = ''; }
         }
         // 入力中の内容をこまめに保存（AI作成・メンション挿入などで書き換わった時も拾えるよう、定期的に確認）
         function saveVisibleDrafts() {
@@ -4846,7 +4957,10 @@
             draftSaveTimer = setTimeout(saveVisibleDrafts, 300);
         }
         document.addEventListener('input', e => {
-            if (e.target && e.target.id && e.target.id.startsWith('reply_text_')) queueVisibleDraftSave();
+            if (e.target && e.target.id && e.target.id.startsWith('reply_text_')) {
+                e.target.dataset.batchSendEligible = '1';
+                queueVisibleDraftSave();
+            }
             if (e.target && e.target.id && e.target.id.startsWith('custom_prompt_')) queueVisibleDraftSave();
         }, true);
         document.addEventListener('visibilitychange', () => { if (document.hidden) saveVisibleDrafts(); });
