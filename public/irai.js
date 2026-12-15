@@ -820,10 +820,77 @@ function readRows(extra = {}) {
   }).filter(i => i.product || i.qty);
 }
 
+async function lookupProduct(code, box, onSelect) {
+  if (!code) { toast('JANか型番を入れてください'); return; }
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(EXPORT_URL)) { toast('EXPORT_URL が設定されていません'); return; }
+  try {
+    const idToken = await S.user.getIdToken();
+    let r;
+    let lastError;
+    const endpoints = [
+      {
+        url: EXPORT_URL,
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({ idToken, action: 'lookup', code })
+      },
+      {
+        url: LOOKUP_URL,
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+        body: JSON.stringify({ code })
+      }
+    ];
+    for (const endpoint of endpoints) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+        try {
+          const res = await fetch(endpoint.url, {
+            method: 'POST',
+            headers: endpoint.headers,
+            body: endpoint.body,
+            cache: 'no-store',
+            signal: controller.signal
+          });
+          clearTimeout(timer);
+          if (!res.ok) {
+            lastError = new Error(`商品検索サーバーが応答しませんでした（HTTP ${res.status}）`);
+            if (res.status >= 500 || res.status === 429) continue;
+            throw lastError;
+          }
+          try { r = await res.json(); }
+          catch (_) { throw new Error('商品検索サーバーから読み取れない応答が返りました'); }
+          if (r && r.ok) break;
+          lastError = new Error(r && r.message ? r.message : '商品検索サーバーからエラー応答が返りました');
+        } catch (e) {
+          clearTimeout(timer);
+          lastError = e;
+          if (attempt < 1) await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+        }
+        if (r && r.ok) break;
+      }
+      if (r && r.ok) break;
+    }
+    if (!r) throw lastError || new Error('商品検索サーバーに接続できませんでした');
+    if (!r.ok) { box.innerHTML = ''; toast(r.message || '検索できませんでした'); return; }
+    if (!(r.items || []).length) { box.innerHTML = '<p class="hint">見つかりませんでした。商品名を手で入れてください。</p>'; return; }
+    box.innerHTML = r.items.map((h, i) => `<button class="hk-hit" data-i="${i}">${h.image ? `<img src="${esc(h.image)}" alt="" loading="lazy">` : ''}
+        <span>${esc(h.clean || h.name)}<small>${esc([h.brand, h.jan && 'JAN ' + h.jan].filter(Boolean).join('・'))}</small></span></button>`).join('')
+      + '<div class="credit"><a href="https://developer.yahoo.co.jp/sitemap/" target="_blank" rel="noopener">Web Services by Yahoo! JAPAN</a></div>';
+    box.querySelectorAll('.hk-hit').forEach(b => b.onclick = () => {
+      const h = r.items[+b.dataset.i];
+      onSelect(h);
+      box.innerHTML = '';
+    });
+  } catch (e) {
+    const message = e && e.message ? e.message : '商品検索サーバーに接続できませんでした';
+    box.innerHTML = '';
+    toast(`${message}。少し待ってから、もう一度お試しください。`);
+  }
+}
+
 async function findProduct(row, btn) {
   const ci = row.querySelector('.hk-c'), code = half(ci.value).trim(), box = row.querySelector('.hk-hits');
   if (!code) { toast('JANか型番を入れてください'); ci.focus(); return; }
-  if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(EXPORT_URL)) { toast('EXPORT_URL が設定されていません'); return; }
   btn.disabled = true; btn.textContent = '検索中…';
   try {
     const idToken = await S.user.getIdToken();
@@ -1457,6 +1524,8 @@ function fillLotSheet(id, force) {
       <label class="field"><span>賞味期限（任意）</span><input type="date" id="leE" value="${esc(l.expiry || '')}"></label>
       <label class="field"><span>JAN（任意）</span><input id="leJ" inputmode="numeric" value="${esc(l.jan || '')}"></label>
       <label class="field"><span>型番（任意）</span><input id="leMd" value="${esc(l.model || '')}"></label>
+      <div class="actions"><button class="mini" id="leYahooSearch" type="button">🔍 ヤフショAPIで商品名を検索</button></div>
+      <div id="leYahooHits"></div>
       <label class="field"><span>キャンセル品のOrder ID（任意）</span><input id="leO" value="${esc(l.orderId || '')}"></label>
       <label class="field"><span>メモ</span><input id="leM" value="${esc(l.memo || '')}"></label>
       <div class="actions"><button class="primary" id="leSave">保存する</button><button class="mini danger" id="leDel">この在庫を削除</button></div>
@@ -1467,6 +1536,21 @@ function fillLotSheet(id, force) {
   };
   $('leBox').ontoggle = () => { sh.dataset.edit = $('leBox').open ? '1' : ''; };
   $('lotEdit').onclick = () => { $('leBox').open = true; sh.dataset.edit = '1'; $('leBox').scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => $('leP').focus(), 300); };
+  $('leYahooSearch').onclick = async () => {
+    const code = half($('leJ').value).trim() || half($('leMd').value).trim();
+    if (!code) { toast('JANまたは型番を入れてから検索してください'); return; }
+    const b = $('leYahooSearch');
+    b.disabled = true; b.textContent = '検索中…';
+    try {
+      await lookupProduct(code, $('leYahooHits'), h => {
+        $('leP').value = h.clean || h.name;
+        if (h.jan) $('leJ').value = h.jan;
+        if (!isJan(code) && h.jan) $('leMd').value = code;
+      });
+    } finally {
+      b.disabled = false; b.textContent = '🔍 ヤフショAPIで商品名を検索';
+    }
+  };
   if ($('lotReq')) $('lotReq').onclick = () => openSheet(req);
   if ($('lotAlign')) $('lotAlign').onclick = async () => {
     if (!confirm(`同じJAN（${janOf(l)}）の在庫${sameNames.length}件の商品名を「${l.product}」にそろえますか？\n数量・保管日は変わりません。セラー用シートは次の更新で反映されます。`)) return;
