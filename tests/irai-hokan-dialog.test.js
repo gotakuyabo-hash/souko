@@ -35,4 +35,5 @@ test('seller sheet creation requires an email and reports GAS HTTP failures', ()
   assert.match(source, /if \(!res\.ok\)/);
   assert.match(source, /new AbortController\(\)/);
   assert.match(source, /const r = await callExport\(\{ seller \}\)/);
+  assert.match(source, /AKfycby4qkkn5M5RWNyc5wUmKTwzhSuxaZy1cdC4guM-HvOukLBZhypasiXzLfp2x0RQo1iX\/exec/);
 });

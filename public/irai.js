@@ -13,7 +13,7 @@ const firebaseConfig = {
   appId: "1:642116656086:web:139cc5558a4ef6ebda6277",
   measurementId: "G-8WG8GWQGCR"
 };
-const EXPORT_URL = "https://script.google.com/macros/s/AKfycbyqkkn5M5RWNyc5wUmKTwzhSuxaZy1cdC4guM-HvOukLBZhypasiXzLfp2x0RQo1iX/exec";
+const EXPORT_URL = "https://script.google.com/macros/s/AKfycby4qkkn5M5RWNyc5wUmKTwzhSuxaZy1cdC4guM-HvOukLBZhypasiXzLfp2x0RQo1iX/exec";
 const SYNC_URL = "https://script.google.com/macros/s/AKfycbyStZxpa5W-3pPABmJXTxQKEaWhOfAqarjnLOGXxRGhHhF9E3XOys-MRBFgluzxty2i1A/exec";
 const LOOKUP_URL = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiLookupProduct";
 
