@@ -4,6 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>zaico 入庫登録（社内連携版）</title>
+  <script>
+    if (location.hostname === "souko-2de57.web.app") {
+      location.replace("https://souko-2de57.firebaseapp.com" + location.pathname + location.search + location.hash);
+    }
+  </script>
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
@@ -207,16 +212,20 @@
     // ==========================================
     async function zcPost(url, body) {
       if (!currentUser) throw new Error("ログインしてください");
-      const idToken = await currentUser.getIdToken();
+      let idToken = await currentUser.getIdToken();
       let res, data;
-      try {
-        res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
-          body: JSON.stringify(body)
-        });
-      } catch (e) {
-        throw new Error('zaicoの関数につながりませんでした（ネットワークを確認してください）');
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+            body: JSON.stringify(body)
+          });
+        } catch (e) {
+          throw new Error('zaicoの関数につながりませんでした（ネットワークを確認してください）');
+        }
+        if (res.status !== 401 || attempt === 1) break;
+        idToken = await currentUser.getIdToken(true);
       }
       try {
         data = await res.json();
@@ -246,6 +255,13 @@
     // ==========================================
     document.addEventListener("DOMContentLoaded", () => {
       lucide.createIcons();
+
+      auth.getRedirectResult().catch(e => {
+        if (e.code !== "auth/popup-closed-by-user" &&
+            e.code !== "auth/cancelled-popup-request") {
+          alert("ログインできませんでした：" + (e.message || e.code));
+        }
+      });
 
       // Auth 状態監視
       auth.onAuthStateChanged(user => {
