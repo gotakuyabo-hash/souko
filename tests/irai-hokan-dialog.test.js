@@ -26,3 +26,13 @@ test('JAN product lookup retries network failures and uses a plain text JSON req
   assert.match(source, /signal: controller\.signal/);
   assert.match(source, /new AbortController\(\)/);
 });
+
+test('seller sheet creation requires an email and reports GAS HTTP failures', () => {
+  assert.match(source, /const save = async \(requireMail = false\)/);
+  assert.match(source, /if \(requireMail && !mails\.length\)/);
+  assert.match(source, /headers: \{ 'Content-Type': 'text\/plain;charset=UTF-8' \}/);
+  assert.match(source, /cache: 'no-store'/);
+  assert.match(source, /if \(!res\.ok\)/);
+  assert.match(source, /new AbortController\(\)/);
+  assert.match(source, /const r = await callExport\(\{ seller \}\)/);
+});

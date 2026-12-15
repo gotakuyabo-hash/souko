@@ -1579,10 +1579,11 @@ function openShareSheet(seller, opt = {}) {
   sh.querySelectorAll('input[name="shFee"]').forEach(x => x.onchange = () => {
     $('shPallet').style.display = sh.querySelector('input[name="shFee"]:checked').value === 'pallet' ? 'grid' : 'none';
   });
-  const save = async () => {
+  const save = async (requireMail = false) => {
     const mails = $('shM').value.split(/[,，、\s]+/).map(m => m.trim()).filter(Boolean);
     const bad = mails.filter(m => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(m));
     if (bad.length) { toast('メールアドレスの形を確認してください：' + bad.join(', ')); return false; }
+    if (requireMail && !mails.length) { toast('シートを作成するには、共有するメールアドレスを1件以上入力してください'); $('shM').focus(); return false; }
     const mode = (document.querySelector('input[name="shFee"]:checked') || {}).value || 'item';
     if (mode === 'pallet' && (!toNum($('shPn').value) || !toNum($('shPr').value))) { toast('パレット枚数と1パレットの月額を入れてください'); return false; }
     try {
@@ -1596,18 +1597,21 @@ function openShareSheet(seller, opt = {}) {
   $('shSave').onclick = async () => { if (await save()) { closeSheet(); toast('共有設定を保存しました'); } };
   $('shMake').onclick = async () => {
     if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(EXPORT_URL)) { toast('EXPORT_URL が設定されていません'); return; }
-    if (!(await save())) return;
+    if (!(await save(true))) return;
     const b = $('shMake'); b.disabled = true; b.textContent = '作成中…（10〜30秒ほどかかります）';
     try {
-      const idToken = await S.user.getIdToken();
-      const res = await fetch(EXPORT_URL, { method: 'POST', body: JSON.stringify({ idToken, seller }) });
-      const r = await res.json();
-      if (!r.ok) { toast(r.message || 'シートを作成できませんでした'); b.disabled = false; b.textContent = '保存してもう一度試す'; return; }
-      S.sellers.set(sellerDocId(seller), { ...sellerInfo(seller), sheetUrl: r.url });
+      const r = await callExport({ seller });
+      S.sellers.set(sellerDocId(seller), {
+        ...sellerInfo(seller),
+        seller,
+        name: $('shN').value.trim(),
+        mails: $('shM').value.split(/[,，、\s]+/).map(m => m.trim()).filter(Boolean).join(', '),
+        sheetUrl: r.url
+      });
       openShareSheet(seller);
       toast(d.sheetUrl ? 'シートを更新しました' : 'シートを作成しました。案内文をコピーしてセラーさんに送れます');
     } catch (e) {
-      toast('作成できませんでした。少し待ってから、もう一度お試しください。');
+      toast(e && e.message ? e.message : '作成できませんでした。少し待ってから、もう一度お試しください。');
       b.disabled = false; b.textContent = '保存してもう一度試す';
     }
   };
@@ -1663,8 +1667,30 @@ ${guideFee(seller)}
 async function callExport(body) {
   if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(EXPORT_URL)) throw new Error('EXPORT_URL が設定されていません');
   const idToken = await S.user.getIdToken();
-  const res = await fetch(EXPORT_URL, { method: 'POST', body: JSON.stringify({ idToken, ...body }) });
-  const r = await res.json();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  let res;
+  try {
+    res = await fetch(EXPORT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify({ idToken, ...body }),
+      cache: 'no-store',
+      signal: controller.signal
+    });
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('シート作成がタイムアウトしました。しばらくしてからもう一度お試しください');
+    throw new Error('シート作成GASにつながりませんでした');
+  } finally {
+    clearTimeout(timer);
+  }
+  let r;
+  try {
+    r = await res.json();
+  } catch (e) {
+    throw new Error(`GASの応答を読み取れませんでした（HTTP ${res.status}）`);
+  }
+  if (!res.ok) throw new Error(r.message || `シート作成に失敗しました（HTTP ${res.status}）`);
   if (!r.ok) throw new Error(r.message || '処理できませんでした');
   return r;
 }
@@ -1717,9 +1743,7 @@ async function exportNow() {
   }
   b.disabled = true; b.textContent = '更新中…';
   try {
-    const idToken = await S.user.getIdToken();
-    const res = await fetch(EXPORT_URL, { method: 'POST', body: JSON.stringify({ idToken }) });
-    const r = await res.json();
+    const r = await callExport({});
     toast(r.ok ? `セラー用シートを更新しました（${r.updated}件）` : (r.message || '更新できなかったセラーがあります'));
   } catch (e) {
     toast('更新できませんでした。少し待ってから、もう一度お試しください。');
