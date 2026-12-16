@@ -1302,6 +1302,12 @@
     body[data-grid-cols="3"] #documentContent {
       grid-template-columns: repeat(3, minmax(0, 1fr));
     }
+    body[data-grid-cols="2"] #documentContent {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+    body[data-grid-cols="3"] #documentContent {
+      grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    }
     .tile-card {
       min-height: 240px;
       background: linear-gradient(145deg, rgba(15,23,42,0.92), rgba(2,6,23,0.92));
@@ -1468,18 +1474,9 @@
       docSearchCount: document.getElementById("docSearchCount"),
       docIdInput: document.getElementById("docIdInput"),
       loadButton: document.getElementById("loadButton"),
-      addTileButton: document.getElementById("addTileButton"),
-      cleanBlankButton: document.getElementById("cleanBlankButton"),
       openDocumentLink: document.getElementById("openDocumentLink"),
       documentTitleWrap: document.getElementById("documentTitleWrap"),
       documentTitle: document.getElementById("documentTitle"),
-      editDocTitleBtn: document.getElementById("editDocTitleBtn"),
-      docTitleEditForm: document.getElementById("docTitleEditForm"),
-      docTitleInput: document.getElementById("docTitleInput"),
-      saveDocTitleBtn: document.getElementById("saveDocTitleBtn"),
-      cancelDocTitleBtn: document.getElementById("cancelDocTitleBtn"),
-      headingNav: document.getElementById("headingNav"),
-      headingNavList: document.getElementById("headingNavList"),
       documentContent: document.getElementById("documentContent"),
       statusMessage: document.getElementById("statusMessage"),
       toastContainer: document.getElementById("toastContainer"),
@@ -1604,9 +1601,8 @@
       const text = String(element.text || "").trim();
       if (!text) return false;
 
-      if (/^(\d+[\.、\)]\s*|#+\s+)/.test(text)) return true;
-      if (/^【[^】]+】/.test(text) && !/^[□☑☐☒\[]/.test(text)) return true;
-      if (/^[■◆●▼▶▲]\s*.+/.test(text)) return true;
+      if (/^#{1,6}\s+\S/.test(text)) return true;
+      if (/^【[^】]+】/.test(text) && !/^[□☑☐☒]/.test(text)) return true;
 
       return false;
     }
@@ -1824,6 +1820,10 @@
         data = await response.json();
       } catch (error) {
         throw new Error("レスポンスJSONの解析に失敗しました");
+      }
+
+      if (Array.isArray(data)) {
+        data = { ok: true, data: data };
       }
 
       if (!data || data.ok !== true) {
@@ -2494,20 +2494,7 @@
           const body = document.createElement("div");
           body.className = "tile-body";
           group.elements.forEach((element) => {
-            if (String(element.type || "").toUpperCase() === "TABLE" &&
-                Array.isArray(element.tableData)) {
-              body.appendChild(createTableElement(element.tableData));
-              return;
-            }
-            const text = String(element.text ?? element.content ?? element.body ?? "").trim();
-            if (!text) return;
-            const row = document.createElement("div");
-            row.className = "paragraph-row";
-            const textEl = document.createElement("p");
-            textEl.className = "paragraph-text";
-            textEl.textContent = text;
-            row.appendChild(textEl);
-            body.appendChild(row);
+            body.appendChild(createParagraphRow(element));
           });
 
           card.appendChild(header);
@@ -2527,20 +2514,7 @@
         const body = document.createElement("div");
         body.className = "tile-body";
         state.elements.forEach((element) => {
-          if (String(element.type || "").toUpperCase() === "TABLE" &&
-              Array.isArray(element.tableData)) {
-            body.appendChild(createTableElement(element.tableData));
-            return;
-          }
-          const text = String(element.text ?? element.content ?? element.body ?? "").trim();
-          if (!text) return;
-          const row = document.createElement("div");
-          row.className = "paragraph-row";
-          const textEl = document.createElement("p");
-          textEl.className = "paragraph-text";
-          textEl.textContent = text;
-          row.appendChild(textEl);
-          body.appendChild(row);
+          body.appendChild(createParagraphRow(element));
         });
         card.appendChild(header);
         card.appendChild(body);
@@ -2950,13 +2924,40 @@
           data.data && typeof data.data === "object" ? data.data : data;
 
         state.docId = normalizedDocId;
-        const rawElements =
-          (Array.isArray(documentData.elements) && documentData.elements) ||
-          (Array.isArray(documentData.body) && documentData.body) ||
-          (Array.isArray(documentData.paragraphs) && documentData.paragraphs) ||
-          (Array.isArray(documentData.content) && documentData.content) ||
-          (Array.isArray(documentData.tiles) &&
-            documentData.tiles.flatMap((tile, tileIndex) => [
+        let rawElements = [];
+        if (Array.isArray(documentData)) {
+          rawElements = documentData;
+        } else if (Array.isArray(documentData.elements)) {
+          rawElements = documentData.elements;
+        } else if (Array.isArray(documentData.body)) {
+          rawElements = documentData.body;
+        } else if (Array.isArray(documentData.paragraphs)) {
+          rawElements = documentData.paragraphs;
+        } else if (Array.isArray(documentData.content)) {
+          rawElements = documentData.content;
+        } else if (typeof documentData.body === "string") {
+          rawElements = documentData.body.split("\n").map((line, index) => ({
+            elementIndex: index,
+            type: "PARAGRAPH",
+            text: line,
+            canEdit: false
+          }));
+        } else if (typeof documentData.content === "string") {
+          rawElements = documentData.content.split("\n").map((line, index) => ({
+            elementIndex: index,
+            type: "PARAGRAPH",
+            text: line,
+            canEdit: false
+          }));
+        } else if (typeof documentData === "string") {
+          rawElements = documentData.split("\n").map((line, index) => ({
+            elementIndex: index,
+            type: "PARAGRAPH",
+            text: line,
+            canEdit: false
+          }));
+        } else if (Array.isArray(documentData.tiles)) {
+          rawElements = documentData.tiles.flatMap((tile, tileIndex) => [
               {
                 elementIndex: tileIndex * 1000,
                 type: "PARAGRAPH",
@@ -2971,8 +2972,8 @@
                 text: line,
                 canEdit: false
               }))
-            ])) ||
-          [];
+            ]);
+        }
         state.elements = rawElements
           .filter((element) => element !== null && element !== undefined)
           .map((element, index) => {
