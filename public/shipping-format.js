@@ -5480,11 +5480,36 @@ async function mmCxCandidates(cxMap){
   return { map: m, cloudErr };
 }
 
+function mmCxParseDirectWords(value) {
+  const text = String(value == null ? '' : value).replace(/\r\n?/g, '\n').replace(/^[\uFEFF]/, '');
+  const words = [];
+  text.split('\n').forEach(line => {
+    let row = String(line || '').trim();
+    if (!row) return;
+    // スプレッドシート/CSV貼り付けではタブ以降を商品名・型番列として扱い、受注番号列だけを読む
+    row = row.split(/\t|;|\|/)[0].trim();
+    row.split(/[,、，]/).forEach(part => {
+      String(part || '').trim().split(/\s+/).forEach(raw => {
+        let word = String(raw || '').trim()
+          .replace(/^["'[({]+/, '')
+          .replace(/["'\])}]+$/, '')
+          .replace(/^No[:：.]?\s*/i, '');
+        if (!word || /^(型番|SKU|品番|商品番号)/i.test(word)) return;
+        if (word.includes('-') && /^\d+-\d+$/.test(word)) {
+          // そのまま受注番号として使うため、電話番号や郵便番号っぽいものだけ除外
+        }
+        words.push(word);
+      });
+    });
+  });
+  return words;
+}
+
 async function mmCxDirectRegister(explicitList = null) {
   if (!issuedUser) { alert('ログインしてください'); return; }
   const source = explicitList !== null
     ? explicitList
-    : String(document.getElementById('mmCxQ').value || '').split(/[\s,、，]+/);
+    : mmCxParseDirectWords(document.getElementById('mmCxQ').value || '');
   const words = [];
   const keys = [];
   const seen = new Set();

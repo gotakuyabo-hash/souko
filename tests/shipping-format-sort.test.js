@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '../public/shipping-format.html'), 'utf8');
 const source = fs.readFileSync(path.join(__dirname, '../public/shipping-format.js'), 'utf8');
@@ -37,4 +38,18 @@ test('shipping format preserves button hints and normal SKU multipliers', () => 
   assert.match(source, /ent\.qty \+= qty \* \(Number\(m\.multiplier\) \|\| 1\)/);
   assert.match(source, /row\[SG\.MGMT\] = orderNo/);
   assert.match(source, /if \(!masterItemsCache\.length\) loadMasterItems\(\)\.then\(\(\) => loadCwRequests\(\)\)/);
+});
+
+test('shipping format direct cancellation parser ignores model/SKU columns and supports 10+ orders', () => {
+  assert.match(source, /function mmCxParseDirectWords\(value\)/);
+  assert.match(source, /row\.split\(\/\\t\|;\|\\\|\//);
+  assert.match(source, /source\s*=\s*explicitList !== null[\s\S]*?: mmCxParseDirectWords/);
+
+  const start = source.indexOf('function mmCxParseDirectWords');
+  const end = source.indexOf('\nasync function mmCxDirectRegister', start);
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(start, end) + '\nthis.parse = mmCxParseDirectWords;', context);
+  const lines = Array.from({ length: 12 }, (_, i) => `ORDER-${i + 1}\tMODEL-${i + 1}`).join('\n');
+  assert.equal(context.parse(lines).length, 12);
+  assert.deepEqual([...context.parse('ABC-123\tMODEL-A\nDEF-456;TYPE-B')], ['ABC-123', 'DEF-456']);
 });
