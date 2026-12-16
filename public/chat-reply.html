@@ -341,7 +341,7 @@
                 <textarea id="promptTemplateNewText" rows="3" class="inp" placeholder="AIへの指示文"></textarea>
                 <button onclick="addPromptTemplate()" class="btn btn-main w-full">追加する</button>
             </div>
-            <button onclick="closeAllModals()" class="btn btn-sub w-full">閉じる</button>
+            <button onclick="closePromptTemplates()" class="btn btn-sub w-full">閉じる</button>
         </div>
     </div>
 
@@ -4707,14 +4707,21 @@
         function loadPromptTemplates() {
             try {
                 const saved = JSON.parse(localStorage.getItem(PROMPT_TEMPLATES_KEY) || "null");
-                if (Array.isArray(saved)) return saved.filter(t => t && t.id && t.name && typeof t.text === "string");
+                if (Array.isArray(saved)) return saved
+                    .filter(t => t && typeof t.id === "string" && typeof t.name === "string" && typeof t.text === "string")
+                    .map(t => ({ id: t.id, name: t.name, text: t.text }))
+                    .filter(t => t.id && t.name.trim());
             } catch (e) {}
             return PROMPT_TEMPLATE_DEFAULTS.map(t => ({ id: t.id, name: t.name, text: t.text }));
         }
 
         function savePromptTemplates(list) {
             try {
-                localStorage.setItem(PROMPT_TEMPLATES_KEY, JSON.stringify(list));
+                const serialized = JSON.stringify(list);
+                localStorage.setItem(PROMPT_TEMPLATES_KEY, serialized);
+                if (localStorage.getItem(PROMPT_TEMPLATES_KEY) !== serialized) {
+                    throw new Error("保存内容の書き込みを確認できませんでした");
+                }
                 refreshPromptTemplateSelects();
                 return true;
             } catch (e) {
@@ -4773,19 +4780,28 @@
                 return;
             }
             list.innerHTML = templates.map(t => `
-                <div class="template-row">
-                    <input type="text" id="promptTemplateName_${esc(t.id)}" class="inp mb-2" value="${esc(t.name)}" placeholder="名前">
-                    <textarea id="promptTemplateText_${esc(t.id)}" rows="3" class="inp text-sm" placeholder="AIへの指示文">${esc(t.text)}</textarea>
+                <div class="template-row" data-template-id="${esc(t.id)}">
+                    <input type="text" data-template-name class="inp mb-2" value="${esc(t.name)}" placeholder="名前">
+                    <textarea data-template-text rows="3" class="inp text-sm" placeholder="AIへの指示文">${esc(t.text)}</textarea>
                     <div class="grid grid-cols-2 gap-2 mt-2">
-                        <button type="button" onclick="updatePromptTemplate('${esc(t.id)}')" class="btn btn-sub">保存</button>
-                        <button type="button" onclick="deletePromptTemplate('${esc(t.id)}')" class="btn btn-sub text-red-600">削除</button>
+                        <button type="button" data-template-action="save" class="btn btn-sub">保存</button>
+                        <button type="button" data-template-action="delete" class="btn btn-sub text-red-600">削除</button>
                     </div>
                 </div>`).join("");
+            list.querySelectorAll(".template-row").forEach(row => {
+                const id = row.dataset.templateId;
+                row.querySelector('[data-template-action="save"]').addEventListener("click", () => updatePromptTemplate(id));
+                row.querySelector('[data-template-action="delete"]').addEventListener("click", () => deletePromptTemplate(id));
+                row.querySelector("[data-template-name]").addEventListener("change", () => updatePromptTemplate(id));
+                row.querySelector("[data-template-text]").addEventListener("change", () => updatePromptTemplate(id));
+            });
         }
 
         window.updatePromptTemplate = function(id) {
-            const name = (document.getElementById(`promptTemplateName_${id}`)?.value || "").trim();
-            const text = (document.getElementById(`promptTemplateText_${id}`)?.value || "").trim();
+            const row = Array.from(document.querySelectorAll("#promptTemplateList [data-template-id]"))
+                .find(el => el.dataset.templateId === id);
+            const name = (row?.querySelector("[data-template-name]")?.value || "").trim();
+            const text = (row?.querySelector("[data-template-text]")?.value || "").trim();
             if (!name || !text) { alert("名前とプロンプトを入力してください"); return; }
             const list = loadPromptTemplates();
             const item = list.find(t => t.id === id);
@@ -4824,6 +4840,30 @@
                 renderPromptTemplateList();
                 showToast("プロンプト定型文を追加しました");
             }
+        };
+
+        window.saveAllPromptTemplates = function() {
+            const list = loadPromptTemplates();
+            let changed = false;
+            document.querySelectorAll("#promptTemplateList [data-template-id]").forEach(row => {
+                const id = row.dataset.templateId;
+                const name = (row.querySelector("[data-template-name]")?.value || "").trim();
+                const text = (row.querySelector("[data-template-text]")?.value || "").trim();
+                if (!name || !text) return;
+                const item = list.find(t => t.id === id);
+                if (!item) return;
+                if (item.name !== name || item.text !== text) {
+                    item.name = name;
+                    item.text = text;
+                    changed = true;
+                }
+            });
+            return changed ? savePromptTemplates(list) : true;
+        };
+
+        window.closePromptTemplates = function() {
+            if (!saveAllPromptTemplates()) return;
+            closeAllModals();
         };
 
         // ===== 返信の下書き（端末に保存し、Firestoreにも同期） =====
