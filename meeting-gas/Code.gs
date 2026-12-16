@@ -26,6 +26,11 @@ function handleRequest(params, request) {
     var action = String(params.action || "getDocument");
     var docId = String(params.docId || "").trim();
 
+    if (action === "list") {
+      var type = String(params.type || "").trim().toLowerCase();
+      return jsonResponse({ ok: true, data: listMeetingDocuments(type) });
+    }
+
     if (action === "getDocument") {
       if (!docId) throw new Error("docId is required");
       return jsonResponse({ ok: true, data: readMeetingDocument(docId) });
@@ -44,6 +49,30 @@ function handleRequest(params, request) {
   } catch (error) {
     return jsonResponse({ ok: false, error: String(error && error.message ? error.message : error) });
   }
+}
+
+function listMeetingDocuments(type) {
+  var search = 'mimeType="application/vnd.google-apps.document" and trashed=false';
+  var files = DriveApp.searchFiles(search);
+  var docs = [];
+
+  while (files.hasNext() && docs.length < 100) {
+    var file = files.next();
+    var title = file.getName();
+    var isMorning = title.indexOf("朝礼") >= 0;
+    if (type === "morning" && !isMorning) continue;
+    if (type === "" && isMorning) continue;
+
+    docs.push({
+      id: file.getId(),
+      title: title
+    });
+  }
+
+  docs.sort(function (a, b) {
+    return b.title.localeCompare(a.title, "ja");
+  });
+  return docs;
 }
 
 function readMeetingDocument(docId) {
