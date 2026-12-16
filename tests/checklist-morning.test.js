@@ -41,3 +41,10 @@ test('morning and meeting use Google Docs references while chat reply stays unch
   assert.match(meeting, /docs\.google\.com\/document\/d\//);
   assert.match(chatReply, /chat-reply/);
 });
+
+test('meeting document rows use compact spacing', () => {
+  const meeting = fs.readFileSync(path.join(__dirname, '../public/meeting.html'), 'utf8');
+  assert.match(meeting, /\.paragraph-text \{[\s\S]*?line-height:\s*1\.45;/);
+  assert.match(meeting, /\.tile-body \{[\s\S]*?gap:\s*4px;/);
+  assert.match(meeting, /\.tile-body \.paragraph-row \{[\s\S]*?padding:\s*5px 105px 5px 12px;/);
+});
