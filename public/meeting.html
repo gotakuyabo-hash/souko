@@ -425,9 +425,9 @@
     /* ▼▼▼ タイルグリッド設定（2列 / 3列対応） ▼▼▼ */
     #documentContent {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 20px;
-      align-items: start;
+      align-items: stretch;
       transition: grid-template-columns 0.2s ease;
     }
 
@@ -436,11 +436,12 @@
     }
 
     body[data-grid-cols="3"] #documentContent {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .tile-card {
       min-width: 0;
+      height: 100%;
       display: flex;
       flex-direction: column;
       overflow: hidden;
@@ -588,6 +589,7 @@
       gap: 8px;
       padding: 12px 14px;
       flex: 1 1 auto;
+      align-content: start;
     }
 
     .tile-body .paragraph-row {
@@ -666,6 +668,7 @@
       gap: 8px;
       border-top: 1px dashed #e2e8f0;
       background: #fafcff;
+      margin-top: auto;
     }
 
     .tile-add-btn {
@@ -2506,6 +2509,12 @@
           body.appendChild(listCard);
         }
 
+        body.addEventListener("click", (event) => {
+          if (!event.target.closest("button") && !event.target.closest("input")) {
+            startEditingBlock(group, card);
+          }
+        });
+
         // 3. タイルフッター
         const footer = document.createElement("div");
         footer.className = "tile-footer";
@@ -2538,8 +2547,17 @@
           insertParagraphElement(group, "□ 【未設定】 新しいタスク", addTaskBtn);
         });
 
+        const editBlockBtn = document.createElement("button");
+        editBlockBtn.type = "button";
+        editBlockBtn.className = "tile-add-btn";
+        editBlockBtn.textContent = "ブロックを編集";
+        editBlockBtn.addEventListener("click", () => {
+          startEditingBlock(group, card);
+        });
+
         footer.appendChild(addBlankBtn);
         footer.appendChild(addTaskBtn);
+        footer.appendChild(editBlockBtn);
 
         card.appendChild(header);
         card.appendChild(body);
@@ -2548,6 +2566,94 @@
       });
 
       elements.documentContent.appendChild(fragment);
+    }
+
+    function startEditingBlock(group, card) {
+      const body = card.querySelector(".tile-body");
+      if (!body) return;
+
+      const lines = group.elements
+        .filter((element) => element !== group.headingElement)
+        .map((element) => {
+          if (element.type && String(element.type).toUpperCase() === "TABLE" &&
+              Array.isArray(element.tableData)) {
+            return element.tableData.map((row) => row.join(" | ")).join("\n");
+          }
+
+          const nesting = Number(element.nestingLevel ?? element.nesting ?? 0) || 0;
+          const indent = "  ".repeat(nesting);
+          const text = String(element.text || "");
+          if (isListElement(element) && !/^[-*•・]/.test(text) && !/^\\d+[.．)、)]/.test(text)) {
+            return indent + "- " + text;
+          }
+          return indent + text;
+        })
+        .filter((line) => line !== undefined);
+
+      body.replaceChildren();
+      const form = document.createElement("div");
+      form.className = "edit-container";
+
+      const textarea = document.createElement("textarea");
+      textarea.className = "edit-textarea";
+      textarea.value = lines.join("\n");
+      textarea.setAttribute("aria-label", "見出しブロック本文");
+
+      const actions = document.createElement("div");
+      actions.className = "edit-actions";
+
+      const cancelButton = document.createElement("button");
+      cancelButton.type = "button";
+      cancelButton.className = "cancel-button";
+      cancelButton.textContent = "キャンセル";
+      cancelButton.addEventListener("click", () => renderDocument());
+
+      const saveButton = document.createElement("button");
+      saveButton.type = "button";
+      saveButton.className = "save-button";
+      saveButton.textContent = "保存";
+
+      saveButton.addEventListener("click", async () => {
+        saveButton.disabled = true;
+        cancelButton.disabled = true;
+        saveButton.textContent = "保存中...";
+
+        try {
+          const response = await fetch(window.APP_URL, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify({
+              action: "updateBlock",
+              docId: state.docId,
+              headingText: group.heading,
+              bodyText: textarea.value
+            })
+          });
+          const data = await response.json();
+          if (!response.ok || data.ok !== true) {
+            throw new Error(data.error || "ブロックの保存に失敗しました");
+          }
+          await loadDocument(state.docId);
+          showToast("ブロックを保存しました", "success");
+        } catch (error) {
+          saveButton.disabled = false;
+          cancelButton.disabled = false;
+          saveButton.textContent = "保存";
+          showToast(error instanceof Error ? error.message : "ブロックの保存に失敗しました", "error");
+        }
+      });
+
+      textarea.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") renderDocument();
+        if ((event.ctrlKey || event.metaKey) && event.key === "Enter") saveButton.click();
+      });
+
+      actions.appendChild(cancelButton);
+      actions.appendChild(saveButton);
+      form.appendChild(textarea);
+      form.appendChild(actions);
+      body.appendChild(form);
+      textarea.focus();
     }
 
     function startEditing(elementIndex) {
