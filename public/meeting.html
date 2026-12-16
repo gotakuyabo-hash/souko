@@ -1399,8 +1399,8 @@
           placeholder="GoogleドキュメントID" autocomplete="off">
         <button id="loadButton" type="button">読込</button>
 
-        <button id="addTileButton" class="link-button add-tile-header-btn" type="button" title="新しいセクション（タイル）を作成" hidden>＋ タイルを追加</button>
-        <button id="cleanBlankButton" class="link-button clean-btn" type="button" title="ドキュメント内のすべての空欄段落をまとめて削除" hidden>🧹 空行を一括削除</button>
+        <button id="addTileButton" class="link-button add-tile-header-btn" type="button" hidden>＋ タイルを追加</button>
+        <button id="cleanBlankButton" class="link-button clean-btn" type="button" hidden>空行を一括削除</button>
 
         <!-- 文字サイズ切り替え -->
         <div class="segmented-picker" role="group" aria-label="文字サイズ変更">
@@ -1431,20 +1431,6 @@
       <!-- ドキュメントタイトル表示 & 編集エリア -->
       <div id="documentTitleWrap" class="document-title-wrap" hidden>
         <h2 id="documentTitle" class="document-title"></h2>
-        <button id="editDocTitleBtn" type="button" class="doc-title-edit-btn" title="ドキュメントのタイトルを変更" hidden>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-          </svg>
-          <span>タイトル変更</span>
-        </button>
-      </div>
-
-      <!-- タイトル編集フォーム -->
-      <div id="docTitleEditForm" class="doc-title-edit-form" hidden>
-        <input id="docTitleInput" class="doc-title-input" type="text" autocomplete="off" placeholder="ドキュメントタイトル">
-        <button id="saveDocTitleBtn" class="save-button" type="button">保存</button>
-        <button id="cancelDocTitleBtn" class="cancel-button" type="button">キャンセル</button>
       </div>
 
       <nav id="headingNav" class="heading-nav" aria-label="セクション見出し" hidden>
@@ -2480,9 +2466,9 @@
     function renderDocument() {
       elements.documentContent.replaceChildren();
       elements.headingNavList.replaceChildren();
+      elements.headingNav.hidden = true;
 
       if (!Array.isArray(state.elements) || state.elements.length === 0) {
-        elements.headingNav.hidden = true;
         const empty = document.createElement("div");
         empty.className = "empty-state";
         empty.textContent = "表示できる段落がありません";
@@ -2490,10 +2476,12 @@
         return;
       }
 
+      const fragment = document.createDocumentFragment();
       const groups = groupElementsByHeading(state.elements);
-      if (groups.length > 0) {
-        const fragment = document.createDocumentFragment();
-        groups.forEach((group, index) => {
+      const hasHeading = groups.some((group) => group.headingElement);
+
+      if (hasHeading) {
+        groups.forEach((group) => {
           const card = document.createElement("article");
           const isTask = /タスク|TODO|ToDo|アクション|対応事項/i.test(group.heading);
           card.className = "tile-card";
@@ -2511,24 +2499,10 @@
           group.elements.forEach((element) => {
             if (String(element.type || "").toUpperCase() === "TABLE" &&
                 Array.isArray(element.tableData)) {
-              const table = document.createElement("table");
-              table.className = "meeting-table";
-              element.tableData.forEach((rowData, rowIndex) => {
-                const row = document.createElement("tr");
-                (Array.isArray(rowData) ? rowData : []).forEach((cellText) => {
-                  const cell = document.createElement(rowIndex === 0 ? "th" : "td");
-                  cell.textContent = String(cellText || "");
-                  row.appendChild(cell);
-                });
-                table.appendChild(row);
-              });
-              body.appendChild(table);
+              body.appendChild(createTableElement(element.tableData));
               return;
             }
-
-            const text = String(
-              element.text ?? element.content ?? element.body ?? ""
-            ).trim();
+            const text = String(element.text ?? element.content ?? element.body ?? "").trim();
             if (!text) return;
             const row = document.createElement("div");
             row.className = "paragraph-row";
@@ -2543,261 +2517,38 @@
           card.appendChild(body);
           fragment.appendChild(card);
         });
-        elements.documentContent.appendChild(fragment);
-        elements.headingNav.hidden = true;
-        return;
-      }
-
-      const fragment = document.createDocumentFragment();
-      state.elements.forEach((element, index) => {
-        if (!element) return;
-
-        if (String(element.type || "").toUpperCase() === "TABLE" &&
-            Array.isArray(element.tableData)) {
-          const table = document.createElement("table");
-          table.className = "meeting-table";
-          element.tableData.forEach((rowData, rowIndex) => {
-            const row = document.createElement("tr");
-            (Array.isArray(rowData) ? rowData : []).forEach((cellText) => {
-              const cell = document.createElement(rowIndex === 0 ? "th" : "td");
-              cell.textContent = String(cellText || "");
-              row.appendChild(cell);
-            });
-            table.appendChild(row);
-          });
-          fragment.appendChild(table);
-          return;
-        }
-
-        const text = String(
-          element.text ??
-          element.content ??
-          element.body ??
-          ""
-        ).trim();
-        if (!text) return;
-
-        const headingClass = getHeadingClass(element);
-        if (headingClass) {
-          const heading = document.createElement(
-            headingClass === "heading-1" ? "h2" :
-            headingClass === "heading-2" ? "h3" : "h4"
-          );
-          heading.className = headingClass;
-          heading.textContent = text;
-          fragment.appendChild(heading);
-        } else if (isListElement(element)) {
-          const paragraph = document.createElement("p");
-          paragraph.className = "paragraph-text";
-          paragraph.textContent = text;
-          fragment.appendChild(paragraph);
-        } else {
-          const paragraph = document.createElement("p");
-          paragraph.className = "paragraph-text";
-          paragraph.textContent = text;
-          fragment.appendChild(paragraph);
-        }
-      });
-
-      elements.documentContent.appendChild(fragment);
-      elements.headingNav.hidden = true;
-      return;
-
-      elements.documentContent.replaceChildren();
-      elements.headingNavList.replaceChildren();
-
-      if (!state.elements.length) {
-        elements.headingNav.hidden = true;
-        const empty = document.createElement("div");
-        empty.className = "empty-state";
-        empty.textContent = "表示できる段落がありません";
-        elements.documentContent.appendChild(empty);
-        return;
-      }
-
-      const fragment = document.createDocumentFragment();
-      const groups = groupElementsByHeading(state.elements);
-      elements.headingNav.hidden = groups.length === 0;
-
-      groups.forEach((group, groupIndex) => {
+      } else {
         const card = document.createElement("article");
-        card.className = "tile-card";
-        const headingText = group.heading;
-        const headingId = "section-" + (groupIndex + 1);
-        card.id = headingId;
-
-        const navLink = document.createElement("button");
-        navLink.type = "button";
-        navLink.className = "heading-nav-link";
-        navLink.textContent = headingText;
-        navLink.title = headingText + "へ移動";
-        navLink.addEventListener("click", () => {
-          card.scrollIntoView({ behavior: "smooth", block: "start" });
-          card.animate(
-            [
-              { boxShadow: "0 0 0 0 rgba(37, 99, 235, 0)" },
-              { boxShadow: "0 0 0 4px rgba(37, 99, 235, 0.18)" },
-              { boxShadow: "0 0 0 0 rgba(37, 99, 235, 0)" }
-            ],
-            { duration: 900 }
-          );
-        });
-        elements.headingNavList.appendChild(navLink);
-
-        const fullWidthKeywords = /主要発言|文字起こし|詳細メモ/i;
-        if (fullWidthKeywords.test(headingText) && headingText !== "議事録本文") {
-          card.classList.add("full-width");
-        }
-
-        const isTaskSection =
-          /タスク|TODO|ToDo|Action|アクション|宿題|決定事項/i.test(headingText) ||
-          group.elements.some((el) => parseTaskText(el.text || ""));
-
-        if (isTaskSection) {
-          card.classList.add("task-card");
-        }
-
-        // 1. タイルヘッダー
+        card.className = "tile-card full-width";
         const header = document.createElement("div");
         header.className = "tile-header";
-        if (isTaskSection) {
-          header.classList.add("task-header");
-        } else if (!group.headingElement) {
-          header.classList.add("default-header");
-        }
+        const title = document.createElement("h2");
+        title.className = "tile-header-title";
+        title.textContent = "議事録本文";
+        header.appendChild(title);
 
-        const headerLeft = document.createElement("div");
-        headerLeft.className = "tile-header-left";
-
-        const titleSpan = document.createElement("span");
-        titleSpan.className = "tile-header-title";
-        titleSpan.textContent = headingText;
-        headerLeft.appendChild(titleSpan);
-
-        if (group.headingElement) {
-          const editTitleBtn = document.createElement("button");
-          editTitleBtn.type = "button";
-          editTitleBtn.className = "tile-header-icon-btn";
-          editTitleBtn.title = "セクション見出しを変更";
-          editTitleBtn.innerHTML = `
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-            </svg>
-          `;
-          editTitleBtn.addEventListener("click", () => {
-            startEditingTileHeader(group, header);
-          });
-          headerLeft.appendChild(editTitleBtn);
-        }
-
-        header.appendChild(headerLeft);
-
-        const headerActions = document.createElement("div");
-        headerActions.className = "tile-header-actions";
-
-        const deleteBtn = document.createElement("button");
-        deleteBtn.type = "button";
-        deleteBtn.className = "tile-header-icon-btn delete-btn";
-        deleteBtn.title = `「${headingText}」タイル全体を削除`;
-        deleteBtn.setAttribute("aria-label", `「${headingText}」タイル全体を削除`);
-        deleteBtn.innerHTML = `
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="3 6 5 6 21 6"></polyline>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-            <line x1="10" y1="11" x2="10" y2="17"></line>
-            <line x1="14" y1="11" x2="14" y2="17"></line>
-          </svg>
-        `;
-        deleteBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          deleteTileSection(group, card, deleteBtn);
-        });
-
-        headerActions.appendChild(deleteBtn);
-        header.appendChild(headerActions);
-
-        // 2. タイル本体
         const body = document.createElement("div");
         body.className = "tile-body";
-
-        let listIndex = 0;
-        while (listIndex < group.elements.length) {
-          const element = group.elements[listIndex];
-
-          if (!isListElement(element)) {
-            body.appendChild(createParagraphRow(element));
-            listIndex++;
-            continue;
+        state.elements.forEach((element) => {
+          if (String(element.type || "").toUpperCase() === "TABLE" &&
+              Array.isArray(element.tableData)) {
+            body.appendChild(createTableElement(element.tableData));
+            return;
           }
-
-          const listCard = document.createElement("div");
-          listCard.className = "list-card";
-
-          while (listIndex < group.elements.length &&
-                 isListElement(group.elements[listIndex])) {
-            listCard.appendChild(createParagraphRow(group.elements[listIndex]));
-            listIndex++;
-          }
-
-          body.appendChild(listCard);
-        }
-
-        body.addEventListener("click", (event) => {
-          if (!event.target.closest("button") && !event.target.closest("input")) {
-            startEditingBlock(group, card);
-          }
+          const text = String(element.text ?? element.content ?? element.body ?? "").trim();
+          if (!text) return;
+          const row = document.createElement("div");
+          row.className = "paragraph-row";
+          const textEl = document.createElement("p");
+          textEl.className = "paragraph-text";
+          textEl.textContent = text;
+          row.appendChild(textEl);
+          body.appendChild(row);
         });
-
-        // 3. タイルフッター
-        const footer = document.createElement("div");
-        footer.className = "tile-footer";
-
-        const addBlankBtn = document.createElement("button");
-        addBlankBtn.type = "button";
-        addBlankBtn.className = "tile-add-btn";
-        addBlankBtn.innerHTML = `
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
-          </svg>
-          <span>空欄を追加</span>
-        `;
-        addBlankBtn.addEventListener("click", () => {
-          insertParagraphElement(group, "", addBlankBtn);
-        });
-
-        const addTaskBtn = document.createElement("button");
-        addTaskBtn.type = "button";
-        addTaskBtn.className = "tile-add-btn task-btn";
-        addTaskBtn.innerHTML = `
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="9 11 12 14 22 4"></polyline>
-            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
-          </svg>
-          <span>タスクを追加</span>
-        `;
-        addTaskBtn.addEventListener("click", () => {
-          insertParagraphElement(group, "□ 【未設定】 新しいタスク", addTaskBtn);
-        });
-
-        const editBlockBtn = document.createElement("button");
-        editBlockBtn.type = "button";
-        editBlockBtn.className = "tile-add-btn";
-        editBlockBtn.textContent = "ブロックを編集";
-        editBlockBtn.addEventListener("click", () => {
-          startEditingBlock(group, card);
-        });
-
-        footer.appendChild(addBlankBtn);
-        footer.appendChild(addTaskBtn);
-        footer.appendChild(editBlockBtn);
-
         card.appendChild(header);
         card.appendChild(body);
-        card.appendChild(footer);
         fragment.appendChild(card);
-      });
+      }
 
       elements.documentContent.appendChild(fragment);
     }
