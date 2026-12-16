@@ -361,6 +361,53 @@
       border-bottom: 2px solid #f1f5f9;
     }
 
+    .heading-nav {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin: 0 0 18px;
+      padding: 10px 12px;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      background: #f8fafc;
+    }
+
+    .heading-nav-label {
+      flex: 0 0 auto;
+      padding: 5px 4px 5px 0;
+      color: #64748b;
+      font-size: 12px;
+      font-weight: 800;
+    }
+
+    .heading-nav-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .heading-nav-link {
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 5px 9px;
+      border: 1px solid #dbeafe;
+      border-radius: 999px;
+      background: #ffffff;
+      color: #2563eb;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+    }
+
+    .heading-nav-link:hover {
+      border-color: #93c5fd;
+      background: #eff6ff;
+    }
+
     .doc-title-input {
       flex: 1 1 auto;
       height: 44px;
@@ -855,6 +902,7 @@
     }
 
     .task-form select,
+    .task-form input[type="text"],
     .task-form input[type="date"] {
       width: 100%;
       height: 38px;
@@ -1239,6 +1287,11 @@
         <button id="cancelDocTitleBtn" class="cancel-button" type="button">キャンセル</button>
       </div>
 
+      <nav id="headingNav" class="heading-nav" aria-label="セクション見出し" hidden>
+        <span class="heading-nav-label">見出し</span>
+        <div id="headingNavList" class="heading-nav-list"></div>
+      </nav>
+
       <div id="documentContent">
         <div class="empty-state">ドキュメントIDを入力して「読込」を押してください</div>
       </div>
@@ -1279,6 +1332,8 @@
       docTitleInput: document.getElementById("docTitleInput"),
       saveDocTitleBtn: document.getElementById("saveDocTitleBtn"),
       cancelDocTitleBtn: document.getElementById("cancelDocTitleBtn"),
+      headingNav: document.getElementById("headingNav"),
+      headingNavList: document.getElementById("headingNavList"),
       documentContent: document.getElementById("documentContent"),
       statusMessage: document.getElementById("statusMessage"),
       toastContainer: document.getElementById("toastContainer"),
@@ -2250,8 +2305,10 @@
 
     function renderDocument() {
       elements.documentContent.replaceChildren();
+      elements.headingNavList.replaceChildren();
 
       if (!state.elements.length) {
+        elements.headingNav.hidden = true;
         const empty = document.createElement("div");
         empty.className = "empty-state";
         empty.textContent = "表示できる段落がありません";
@@ -2261,12 +2318,33 @@
 
       const fragment = document.createDocumentFragment();
       const groups = groupElementsByHeading(state.elements);
+      elements.headingNav.hidden = groups.length === 0;
 
-      groups.forEach((group) => {
+      groups.forEach((group, groupIndex) => {
         const card = document.createElement("article");
         card.className = "tile-card";
-
         const headingText = group.heading;
+        const headingId = "section-" + (groupIndex + 1);
+        card.id = headingId;
+
+        const navLink = document.createElement("button");
+        navLink.type = "button";
+        navLink.className = "heading-nav-link";
+        navLink.textContent = headingText;
+        navLink.title = headingText + "へ移動";
+        navLink.addEventListener("click", () => {
+          card.scrollIntoView({ behavior: "smooth", block: "start" });
+          card.animate(
+            [
+              { boxShadow: "0 0 0 0 rgba(37, 99, 235, 0)" },
+              { boxShadow: "0 0 0 4px rgba(37, 99, 235, 0.18)" },
+              { boxShadow: "0 0 0 0 rgba(37, 99, 235, 0)" }
+            ],
+            { duration: 900 }
+          );
+        });
+        elements.headingNavList.appendChild(navLink);
+
         const fullWidthKeywords = /主要発言|文字起こし|詳細メモ/i;
         if (fullWidthKeywords.test(headingText) && headingText !== "議事録本文") {
           card.classList.add("full-width");
@@ -2492,16 +2570,26 @@
 
       const assigneeLabel = document.createElement("label");
       assigneeLabel.textContent = "担当者";
-      const assigneeSelect = document.createElement("select");
-      assignees.forEach((assignee) => {
-        const option = document.createElement("option");
-        option.value = assignee;
-        option.textContent = assignee;
-        assigneeSelect.appendChild(option);
-      });
-      assigneeSelect.value =
-        assignees.includes(details.assignee) ? details.assignee : "未設定";
-      assigneeLabel.appendChild(assigneeSelect);
+      const assigneeInput = document.createElement("input");
+      assigneeInput.type = "text";
+      assigneeInput.value = details.assignee === "未設定" ? "" : details.assignee;
+      assigneeInput.placeholder = "担当者名を入力";
+      assigneeInput.setAttribute("list", "assigneeSuggestions");
+      assigneeInput.setAttribute("aria-label", "担当者");
+
+      let suggestionList = document.getElementById("assigneeSuggestions");
+      if (!suggestionList) {
+        suggestionList = document.createElement("datalist");
+        suggestionList.id = "assigneeSuggestions";
+        assignees.forEach((assignee) => {
+          if (assignee === "未設定") return;
+          const option = document.createElement("option");
+          option.value = assignee;
+          suggestionList.appendChild(option);
+        });
+        document.body.appendChild(suggestionList);
+      }
+      assigneeLabel.appendChild(assigneeInput);
 
       const dateLabel = document.createElement("label");
       dateLabel.textContent = "期限";
@@ -2585,7 +2673,7 @@
         saveButton.disabled = true;
         cancelButton.disabled = true;
         deleteButton.disabled = true;
-        assigneeSelect.disabled = true;
+        assigneeInput.disabled = true;
         dateInput.disabled = true;
         contentTextarea.disabled = true;
         saveButton.innerHTML =
@@ -2593,7 +2681,7 @@
 
         const newText = composeTaskText({
           done: done,
-          assignee: assigneeSelect.value,
+          assignee: assigneeInput.value.trim() || "未設定",
           dateValue: dateInput.value,
           content: contentTextarea.value.trim()
         });
@@ -2609,7 +2697,7 @@
           saveButton.disabled = false;
           cancelButton.disabled = false;
           deleteButton.disabled = false;
-          assigneeSelect.disabled = false;
+          assigneeInput.disabled = false;
           dateInput.disabled = false;
           contentTextarea.disabled = false;
           saveButton.textContent = "保存";
