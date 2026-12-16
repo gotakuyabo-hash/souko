@@ -1290,8 +1290,8 @@
           placeholder="GoogleドキュメントID" autocomplete="off">
         <button id="loadButton" type="button">読込</button>
 
-        <button id="addTileButton" class="link-button add-tile-header-btn" type="button" title="新しいセクション（タイル）を作成">＋ タイルを追加</button>
-        <button id="cleanBlankButton" class="link-button clean-btn" type="button" title="ドキュメント内のすべての空欄段落をまとめて削除">🧹 空行を一括削除</button>
+        <button id="addTileButton" class="link-button add-tile-header-btn" type="button" title="新しいセクション（タイル）を作成" hidden>＋ タイルを追加</button>
+        <button id="cleanBlankButton" class="link-button clean-btn" type="button" title="ドキュメント内のすべての空欄段落をまとめて削除" hidden>🧹 空行を一括削除</button>
 
         <!-- 文字サイズ切り替え -->
         <div class="segmented-picker" role="group" aria-label="文字サイズ変更">
@@ -1322,7 +1322,7 @@
       <!-- ドキュメントタイトル表示 & 編集エリア -->
       <div id="documentTitleWrap" class="document-title-wrap" hidden>
         <h2 id="documentTitle" class="document-title"></h2>
-        <button id="editDocTitleBtn" type="button" class="doc-title-edit-btn" title="ドキュメントのタイトルを変更">
+        <button id="editDocTitleBtn" type="button" class="doc-title-edit-btn" title="ドキュメントのタイトルを変更" hidden>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
             <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
@@ -2372,6 +2372,73 @@
       elements.documentContent.replaceChildren();
       elements.headingNavList.replaceChildren();
 
+      if (!Array.isArray(state.elements) || state.elements.length === 0) {
+        elements.headingNav.hidden = true;
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = "表示できる段落がありません";
+        elements.documentContent.appendChild(empty);
+        return;
+      }
+
+      const fragment = document.createDocumentFragment();
+      state.elements.forEach((element, index) => {
+        if (!element) return;
+
+        if (String(element.type || "").toUpperCase() === "TABLE" &&
+            Array.isArray(element.tableData)) {
+          const table = document.createElement("table");
+          table.className = "meeting-table";
+          element.tableData.forEach((rowData, rowIndex) => {
+            const row = document.createElement("tr");
+            (Array.isArray(rowData) ? rowData : []).forEach((cellText) => {
+              const cell = document.createElement(rowIndex === 0 ? "th" : "td");
+              cell.textContent = String(cellText || "");
+              row.appendChild(cell);
+            });
+            table.appendChild(row);
+          });
+          fragment.appendChild(table);
+          return;
+        }
+
+        const text = String(
+          element.text ??
+          element.content ??
+          element.body ??
+          ""
+        ).trim();
+        if (!text) return;
+
+        const headingClass = getHeadingClass(element);
+        if (headingClass) {
+          const heading = document.createElement(
+            headingClass === "heading-1" ? "h2" :
+            headingClass === "heading-2" ? "h3" : "h4"
+          );
+          heading.className = headingClass;
+          heading.textContent = text;
+          fragment.appendChild(heading);
+        } else if (isListElement(element)) {
+          const paragraph = document.createElement("p");
+          paragraph.className = "paragraph-text";
+          paragraph.textContent = text;
+          fragment.appendChild(paragraph);
+        } else {
+          const paragraph = document.createElement("p");
+          paragraph.className = "paragraph-text";
+          paragraph.textContent = text;
+          fragment.appendChild(paragraph);
+        }
+      });
+
+      elements.documentContent.appendChild(fragment);
+      elements.headingNav.hidden = true;
+      return;
+
+      elements.documentContent.replaceChildren();
+      elements.headingNavList.replaceChildren();
+
       if (!state.elements.length) {
         elements.headingNav.hidden = true;
         const empty = document.createElement("div");
@@ -2968,9 +3035,29 @@
           data.data && typeof data.data === "object" ? data.data : data;
 
         state.docId = normalizedDocId;
-        state.elements = Array.isArray(documentData.elements)
-          ? documentData.elements
-          : [];
+        const rawElements =
+          (Array.isArray(documentData.elements) && documentData.elements) ||
+          (Array.isArray(documentData.body) && documentData.body) ||
+          (Array.isArray(documentData.paragraphs) && documentData.paragraphs) ||
+          (Array.isArray(documentData.content) && documentData.content) ||
+          [];
+        state.elements = rawElements
+          .filter((element) => element !== null && element !== undefined)
+          .map((element, index) => {
+            if (typeof element === "string") {
+              return {
+                elementIndex: index,
+                type: "PARAGRAPH",
+                text: element,
+                canEdit: false
+              };
+            }
+            return {
+              ...element,
+              elementIndex: element.elementIndex ?? index,
+              canEdit: false
+            };
+          });
 
         elements.docIdInput.value = normalizedDocId;
         elements.documentTitle.textContent = documentData.title || "議事録";
