@@ -1061,15 +1061,45 @@
     .paragraph-row.heading-2 .paragraph-text { font-size: calc(var(--base-font-size) + 4px); font-weight: 700; }
     .paragraph-row.heading-3 .paragraph-text { font-size: calc(var(--base-font-size) + 2px); font-weight: 700; }
 
-    .paragraph-row.list { padding-left: 28px; }
+   /* 階層（インデント）のスタイル */
+    .paragraph-row[data-nesting-level="1"] {
+      margin-left: 20px;
+    }
+    .paragraph-row[data-nesting-level="2"] {
+      margin-left: 40px;
+    }
+    .paragraph-row[data-nesting-level="3"] {
+      margin-left: 60px;
+    }
+
+    /* 箇条書きリストの共通設定 */
+    .paragraph-row.list {
+      padding-left: 28px;
+    }
     .paragraph-row.list::before {
-      content: "•";
       position: absolute;
-      left: 12px;
+      left: 10px;
       top: 9px;
       color: var(--primary);
       font-weight: 700;
-      font-size: 18px;
+      font-size: 14px;
+    }
+
+    /* 階層ごとのビュレット記号変化 */
+    .paragraph-row.list[data-nesting-level="0"]::before,
+    .paragraph-row.list:not([data-nesting-level])::before {
+      content: "•"; /* 黒丸 */
+    }
+    .paragraph-row.list[data-nesting-level="1"]::before {
+      content: "◦"; /* 白丸 */
+      color: #94a3b8;
+    }
+    .paragraph-row.list[data-nesting-level="2"]::before,
+    .paragraph-row.list[data-nesting-level="3"]::before {
+      content: "▪"; /* 四角 */
+      font-size: 11px;
+      top: 11px;
+      color: #64748b;
     }
 
     .row-actions {
@@ -2324,140 +2354,70 @@
     function createParagraphRow(element) {
       const row = document.createElement("div");
       row.className = "paragraph-row";
-      row.dataset.elementIndex = String(element.elementIndex);
-      const nestingLevel = element.nestingLevel ?? element.nesting;
-      if (nestingLevel !== null && nestingLevel !== undefined && nestingLevel !== "") {
-        const normalizedLevel = Math.max(0, Math.min(3, Number(nestingLevel) || 0));
-        row.dataset.nestingLevel = String(normalizedLevel);
+
+      // ▼▼▼ 階層レベル（nestingLevel）を data 属性にセット ▼▼▼
+      const nesting = Number(element.nestingLevel ?? element.nesting ?? 0) || 0;
+      if (nesting > 0) {
+        row.dataset.nestingLevel = String(Math.min(nesting, 3));
       }
 
-      const rawText = String(element.text || "");
-      const isBlank = !rawText.trim();
+      const rawText = String(element.text ?? element.content ?? element.body ?? "").trim();
+      const elementType = String(element.type || "").toUpperCase();
 
-      const headingClass = getHeadingClass(element);
-      if (headingClass) {
-        row.classList.add(headingClass);
-        if (/タスク|TODO|ToDo|アクション/i.test(rawText)) {
-          row.classList.add("heading-task");
-        }
+      // テーブル
+      if (elementType === "TABLE" && Array.isArray(element.tableData) && element.tableData.length > 0) {
+        row.appendChild(createTableElement(element.tableData));
+        return row;
       }
-      if (isListElement(element)) row.classList.add("list");
 
-      if (state.editingIndex === element.elementIndex) {
-        renderEditMode(row, element);
-      } else {
-        const elementType = String(element.type || "").toUpperCase();
-        const task = parseTaskText(rawText);
+      // タスク（チェックボックス）
+      const task = parseTaskText(rawText);
+      if (task) {
+        row.classList.add("task-row");
+        if (task.done) row.classList.add("task-done");
 
-        if (elementType === "TABLE" && Array.isArray(element.tableData) &&
-            element.tableData.length > 0) {
-          row.classList.add("table-row");
-          row.appendChild(createTableElement(element.tableData));
-        } else if (elementType === "TABLE") {
-          row.classList.add("table-row");
-          const text = document.createElement("p");
-          text.className = "paragraph-text";
-          text.textContent = "表データを取得できませんでした";
-          row.appendChild(text);
-        } else if (task) {
-          row.classList.add("task-row");
-          if (task.done) row.classList.add("task-done");
+        const todo = document.createElement("label");
+        todo.className = "todo-item";
+        if (task.done) todo.classList.add("task-checkbox-done");
 
-          const todo = document.createElement("label");
-          todo.className = "todo-item";
-          if (task.done) todo.classList.add("task-checkbox-done");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = task.done;
 
-          const checkbox = document.createElement("input");
-          checkbox.type = "checkbox";
-          checkbox.className = "task-checkbox";
-          checkbox.checked = task.done;
+        const taskContent = document.createElement("div");
+        taskContent.className = "task-content";
+        renderTaskContent(taskContent, rawText, task.done);
 
-          const taskContent = document.createElement("div");
-          taskContent.className = "task-content";
-          renderTaskContent(taskContent, rawText, task.done);
+        todo.appendChild(checkbox);
+        todo.appendChild(taskContent);
 
-          todo.appendChild(checkbox);
-          todo.appendChild(taskContent);
+        checkbox.addEventListener("change", () => {
+          saveTaskCheckbox(element, checkbox, todo, taskContent, row);
+        });
 
-          checkbox.addEventListener("change", () => {
-            saveTaskCheckbox(element, checkbox, todo, taskContent, row);
-          });
-
-          row.appendChild(todo);
-        } else {
-          if (isBlank && !headingClass) {
-            row.classList.add("empty-row");
-            const placeholder = document.createElement("span");
-            placeholder.className = "empty-placeholder";
-            placeholder.textContent = "（空欄の段落）";
-            row.appendChild(placeholder);
-          } else {
-            const text = document.createElement("p");
-            text.className = "paragraph-text";
-            text.textContent = rawText;
-            row.appendChild(text);
-          }
-        }
-
-        if (element.canEdit !== false) {
-          const actionsWrap = document.createElement("div");
-          actionsWrap.className = "row-actions";
-
-          const editButton = document.createElement("button");
-          editButton.type = "button";
-          editButton.className = "action-icon-btn edit-btn";
-          editButton.textContent = "編集";
-          editButton.addEventListener("click", (event) => {
-            event.stopPropagation();
-            startEditing(element.elementIndex);
-          });
-          actionsWrap.appendChild(editButton);
-
-          if (!isBlank && !task) {
-            const makeTileBtn = document.createElement("button");
-            makeTileBtn.type = "button";
-            makeTileBtn.className = "action-icon-btn make-heading-btn";
-            makeTileBtn.title = "この段落を新しいタイルの見出しにして分割";
-            makeTileBtn.innerHTML = `
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                <line x1="3" y1="9" x2="21" y2="9"></line>
-              </svg>
-              <span>タイル化</span>
-            `;
-            makeTileBtn.addEventListener("click", (event) => {
-              event.stopPropagation();
-              convertToTileHeading(element, row);
-            });
-            actionsWrap.appendChild(makeTileBtn);
-          }
-
-          const deleteBtn = document.createElement("button");
-          deleteBtn.type = "button";
-          deleteBtn.className = "action-icon-btn delete-btn";
-          deleteBtn.title = isBlank ? "この空行を削除" : (task ? "このタスクを削除" : "この段落を削除");
-          deleteBtn.setAttribute("aria-label", "削除");
-          deleteBtn.innerHTML = `
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="3 6 5 6 21 6"></polyline>
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-            </svg>
-          `;
-          deleteBtn.addEventListener("click", (event) => {
-            event.stopPropagation();
-            deleteParagraphElement(element, row, deleteBtn);
-          });
-          actionsWrap.appendChild(deleteBtn);
-
-          row.appendChild(actionsWrap);
-
-          row.addEventListener("dblclick", (event) => {
-            if (!event.target.closest("button")) {
-              startEditing(element.elementIndex);
-            }
-          });
-        }
+        row.appendChild(todo);
+        return row;
       }
+
+      // 空行
+      if (!rawText) {
+        row.classList.add("empty-row");
+        const placeholder = document.createElement("span");
+        placeholder.className = "empty-placeholder";
+        placeholder.textContent = "（空行）";
+        row.appendChild(placeholder);
+        return row;
+      }
+
+      // リスト判定（listType がある場合、またはテキスト先頭が記号の場合）
+      if (element.listType || isListElement(element)) {
+        row.classList.add("list");
+      }
+
+      const textEl = document.createElement("p");
+      textEl.className = "paragraph-text";
+      textEl.textContent = rawText;
+      row.appendChild(textEl);
 
       return row;
     }
