@@ -96,6 +96,10 @@ button,input,textarea{font:inherit;color:inherit}
 .morning-task.is-checked .morning-task-text{text-decoration:line-through;color:var(--muted)}
 .morning-badges{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
 .morning-badge{display:inline-block;padding:1px 6px;border:1px solid var(--line);border-radius:999px;background:var(--surface-2);font-size:11px;color:var(--muted)}
+.morning-sheet-table{width:100%;border-collapse:collapse;font-size:13px}
+.morning-sheet-table th,.morning-sheet-table td{padding:7px 8px;border:1px solid var(--line);text-align:left;vertical-align:top}
+.morning-sheet-table th{background:var(--surface-2)}
+.morning-sheet-table tr.is-checked td{color:var(--muted)}
 .muted{color:var(--muted)} .small{font-size:13px}
 .empty{color:var(--muted);font-size:14px;padding:14px;margin:0}
 .lbl{display:block;font-size:13px;font-weight:700;color:var(--muted);margin-bottom:4px}
@@ -394,7 +398,7 @@ a.linkbtn:has(.req-badge)::after{content:none}
           <div class="sec-body" id="clMorningBody" hidden>
             <div class="sec-toolbar">
               <button type="button" class="btn btn-sm" id="clMorningRefresh">🔄 更新</button>
-              <a class="btn btn-sm" id="clMorningDoc" hidden target="_blank" rel="noopener noreferrer">📄 Doc ↗</a>
+              <a class="btn btn-sm" id="clMorningSheet" hidden target="_blank" rel="noopener noreferrer">📊 Sheet ↗</a>
             </div>
             <div id="clMorningContent"><p class="empty">読み込み中…</p></div>
           </div>
@@ -798,7 +802,7 @@ let markFirstLoaded; const firstLoaded = new Promise(r => { markFirstLoaded = r;
 const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, dutyManual: false, duty: { toiletChecked: false, garbageChecked: false }, amazonBagOrder: '', bagManualOpen: false };
 const BAG_WEEK = { key: '', start: '', end: '', data: {}, unsub: null };
 const BAG_QUOTA = { bagEnabled: false, bagWeeklyCases: 0, labelEnabled: true, labelWeeklyCases: 3 };
-const MORNING = { date: null, data: null, docUrl: '', checks: {}, loading: false, collapsed: false };
+const MORNING = { date: null, data: null, sheetUrl: '', sheetId: '', checks: {}, loading: false, collapsed: false };
 function mergeRemoteChecks(st, base, remote) {
   if (!base || !remote) return [];
   const rs = normSections(remote.sections, st.date);
@@ -966,7 +970,7 @@ function renderMorning() {
   const body = $('clMorningBody');
   const content = $('clMorningContent');
   const meta = $('clMorningMeta');
-  const docLink = $('clMorningDoc');
+  const sheetLink = $('clMorningSheet');
   const collapseBtn = $('clMorningCollapse');
   const panel = $('clMorningPanel');
   const chev = $('clMorningChev');
@@ -976,10 +980,10 @@ function renderMorning() {
   body.hidden = MORNING.collapsed;
   panel.classList.toggle('is-closed', MORNING.collapsed);
   if (MORNING.collapsed) meta.textContent = MORNING.metaCollapsed || 'たたんでいます';
-  if (!body || !content || !meta || !docLink) return;
+  if (!body || !content || !meta || !sheetLink) return;
 
-  docLink.hidden = !MORNING.docUrl;
-  if (MORNING.docUrl) docLink.href = MORNING.docUrl;
+  sheetLink.hidden = !MORNING.sheetUrl;
+  if (MORNING.sheetUrl) sheetLink.href = MORNING.sheetUrl;
 
   if (MORNING.loading) {
     meta.textContent = '読み込み中…';
@@ -993,6 +997,57 @@ function renderMorning() {
   }
 
   const data = MORNING.data;
+  if (Array.isArray(data.rows)) {
+    const rawRows = data.rows;
+    const isHeader = row => Array.isArray(row) && row.join('\t') === 'カテゴリ\t部門・担当\t内容\tステータス';
+    const rows = (rawRows[0] && isHeader(rawRows[0]) ? rawRows.slice(1) : rawRows)
+      .map((row, index) => {
+        const values = Array.isArray(row) ? row : [];
+        return {
+          rowIndex: index + (isHeader(rawRows[0]) ? 2 : 2),
+          category: String(values[0] || ''),
+          assignee: String(values[1] || ''),
+          content: String(values[2] || ''),
+          status: String(values[3] || '未対応')
+        };
+      });
+    const table = h('table', { class: 'morning-sheet-table' },
+      h('thead', {}, h('tr', {},
+        h('th', {}, 'カテゴリ'),
+        h('th', {}, '部門・担当'),
+        h('th', {}, '内容'),
+        h('th', {}, 'ステータス')
+      )),
+      h('tbody', {})
+    );
+    const tbody = table.querySelector('tbody');
+    let unchecked = 0;
+    rows.forEach(row => {
+      if (!row.category && !row.assignee && !row.content && !row.status) return;
+      const key = `${String(data.id || MORNING.sheetId || MORNING.date)}_row_${row.rowIndex}`;
+      const checked = row.status === '完了' || MORNING.checks[key] === true;
+      if (!checked) unchecked++;
+      const tr = h('tr', { class: checked ? 'is-checked' : '' },
+        h('td', {}, row.category),
+        h('td', {}, row.assignee),
+        h('td', {}, row.content),
+        h('td', {}, row.status)
+      );
+      tbody.append(tr);
+    });
+    const done = rows.length - unchecked;
+    count.hidden = rows.length === 0;
+    if (rows.length) {
+      count.textContent = `✓ ${done}/${rows.length}`;
+      count.classList.toggle('is-done', unchecked === 0);
+      panel.classList.toggle('is-done', unchecked === 0);
+    }
+    MORNING.metaCollapsed = unchecked ? `未完了タスク ${unchecked}件` : '朝礼タスク完了';
+    meta.textContent = [data.title || '', MORNING.date ? `更新日：${MORNING.date}` : ''].filter(Boolean).join(' ／ ');
+    if (MORNING.collapsed) meta.textContent = MORNING.metaCollapsed;
+    content.replaceChildren(rows.length ? table : h('p', { class: 'empty' }, 'スプレッドシートにデータ行がありません'));
+    return;
+  }
   const metaDate = data.meta?.updatedAt || data.meta?.updated_at || data.meta?.date || data.meta?.lastUpdated || MORNING.date || '';
   meta.textContent = [data.title || '', metaDate ? `更新日：${metaDate}` : ''].filter(Boolean).join(' ／ ');
   const morningTasks = morningTasksInData(data);
@@ -1121,7 +1176,8 @@ async function loadMorning(date) {
   MORNING.date = date;
   MORNING.loading = true;
   MORNING.data = null;
-  MORNING.docUrl = '';
+  MORNING.sheetUrl = '';
+  MORNING.sheetId = '';
   renderMorning();
   try {
     const res = await fetch(`${MORNING_GAS_URL}?action=latest_morning&date=${encodeURIComponent(date)}`);
@@ -1129,8 +1185,15 @@ async function loadMorning(date) {
     const json = await res.json();
     if (MORNING.date !== date) return;
     if (!json?.ok) throw new Error(json?.error || '朝礼データの取得に失敗しました');
-    MORNING.data = isSameMorningDate(json.data, date) ? (json.data || null) : null;
-    MORNING.docUrl = String(json.docUrl || '');
+    const payload = json.data && typeof json.data === 'object' ? json.data : json;
+    MORNING.data = Array.isArray(payload.rows)
+      ? { ...payload, id: String(payload.sheetId || payload.id || '') }
+      : (isSameMorningDate(payload, date) ? payload : null);
+    MORNING.sheetId = String(json.sheetId || payload.sheetId || payload.id || '');
+    MORNING.sheetUrl = String(
+      json.sheetUrl || json.spreadsheetUrl || payload.sheetUrl ||
+      payload.spreadsheetUrl || json.docUrl || ''
+    );
   } catch (e) {
     console.warn('morning', e);
     if (MORNING.date === date) MORNING.data = null;
