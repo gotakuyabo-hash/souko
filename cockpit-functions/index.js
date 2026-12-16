@@ -300,6 +300,55 @@ async function getManualContent(params) {
   return { text: await getManualDocumentText(docId), docId: String(docId || "") };
 }
 
+async function appendQaToSheet(params) {
+  const spreadsheetId = String(params.spreadsheetId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  const gid = String(params.gid || params.sheet_gid || REPLY_SPREADSHEET_GID);
+  const items = Array.isArray(params.qaItems) ? params.qaItems.slice(0, 50) : [];
+  if (!spreadsheetId) throw new Error("スプレッドシートを選択してください");
+  if (!items.length) throw new Error("追記するQ&Aがありません");
+
+  const metadata = await googleApiGet(
+    "https://sheets.googleapis.com/v4/spreadsheets/" + encodeURIComponent(spreadsheetId)
+      + "?fields=sheets(properties(sheetId,title))",
+    ["https://www.googleapis.com/auth/spreadsheets"]
+  );
+  const sheets = Array.isArray(metadata.sheets) ? metadata.sheets : [];
+  const target = sheets.find(item => String(item.properties && item.properties.sheetId) === gid)
+    || sheets.find(item => item.properties && item.properties.sheetId === 0)
+    || sheets[0];
+  if (!target || !target.properties || !target.properties.title) {
+    throw new Error("追記先のシートタブを取得できませんでした");
+  }
+
+  const title = target.properties.title;
+  const now = new Date();
+  const timestamp = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0")
+  ].join("/") + " " + [
+    String(now.getHours()).padStart(2, "0"),
+    String(now.getMinutes()).padStart(2, "0")
+  ].join(":");
+  const rows = items.map(item => [
+    String(item.category || "").trim(),
+    String(item.question || "").trim(),
+    String(item.answer || "").trim(),
+    String(item.reason || "").trim(),
+    timestamp,
+    String(params.by || "担当者").trim()
+  ]);
+
+  await googleApiPost(
+    "https://sheets.googleapis.com/v4/spreadsheets/" + encodeURIComponent(spreadsheetId)
+      + "/values/" + encodeURIComponent("'" + title.replace(/'/g, "''") + "'")
+      + ":append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS",
+    ["https://www.googleapis.com/auth/spreadsheets"],
+    { majorDimension: "ROWS", values: rows }
+  );
+  return { spreadsheetId, gid: String(target.properties.sheetId), appended: rows.length };
+}
+
 async function appendQaToDoc(params) {
   const docId = String(params.docId || "").replace(/[^a-zA-Z0-9_-]/g, "");
   const items = Array.isArray(params.qaItems) ? params.qaItems.slice(0, 50) : [];
@@ -471,6 +520,8 @@ async function handleRequest(p) {
       result = await generateManualDraft(p);
     } else if (action === "get_manual_content") {
       result = await getManualContent(p);
+    } else if (action === "append_qa_to_sheet") {
+      result = await appendQaToSheet(p);
     } else if (action === "append_qa_to_doc") {
       result = await appendQaToDoc(p);
     } else if (action === "get_ai_config") {
