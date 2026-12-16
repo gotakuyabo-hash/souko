@@ -11,3 +11,12 @@ test('edited prompt templates verify localStorage writes and save on close', () 
     assert.match(source, /window\.closePromptTemplates\s*= function\(\)\s*\{/);
     assert.match(source, /if\s*\(!saveAllPromptTemplates\(\)\)\s*return;/);
 });
+
+test('restored reply drafts remain eligible for bulk sending', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../public/chat-reply.html'), 'utf8');
+
+    assert.match(
+        source,
+        /ta\.dataset\.lastSaved\s*=.*\n\s*if \(ta\.value\.trim\(\)\) ta\.dataset\.batchSendEligible = '1';/
+    );
+});
