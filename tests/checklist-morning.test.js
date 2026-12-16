@@ -29,3 +29,15 @@ test('decision and action item blocks are recognized as tasks', () => {
   assert.match(source, /morningTaskKey\(data, 'block'/);
   assert.match(source, /onchange: e => saveMorningTask\(key, e\.target\.checked\)/);
 });
+
+test('morning and meeting use Google Docs references while chat reply stays unchanged', () => {
+  const checklist = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  const meeting = fs.readFileSync(path.join(__dirname, '../public/meeting.html'), 'utf8');
+  const chatReply = fs.readFileSync(path.join(__dirname, '../public/chat-reply.html'), 'utf8');
+
+  assert.match(checklist, /docs\.google\.com\/document/);
+  assert.doesNotMatch(checklist, /MORNING\.sheetUrl = returnedUrl\.includes\('docs\.google\.com\/spreadsheets\/'/);
+  assert.match(meeting, /getQueryDocId/);
+  assert.match(meeting, /docs\.google\.com\/document\/d\//);
+  assert.match(chatReply, /chat-reply/);
+});

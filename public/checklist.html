@@ -802,7 +802,7 @@ let markFirstLoaded; const firstLoaded = new Promise(r => { markFirstLoaded = r;
 const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, dutyManual: false, duty: { toiletChecked: false, garbageChecked: false }, amazonBagOrder: '', bagManualOpen: false };
 const BAG_WEEK = { key: '', start: '', end: '', data: {}, unsub: null };
 const BAG_QUOTA = { bagEnabled: false, bagWeeklyCases: 0, labelEnabled: true, labelWeeklyCases: 3 };
-const MORNING = { date: null, data: null, sheetUrl: '', sheetId: '', checks: {}, loading: false, collapsed: false, error: '' };
+const MORNING = { date: null, data: null, sheetUrl: '', sheetId: '', checks: {}, loading: false, collapsed: false };
 function mergeRemoteChecks(st, base, remote) {
   if (!base || !remote) return [];
   const rs = normSections(remote.sections, st.date);
@@ -989,14 +989,10 @@ function renderMorning() {
     meta.textContent = '読み込み中…';
   }
   if (!MORNING.data) {
-    content.replaceChildren(h('p', { class: 'empty' }, MORNING.loading
-      ? '読み込み中…'
-      : (MORNING.error || 'この日の朝礼データはありません')));
+    content.replaceChildren(h('p', { class: 'empty' }, MORNING.loading ? '読み込み中…' : 'この日の朝礼データはありません'));
     count.hidden = true;
     panel.classList.remove('is-done');
-    if (!MORNING.loading) meta.textContent = MORNING.error
-      ? `${MORNING.date || ''}：朝礼データ取得エラー`
-      : (MORNING.date ? `${MORNING.date}：朝礼データなし` : '朝礼データなし');
+    if (!MORNING.loading) meta.textContent = MORNING.date ? `${MORNING.date}：朝礼データなし` : '朝礼データなし';
     return;
   }
 
@@ -1182,36 +1178,30 @@ async function loadMorning(date) {
   MORNING.data = null;
   MORNING.sheetUrl = '';
   MORNING.sheetId = '';
-  MORNING.error = '';
   renderMorning();
   try {
-    const morningUrl = new URL(MORNING_GAS_URL);
-    morningUrl.searchParams.set('action', 'latest_morning');
-    morningUrl.searchParams.set('date', date);
-    morningUrl.searchParams.set('_', String(Date.now()));
-    const res = await fetch(morningUrl.toString(), { cache: 'no-store' });
+    const res = await fetch(`${MORNING_GAS_URL}?action=latest_morning&date=${encodeURIComponent(date)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
     if (MORNING.date !== date) return;
     if (!json?.ok) throw new Error(json?.error || '朝礼データの取得に失敗しました');
     const payload = json.data && typeof json.data === 'object' ? json.data : json;
-    MORNING.data = payload && typeof payload === 'object'
+    MORNING.data = Array.isArray(payload.rows)
       ? { ...payload, id: String(payload.sheetId || payload.id || '') }
-      : null;
-    MORNING.sheetId = String(json.sheetId || payload.sheetId || payload.id || '');
+      : (isSameMorningDate(payload, date) ? payload : null);
+    MORNING.sheetId = String(json.docId || payload.docId || json.sheetId || payload.sheetId || payload.id || '');
     const returnedUrl = String(
-      json.sheetUrl || json.spreadsheetUrl || payload.sheetUrl ||
-      payload.spreadsheetUrl || json.docUrl || payload.docUrl || ''
+      json.docUrl || payload.docUrl || json.documentUrl || payload.documentUrl ||
+      json.sheetUrl || json.spreadsheetUrl || payload.sheetUrl || payload.spreadsheetUrl || ''
     );
-    MORNING.sheetUrl = returnedUrl.includes('docs.google.com/spreadsheets/')
+    MORNING.sheetUrl = returnedUrl.includes('docs.google.com/document/')
       ? returnedUrl
-      : '';
+      : (json.docId || payload.docId
+        ? `https://docs.google.com/document/d/${encodeURIComponent(String(json.docId || payload.docId))}/edit`
+        : '');
   } catch (e) {
     console.warn('morning', e);
-    if (MORNING.date === date) {
-      MORNING.data = null;
-      MORNING.error = String(e?.message || e || '朝礼データの取得に失敗しました');
-    }
+    if (MORNING.date === date) MORNING.data = null;
   } finally {
     if (MORNING.date === date) {
       MORNING.loading = false;
