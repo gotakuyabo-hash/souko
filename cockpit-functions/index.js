@@ -105,8 +105,11 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 
 const MANUAL_FOLDER_ID = "15M1pYLXTcmZzS_uZEIEWrFNVJ8aNbnv2";
 const MANUAL_DOC_ID = "1LtgeGZrbiQPM0Th2FW2i9ptnzaiKbBHbQx6KJwIOPHw";
+const REPLY_SPREADSHEET_ID = "1wvWizv6Oa13fn6w_bvn0CL_m87-kCUoVaIOtpv_XnlA";
+const REPLY_SPREADSHEET_GID = "0";
 const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 const GOOGLE_DOCS_SCOPE = "https://www.googleapis.com/auth/documents.readonly";
+const GOOGLE_SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly";
 
 async function googleApiGet(url, scopes) {
   const auth = new GoogleAuth({ scopes });
@@ -206,6 +209,46 @@ async function getManualDocumentText(docId) {
   return text;
 }
 
+async function getManualSpreadsheetText(spreadsheetId, gid) {
+  const id = String(spreadsheetId || REPLY_SPREADSHEET_ID).replace(/[^a-zA-Z0-9_-]/g, "");
+  const requestedGid = String(gid || REPLY_SPREADSHEET_GID);
+  if (!id) throw new Error("参照スプレッドシートを選択してください");
+
+  const cacheKey = "manual:sheet:" + id + ":" + requestedGid;
+  const cached = cacheGet(cacheKey);
+  if (cached) return cached;
+
+  const metadata = await googleApiGet(
+    "https://sheets.googleapis.com/v4/spreadsheets/" + encodeURIComponent(id)
+      + "?fields=sheets(properties(sheetId,title))",
+    [GOOGLE_SHEETS_SCOPE]
+  );
+  const sheets = Array.isArray(metadata.sheets) ? metadata.sheets : [];
+  const sheet = sheets.find(item => String(item.properties && item.properties.sheetId) === requestedGid)
+    || sheets.find(item => item.properties && item.properties.sheetId === 0)
+    || sheets[0];
+  if (!sheet || !sheet.properties || !sheet.properties.title) {
+    throw new Error("参照シートのタブを取得できませんでした");
+  }
+
+  const title = sheet.properties.title;
+  const escapedTitle = "'" + String(title).replace(/'/g, "''") + "'";
+  const valuesData = await googleApiGet(
+    "https://sheets.googleapis.com/v4/spreadsheets/" + encodeURIComponent(id)
+      + "/values/" + encodeURIComponent(escapedTitle)
+      + "?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE",
+    [GOOGLE_SHEETS_SCOPE]
+  );
+  const rows = Array.isArray(valuesData.values) ? valuesData.values : [];
+  const text = rows.map(row =>
+    row.map(cell => String(cell == null ? "" : cell).replace(/\r?\n/g, " ").trim()).join("\t")
+  ).join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 40000);
+  if (!text) throw new Error("参照スプレッドシートに本文がありません");
+
+  cachePut(cacheKey, text, 1800);
+  return text;
+}
+
 async function generateManualDraft(params) {
   const docId = String(params.doc_id || MANUAL_DOC_ID).trim();
   const question = String(params.question || "").trim();
@@ -245,7 +288,15 @@ async function googleApiPost(url, scopes, body) {
   return data;
 }
 
-async function getManualContent(docId) {
+async function getManualContent(params) {
+  if (params && params.spreadsheetId) {
+    return {
+      text: await getManualSpreadsheetText(params.spreadsheetId, params.gid),
+      spreadsheetId: String(params.spreadsheetId || ""),
+      gid: String(params.gid || REPLY_SPREADSHEET_GID)
+    };
+  }
+  const docId = typeof params === "string" ? params : params && params.docId;
   return { text: await getManualDocumentText(docId), docId: String(docId || "") };
 }
 
@@ -419,7 +470,7 @@ async function handleRequest(p) {
     } else if (action === "generate_manual_draft") {
       result = await generateManualDraft(p);
     } else if (action === "get_manual_content") {
-      result = await getManualContent(p.docId);
+      result = await getManualContent(p);
     } else if (action === "append_qa_to_doc") {
       result = await appendQaToDoc(p);
     } else if (action === "get_ai_config") {
@@ -1121,15 +1172,15 @@ async function generateAiReply(params) {
   let commonRule = String(cfg.common || "").trim();
   let externalRule = String(cfg.external || "").trim();
   let internalRule = String(cfg.internal || "").trim();
-  if (params.doc_id) {
+  if (params.sheet_id) {
     try {
-      const doc = await getManualContent(params.doc_id);
-      const docRules = extractPromptRulesFromManual(doc.text || "");
-      commonRule = docRules.common || commonRule;
-      externalRule = docRules.external || externalRule;
-      internalRule = docRules.internal || internalRule;
+      const sheet = await getManualSpreadsheetText(params.sheet_id, params.sheet_gid);
+      const sheetRules = extractPromptRulesFromManual(sheet);
+      commonRule = sheetRules.common || commonRule;
+      externalRule = sheetRules.external || externalRule;
+      internalRule = sheetRules.internal || internalRule;
     } catch (e) {
-      console.error("マニュアルの基本ルールを取得できませんでした: " + e.message);
+      console.error("参照スプレッドシートの基本ルールを取得できませんでした: " + e.message);
     }
   }
   const rules = block(commonRule + "\n" + String(internal ? internalRule : externalRule).trim());
