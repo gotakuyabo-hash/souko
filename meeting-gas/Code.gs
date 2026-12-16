@@ -60,11 +60,18 @@ function readMeetingDocument(docId) {
       var paragraph = child.asParagraph();
       var paragraphText = paragraph.getText();
       var style = paragraph.getHeading();
-      var glyph = paragraph.getGlyphType();
+      var glyph = typeof paragraph.getGlyphType === "function"
+        ? paragraph.getGlyphType()
+        : null;
       var listType = "";
 
       if (glyph === DocumentApp.GlyphType.BULLET) listType = "BULLET";
       if (glyph === DocumentApp.GlyphType.NUMBER) listType = "NUMBER";
+      if (!listType &&
+          typeof paragraph.getListId === "function" &&
+          paragraph.getListId()) {
+        listType = "BULLET";
+      }
 
       elements.push({
         elementIndex: elementIndex++,
@@ -73,7 +80,9 @@ function readMeetingDocument(docId) {
         heading: style ? String(style) : "",
         styleType: style ? String(style) : "",
         listType: listType,
-        nestingLevel: listType ? paragraph.getNestingLevel() : 0,
+        nestingLevel: listType && typeof paragraph.getNestingLevel === "function"
+          ? paragraph.getNestingLevel()
+          : 0,
         canEdit: true
       });
     } else if (type === DocumentApp.ElementType.TABLE) {
@@ -146,11 +155,19 @@ function updateHeadingBlock(docId, headingText, bodyText) {
     headingOffset++;
     var paragraph = body.insertParagraph(headingOffset, listMatch ? listMatch[2] : (numberMatch ? numberMatch[2] : text));
     if (listMatch) {
-      paragraph.setGlyphType(DocumentApp.GlyphType.BULLET);
-      if (indent > 0) paragraph.setNestingLevel(indent);
+      if (typeof paragraph.setGlyphType === "function") {
+        paragraph.setGlyphType(DocumentApp.GlyphType.BULLET);
+      }
+      if (indent > 0 && typeof paragraph.setNestingLevel === "function") {
+        paragraph.setNestingLevel(indent);
+      }
     } else if (numberMatch) {
-      paragraph.setGlyphType(DocumentApp.GlyphType.NUMBER);
-      if (indent > 0) paragraph.setNestingLevel(indent);
+      if (typeof paragraph.setGlyphType === "function") {
+        paragraph.setGlyphType(DocumentApp.GlyphType.NUMBER);
+      }
+      if (indent > 0 && typeof paragraph.setNestingLevel === "function") {
+        paragraph.setNestingLevel(indent);
+      }
     }
   });
 
