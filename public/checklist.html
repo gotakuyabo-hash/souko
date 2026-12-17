@@ -400,7 +400,7 @@ a.linkbtn:has(.req-badge)::after{content:none}
           <div class="sec-body" id="clMorningBody" hidden>
             <div class="sec-toolbar">
               <button type="button" class="btn btn-sm" id="clMorningRefresh">🔄 更新</button>
-              <a class="btn btn-sm" id="clMorningSheet" hidden target="_blank" rel="noopener noreferrer">📄 Doc ↗</a>
+              <a class="btn btn-sm" id="clMorningDoc" hidden target="_blank" rel="noopener noreferrer">📄 Doc ↗</a>
             </div>
             <div id="clMorningContent"><p class="empty">読み込み中…</p></div>
           </div>
@@ -810,7 +810,7 @@ let markFirstLoaded; const firstLoaded = new Promise(r => { markFirstLoaded = r;
 const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, dutyManual: false, duty: { toiletChecked: false, garbageChecked: false, cardboardChecked: false }, amazonBagOrder: '', bagManualOpen: false };
 const BAG_WEEK = { key: '', start: '', end: '', data: {}, unsub: null };
 const BAG_QUOTA = { bagEnabled: false, bagWeeklyCases: 0, labelEnabled: true, labelWeeklyCases: 3 };
-const MORNING = { date: null, data: null, sheetUrl: '', sheetId: '', checks: {}, loading: false, collapsed: false };
+const MORNING = { date: null, data: null, docUrl: '', docId: '', checks: {}, loading: false, collapsed: false };
 function mergeRemoteChecks(st, base, remote) {
   if (!base || !remote) return [];
   const rs = normSections(remote.sections, st.date);
@@ -1000,32 +1000,6 @@ function morningTableData(value) {
   return rows?.length ? { headers, rows } : null;
 }
 
-function morningRowLevel(row) {
-  if (!row || typeof row !== 'object') return 1;
-  const explicitKeys = ['level', 'depth', 'hierarchyLevel', 'hierarchy_level'];
-  for (const key of explicitKeys) {
-    if (row[key] !== undefined && row[key] !== null && row[key] !== '') {
-      const n = typeof row[key] === 'number' ? row[key] : parseInt(String(row[key]), 10);
-      if (Number.isFinite(n)) return Math.max(1, n);
-    }
-  }
-  const zeroBasedKeys = ['nestingLevel', 'nesting', 'nesting_level', 'indentLevel', 'indent_level', 'indent'];
-  for (const key of zeroBasedKeys) {
-    if (row[key] !== undefined && row[key] !== null && row[key] !== '') {
-      const n = typeof row[key] === 'number' ? row[key] : parseInt(String(row[key]), 10);
-      if (Number.isFinite(n)) return Math.max(1, n + 1);
-    }
-  }
-  const text = String(row.content ?? row.text ?? row.body ?? row.category ?? '');
-  const leading = text.match(/^([\s　]+)/)?.[1] || '';
-  if (leading) {
-    const asciiSpaces = (leading.match(/ /g) || []).length;
-    const fullWidthSpaces = (leading.match(/　/g) || []).length;
-    return Math.max(1, Math.floor((asciiSpaces + fullWidthSpaces * 2) / 2) + 1);
-  }
-  return 1;
-}
-
 function isMorningTaskBlock(section, block) {
   // ▼ 追加：書式ガイド行（「担当者：アクション内容 ／ 期限・備考」など）を除外
   const blockTexts = [block?.subtitle, block?.title];
@@ -1066,7 +1040,7 @@ function renderMorning() {
   const body = $('clMorningBody');
   const content = $('clMorningContent');
   const meta = $('clMorningMeta');
-  const sheetLink = $('clMorningSheet');
+  const docLink = $('clMorningDoc');
   const collapseBtn = $('clMorningCollapse');
   const panel = $('clMorningPanel');
   const chev = $('clMorningChev');
@@ -1076,10 +1050,10 @@ function renderMorning() {
   body.hidden = MORNING.collapsed;
   panel.classList.toggle('is-closed', MORNING.collapsed);
   if (MORNING.collapsed) meta.textContent = MORNING.metaCollapsed || 'たたんでいます';
-  if (!body || !content || !meta || !sheetLink) return;
+  if (!body || !content || !meta || !docLink) return;
 
-  sheetLink.hidden = !MORNING.sheetUrl;
-  if (MORNING.sheetUrl) sheetLink.href = MORNING.sheetUrl;
+  docLink.hidden = !MORNING.docUrl;
+  if (MORNING.docUrl) docLink.href = MORNING.docUrl;
 
   if (MORNING.loading) {
     meta.textContent = '読み込み中…';
@@ -1093,59 +1067,6 @@ function renderMorning() {
   }
 
   const data = MORNING.data;
-  if (Array.isArray(data.rows)) {
-    const rawRows = data.rows;
-    const isHeader = row => Array.isArray(row) && row.join('\t') === 'カテゴリ\t部門・担当\t内容\tステータス';
-    const rows = (rawRows[0] && isHeader(rawRows[0]) ? rawRows.slice(1) : rawRows)
-      .map((row, index) => {
-        const values = Array.isArray(row) ? row : null;
-        const level = morningRowLevel(row);
-        return {
-          rowIndex: index + (isHeader(rawRows[0]) ? 2 : 2),
-          level,
-          category: String(values ? values[0] : (row?.category ?? row?.text ?? row?.title ?? '') || ''),
-          assignee: String(values ? values[1] : (row?.assignee ?? row?.department ?? '') || ''),
-          content: String(values ? values[2] : (row?.content ?? row?.body ?? '') || ''),
-          status: String(values ? values[3] : (row?.status ?? '未対応') || '未対応')
-        };
-      });
-    const table = h('table', { class: 'morning-sheet-table' },
-      h('thead', {}, h('tr', {},
-        h('th', {}, 'カテゴリ'),
-        h('th', {}, '部門・担当'),
-        h('th', {}, '内容'),
-        h('th', {}, 'ステータス')
-      )),
-      h('tbody', {})
-    );
-    const tbody = table.querySelector('tbody');
-    let unchecked = 0;
-    rows.forEach(row => {
-      if (!row.category && !row.assignee && !row.content && !row.status) return;
-      const key = `${String(data.id || MORNING.sheetId || MORNING.date)}_row_${row.rowIndex}`;
-      const checked = row.status === '完了' || MORNING.checks[key] === true;
-      if (!checked) unchecked++;
-      const tr = h('tr', { class: checked ? 'is-checked' : '' },
-        h('td', { style: `padding-left:${7 + (row.level - 1) * 16}px` }, row.category),
-        h('td', {}, row.assignee),
-        h('td', {}, row.content),
-        h('td', {}, row.status)
-      );
-      tbody.append(tr);
-    });
-    const done = rows.length - unchecked;
-    count.hidden = rows.length === 0;
-    if (rows.length) {
-      count.textContent = `✓ ${done}/${rows.length}`;
-      count.classList.toggle('is-done', unchecked === 0);
-      panel.classList.toggle('is-done', unchecked === 0);
-    }
-    MORNING.metaCollapsed = unchecked ? `未完了タスク ${unchecked}件` : '朝礼タスク完了';
-    meta.textContent = [data.title || '', MORNING.date ? `更新日：${MORNING.date}` : ''].filter(Boolean).join(' ／ ');
-    if (MORNING.collapsed) meta.textContent = MORNING.metaCollapsed;
-    content.replaceChildren(rows.length ? table : h('p', { class: 'empty' }, 'スプレッドシートにデータ行がありません'));
-    return;
-  }
   const metaDate = data.meta?.updatedAt || data.meta?.updated_at || data.meta?.date || data.meta?.lastUpdated || MORNING.date || '';
   meta.textContent = [data.title || '', metaDate ? `更新日：${metaDate}` : ''].filter(Boolean).join(' ／ ');
   const morningTasks = morningTasksInData(data);
@@ -1299,8 +1220,8 @@ async function loadMorning(date) {
   MORNING.date = date;
   MORNING.loading = true;
   MORNING.data = null;
-  MORNING.sheetUrl = '';
-  MORNING.sheetId = '';
+  MORNING.docUrl = '';
+  MORNING.docId = '';
   renderMorning();
   try {
     const res = await fetch(`${MORNING_GAS_URL}?action=latest_morning&date=${encodeURIComponent(date)}`);
@@ -1309,18 +1230,15 @@ async function loadMorning(date) {
     if (MORNING.date !== date) return;
     if (!json?.ok) throw new Error(json?.error || '朝礼データの取得に失敗しました');
     const payload = json.data && typeof json.data === 'object' ? json.data : json;
-    MORNING.data = Array.isArray(payload.rows)
-      ? { ...payload, id: String(payload.sheetId || payload.id || '') }
-      : (isSameMorningDate(payload, date) ? payload : null);
-    MORNING.sheetId = String(json.docId || payload.docId || json.sheetId || payload.sheetId || payload.id || '');
+    MORNING.data = Array.isArray(payload.rows) ? null : (isSameMorningDate(payload, date) ? payload : null);
+    MORNING.docId = String(json.docId || payload.docId || payload.id || '');
     const returnedUrl = String(
-      json.docUrl || payload.docUrl || json.documentUrl || payload.documentUrl ||
-      json.sheetUrl || json.spreadsheetUrl || payload.sheetUrl || payload.spreadsheetUrl || ''
+      json.docUrl || payload.docUrl || json.documentUrl || payload.documentUrl || ''
     );
-    MORNING.sheetUrl = returnedUrl.includes('docs.google.com/document/')
+    MORNING.docUrl = returnedUrl.includes('docs.google.com/document/')
       ? returnedUrl
-      : (json.docId || payload.docId
-        ? `https://docs.google.com/document/d/${encodeURIComponent(String(json.docId || payload.docId))}/edit`
+      : (MORNING.docId
+        ? `https://docs.google.com/document/d/${encodeURIComponent(MORNING.docId)}/edit`
         : '');
   } catch (e) {
     console.warn('morning', e);

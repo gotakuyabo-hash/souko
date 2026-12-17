@@ -20,16 +20,14 @@ function loadMorningHierarchyHelpers() {
   const textMatch = source.match(/function morningItemText\(item\) \{[\s\S]*?\n\}/);
   const flattenMatch = source.match(/function flattenMorningItems\(items, baseLevel = 1, path = 'root'\) \{[\s\S]*?\n\}/);
   const tableMatch = source.match(/function morningTableData\(value\) \{[\s\S]*?\n\}/);
-  const rowLevelMatch = source.match(/function morningRowLevel\(row\) \{[\s\S]*?\n\}/);
   assert.ok(levelMatch);
   assert.ok(textMatch);
   assert.ok(flattenMatch);
   assert.ok(tableMatch);
-  assert.ok(rowLevelMatch);
 
   const context = vm.createContext({ window: {} });
   vm.runInContext(
-    `${levelMatch[0]}\n${textMatch[0]}\n${flattenMatch[0]}\n${tableMatch[0]}\n${rowLevelMatch[0]}\nwindow.helpers = { morningItemLevel, flattenMorningItems, morningTableData, morningRowLevel }`,
+    `${levelMatch[0]}\n${textMatch[0]}\n${flattenMatch[0]}\n${tableMatch[0]}\nwindow.helpers = { morningItemLevel, flattenMorningItems, morningTableData }`,
     context
   );
   return context.window.helpers;
@@ -52,13 +50,12 @@ test('decision and action item blocks are recognized as tasks', () => {
 });
 
 test('morning items load nesting levels and nested children', () => {
-  const { morningItemLevel, flattenMorningItems, morningTableData, morningRowLevel } = loadMorningHierarchyHelpers();
+  const { morningItemLevel, flattenMorningItems, morningTableData } = loadMorningHierarchyHelpers();
 
   assert.equal(morningItemLevel({ level: 2 }), 2);
   assert.equal(morningItemLevel({ nestingLevel: 0 }), 1);
   assert.equal(morningItemLevel({ nestingLevel: 2 }), 3);
   assert.equal(morningItemLevel({ heading: 'HEADING_2' }), 2);
-  assert.equal(morningRowLevel({ nestingLevel: 1 }), 2);
 
   const flattened = flattenMorningItems([
     { text: '親項目', nestingLevel: 0, children: [
@@ -88,7 +85,9 @@ test('morning and meeting use Google Docs references while chat reply stays unch
   const chatReply = fs.readFileSync(path.join(__dirname, '../public/chat-reply.html'), 'utf8');
 
   assert.match(checklist, /docs\.google\.com\/document/);
-  assert.doesNotMatch(checklist, /MORNING\.sheetUrl = returnedUrl\.includes\('docs\.google\.com\/spreadsheets\/'/);
+  assert.doesNotMatch(checklist, /Array\.isArray\(data\.rows\)/);
+  assert.doesNotMatch(checklist, /MORNING\.sheetUrl|MORNING\.sheetId/);
+  assert.doesNotMatch(checklist, /json\.sheetUrl|payload\.sheetUrl|json\.spreadsheetUrl|payload\.spreadsheetUrl/);
   assert.match(meeting, /getQueryDocId/);
   assert.match(meeting, /docs\.google\.com\/document\/d\//);
   assert.match(chatReply, /chat-reply/);
