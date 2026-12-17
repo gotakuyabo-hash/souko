@@ -1201,23 +1201,38 @@
             const checked = document.querySelectorAll(`#${activeListId()} .room-checkbox:checked`);
             if (!checked.length) return;
             const cards = Array.from(checked).map(cb => cb.closest('.burst-card')).filter(Boolean);
-            const targets = cards.map(card => ({
-                card,
-                key: card.getAttribute('data-card-key') || '',
-                roomId: card.getAttribute('data-room-id') || ''
-            })).filter(x => x.key).map(target => {
-                const textarea = document.getElementById(`reply_text_${target.key}`);
-                const files = attachStore[target.key] || [];
-                const visibleText = textarea ? textarea.value.trim() : "";
-                const eligible = textarea && textarea.dataset.batchSendEligible === '1';
-                return Object.assign(target, { textarea, text: eligible ? visibleText : "", files, eligible });
-            }).filter(x => x.eligible && (x.text || x.files.length));
+            const targets = [];
+            cards.forEach(card => {
+                const roomId = card.getAttribute('data-room-id') || '';
+                const cardKey = card.getAttribute('data-card-key') || '';
+                const keys = [];
+                card.querySelectorAll('textarea[id^="reply_text_"]').forEach(textarea => {
+                    const key = textarea.id.slice('reply_text_'.length);
+                    if (key) keys.push(key);
+                });
+                if (cardKey && !keys.includes(cardKey)) keys.push(cardKey);
+                keys.forEach(key => {
+                    const textarea = document.getElementById(`reply_text_${key}`);
+                    const files = attachStore[key] || [];
+                    const text = textarea ? textarea.value.trim() : "";
+                    if (text || files.length) targets.push({
+                        card,
+                        key,
+                        roomId,
+                        textarea,
+                        text,
+                        files
+                    });
+                });
+            });
             if (!targets.length) { showToast("送信できる下書きがありません"); return; }
             if (!confirm(`下書き ${targets.length} 件を一斉に送信しますか？\n送信後は選択したルームを対応済みにします。`)) return;
             btn.disabled = true;
             let sent = 0;
             let failed = 0;
             const failedNames = [];
+            const failedRoomIds = new Set();
+            const sentRoomIds = new Set();
             let replyRefs = {};
             try {
                 const refs = targets.map(target => {
@@ -1257,17 +1272,23 @@
                         rememberLastSent(m, finalMsg);
                         saveSendLog(m, finalMsg, 'reply');
                     }
-                    setHandled([m.roomId || target.roomId], { reopen: false, at: Math.floor(Date.now() / 1000) + 5 }).catch(e => console.error(e));
-                    markReadInCache([m.roomId || target.roomId]);
-                    removeCard(m.roomId || target.roomId);
+                    if (m.inCard && m.replyTo && m.replyTo.mid) markReplied(m.replyTo.mid);
+                    sentRoomIds.add(String(m.roomId || target.roomId));
                     sent++;
                 } catch (e) {
                     failed++;
+                    failedRoomIds.add(String(m.roomId || target.roomId));
                     const reason = (e && e.message) || String(e);
                     failedNames.push(m.roomName || target.roomName || `ルームID ${m.roomId || target.roomId}`);
                     console.error("一括送信エラー:", m.roomName, reason);
                 }
             }
+            sentRoomIds.forEach(roomId => {
+                if (failedRoomIds.has(roomId)) return;
+                setHandled([roomId], { reopen: false, at: Math.floor(Date.now() / 1000) + 5 }).catch(e => console.error(e));
+                markReadInCache([roomId]);
+                removeCard(roomId);
+            });
             btn.disabled = false;
             btn.textContent = "📤 下書きを一括送信";
             showToast(`送信完了: ${sent}件${failed ? `、失敗 ${failed}件（${failedNames.slice(0, 3).join('・')}${failedNames.length > 3 ? ' 他' : ''}）` : ""}`);
@@ -4526,6 +4547,7 @@
                     sheet_id: REPLY_SPREADSHEET_ID, sheet_gid: REPLY_SPREADSHEET_GID
                 });
                 textarea.value = toLines + (data.ai_reply || "");
+                textarea.dispatchEvent(new Event("input", { bubbles: true }));
                 logAiDraft(m, data.ai_reply || "", customPrompt, m.context || m.body || "", 'reply');
             } catch (e) {
                 alert("AI作成エラー: " + e.message);
@@ -5139,6 +5161,7 @@
             const current = bodyForCompare(textarea.value);
             if (current && !confirm("入力中の文章を、直前の送信文に置き換えますか？")) return;
             textarea.value = toLines + last.body;
+            textarea.dispatchEvent(new Event("input", { bubbles: true }));
             m.aiDraft = null;          // AI案とは別物なので、添削ログでは「AIなし」として記録
             m.reusedLastSent = true;
             const d = new Date(last.at || Date.now());
@@ -5152,6 +5175,7 @@
             if (!selectEl || !textarea || !selectEl.value) return;
             const memberName = selectEl.options[selectEl.selectedIndex].text;
             textarea.value = `[To:${selectEl.value}] ${memberName}さん\n` + textarea.value;
+            textarea.dispatchEvent(new Event("input", { bubbles: true }));
             selectEl.value = '';
             showToast(`${memberName}さんを宛先に追加しました`);
         };
