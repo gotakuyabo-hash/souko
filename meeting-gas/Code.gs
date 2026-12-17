@@ -108,33 +108,32 @@ function readMeetingDocument(docId) {
     var child = body.getChild(i);
     var type = child.getType();
 
-    if (type === DocumentApp.ElementType.PARAGRAPH) {
-      var paragraph = child.asParagraph();
-      var paragraphText = paragraph.getText();
-      var style = paragraph.getHeading();
+    if (type === DocumentApp.ElementType.PARAGRAPH ||
+        type === DocumentApp.ElementType.LIST_ITEM) {
+      var paragraph = type === DocumentApp.ElementType.LIST_ITEM
+        ? child.asListItem()
+        : child.asParagraph();
+      var rawText = paragraph.getText();
+      var paragraphText = rawText.replace(/^[\t ]+/, "");
+      var style = typeof paragraph.getHeading === "function"
+        ? paragraph.getHeading()
+        : null;
       var glyph = typeof paragraph.getGlyphType === "function"
         ? paragraph.getGlyphType()
         : null;
-      var listType = "";
-
-      if (glyph === DocumentApp.GlyphType.BULLET) listType = "BULLET";
-      if (glyph === DocumentApp.GlyphType.NUMBER) listType = "NUMBER";
-      if (!listType &&
-          typeof paragraph.getListId === "function" &&
-          paragraph.getListId()) {
-        listType = "BULLET";
-      }
+      var listType = getListType(paragraph, type, glyph);
+      var nestingLevel = listType && typeof paragraph.getNestingLevel === "function"
+        ? paragraph.getNestingLevel()
+        : getParagraphIndentLevel(paragraph, rawText);
 
       elements.push({
         elementIndex: elementIndex++,
-        type: "PARAGRAPH",
+        type: type === DocumentApp.ElementType.LIST_ITEM ? "LIST_ITEM" : "PARAGRAPH",
         text: paragraphText,
         heading: style ? String(style) : "",
         styleType: style ? String(style) : "",
         listType: listType,
-        nestingLevel: listType && typeof paragraph.getNestingLevel === "function"
-          ? paragraph.getNestingLevel()
-          : 0,
+        nestingLevel: nestingLevel,
         canEdit: true
       });
     } else if (type === DocumentApp.ElementType.TABLE) {
@@ -162,6 +161,47 @@ function readMeetingDocument(docId) {
     title: doc.getName(),
     elements: elements
   };
+}
+
+function getListType(paragraph, elementType, glyph) {
+  var glyphName = glyph ? String(glyph).toUpperCase() : "";
+  if (glyphName.indexOf("NUMBER") >= 0 ||
+      glyphName.indexOf("DECIMAL") >= 0 ||
+      glyphName.indexOf("LATIN") >= 0 ||
+      glyphName.indexOf("ROMAN") >= 0 ||
+      glyphName.indexOf("ZERO") >= 0) {
+    return "NUMBER";
+  }
+
+  if (elementType === DocumentApp.ElementType.LIST_ITEM) {
+    if (typeof paragraph.getListId === "function" && paragraph.getListId()) {
+      return glyphName ? "BULLET" : "BULLET";
+    }
+  }
+
+  if (glyph === DocumentApp.GlyphType.BULLET) return "BULLET";
+  if (glyph === DocumentApp.GlyphType.NUMBER) return "NUMBER";
+  if (typeof paragraph.getListId === "function" && paragraph.getListId()) {
+    return "BULLET";
+  }
+  return "";
+}
+
+function getParagraphIndentLevel(paragraph, rawText) {
+  var indent = 0;
+  var prefix = String(rawText || "").match(/^[\t ]*/)[0];
+  indent += (prefix.match(/\t/g) || []).length;
+
+  var twoSpaces = prefix.replace(/\t/g, "").match(/ {2}/g);
+  indent += twoSpaces ? twoSpaces.length : 0;
+
+  if (typeof paragraph.getIndentStart === "function") {
+    var indentStart = Number(paragraph.getIndentStart()) || 0;
+    if (indentStart > 0) {
+      indent = Math.max(indent, Math.round(indentStart / 36));
+    }
+  }
+  return indent;
 }
 
 function updateHeadingBlock(docId, headingText, bodyText) {
@@ -198,28 +238,39 @@ function updateHeadingBlock(docId, headingText, bodyText) {
   var lines = String(bodyText || "").replace(/\r/g, "").split("\n");
   var headingOffset = headingIndex;
   lines.forEach(function (line) {
+    var prefix = line.match(/^[\t ]*/)[0];
     var text = line.replace(/^[\t ]+/, "");
-    var indent = (line.match(/^[\t ]*/)[0].match(/\t/g) || []).length +
-      Math.floor((line.match(/^[\t ]*/)[0].match(/  /g) || []).length);
+    var indent = (prefix.match(/\t/g) || []).length +
+      (prefix.replace(/\t/g, "").match(/ {2}/g) || []).length;
     var listMatch = text.match(/^([\-*•])\s*(.*)$/);
     var numberMatch = text.match(/^(\d+[.)])\s*(.*)$/);
 
     headingOffset++;
-    var paragraph = body.insertParagraph(headingOffset, listMatch ? listMatch[2] : (numberMatch ? numberMatch[2] : text));
     if (listMatch) {
-      if (typeof paragraph.setGlyphType === "function") {
-        paragraph.setGlyphType(DocumentApp.GlyphType.BULLET);
+      var bullet = body.insertListItem(headingOffset, listMatch[2]);
+      if (typeof bullet.setNestingLevel === "function" && indent > 0) {
+        bullet.setNestingLevel(indent);
       }
-      if (indent > 0 && typeof paragraph.setNestingLevel === "function") {
-        paragraph.setNestingLevel(indent);
+      if (typeof bullet.setGlyphType === "function") {
+        bullet.setGlyphType(DocumentApp.GlyphType.BULLET);
       }
     } else if (numberMatch) {
-      if (typeof paragraph.setGlyphType === "function") {
-        paragraph.setGlyphType(DocumentApp.GlyphType.NUMBER);
+      var numbered = body.insertListItem(headingOffset, numberMatch[2]);
+      if (typeof numbered.setNestingLevel === "function" && indent > 0) {
+        numbered.setNestingLevel(indent);
       }
-      if (indent > 0 && typeof paragraph.setNestingLevel === "function") {
-        paragraph.setNestingLevel(indent);
+      if (typeof numbered.setGlyphType === "function") {
+        numbered.setGlyphType(DocumentApp.GlyphType.NUMBER);
       }
+    } else {
+      var paragraph = body.insertParagraph(headingOffset, text);
+      if (indent > 0 && typeof paragraph.setIndentStart === "function") {
+        paragraph.setIndentStart(indent * 36);
+      }
+      /*
+       * Plain indented lines are stored as paragraphs.  The indentation is
+       * read back in getParagraphIndentLevel(), so the frontend can render it.
+       */
     }
   });
 
