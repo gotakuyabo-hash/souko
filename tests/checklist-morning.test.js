@@ -14,6 +14,23 @@ function loadIsSameMorningDate() {
   return context.window.isSameMorningDate;
 }
 
+function loadMorningHierarchyHelpers() {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  const levelMatch = source.match(/function morningItemLevel\(item\) \{[\s\S]*?\n\}/);
+  const textMatch = source.match(/function morningItemText\(item\) \{[\s\S]*?\n\}/);
+  const flattenMatch = source.match(/function flattenMorningItems\(items, baseLevel = 1, path = 'root'\) \{[\s\S]*?\n\}/);
+  assert.ok(levelMatch);
+  assert.ok(textMatch);
+  assert.ok(flattenMatch);
+
+  const context = vm.createContext({ window: {} });
+  vm.runInContext(
+    `${levelMatch[0]}\n${textMatch[0]}\n${flattenMatch[0]}\nwindow.helpers = { morningItemLevel, flattenMorningItems }`,
+    context
+  );
+  return context.window.helpers;
+}
+
 test('morning data accepts 朝礼_YYYYMMDD filename format', () => {
   const isSameMorningDate = loadIsSameMorningDate();
 
@@ -28,6 +45,27 @@ test('decision and action item blocks are recognized as tasks', () => {
   assert.match(source, /アクション(?:アイテム)?/);
   assert.match(source, /morningTaskKey\(data, 'block'/);
   assert.match(source, /onchange: e => saveMorningTask\(key, e\.target\.checked\)/);
+});
+
+test('morning items load nesting levels and nested children', () => {
+  const { morningItemLevel, flattenMorningItems } = loadMorningHierarchyHelpers();
+
+  assert.equal(morningItemLevel({ level: 2 }), 2);
+  assert.equal(morningItemLevel({ nestingLevel: 0 }), 1);
+  assert.equal(morningItemLevel({ nestingLevel: 2 }), 3);
+
+  const flattened = flattenMorningItems([
+    { text: '親項目', nestingLevel: 0, children: [
+      { content: '子項目', nestingLevel: 1 },
+      { text: '孫項目', children: [{ body: '孫の子項目' }] }
+    ] }
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(flattened.map(({ text, level }) => ({ text, level })))), [
+    { text: '親項目', level: 1 },
+    { text: '子項目', level: 2 },
+    { text: '孫項目', level: 2 },
+    { text: '孫の子項目', level: 3 }
+  ]);
 });
 
 test('morning and meeting use Google Docs references while chat reply stays unchanged', () => {
@@ -46,5 +84,5 @@ test('meeting document rows use compact spacing', () => {
   const meeting = fs.readFileSync(path.join(__dirname, '../public/meeting.html'), 'utf8');
   assert.match(meeting, /\.paragraph-text \{[\s\S]*?line-height:\s*1\.45;/);
   assert.match(meeting, /\.tile-body \{[\s\S]*?gap:\s*4px;/);
-  assert.match(meeting, /\.tile-body \.paragraph-row \{[\s\S]*?padding:\s*5px 105px 5px 12px;/);
+  assert.match(meeting, /\.tile-body \.paragraph-row \{[\s\S]*?padding:\s*10px 105px 10px 12px;/);
 });

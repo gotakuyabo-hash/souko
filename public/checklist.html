@@ -925,9 +925,51 @@ async function loadTemplate(date) {
 }
 
 function morningItemLevel(item) {
-  const raw = typeof item === 'object' && item ? item.level : null;
-  const n = typeof raw === 'number' ? raw : parseInt(String(raw || 1), 10);
-  return Number.isFinite(n) ? Math.max(1, n) : 1;
+  if (!item || typeof item !== 'object') return 1;
+  const oneBasedKeys = ['level', 'depth', 'hierarchyLevel', 'hierarchy_level'];
+  for (const key of oneBasedKeys) {
+    if (item[key] !== undefined && item[key] !== null && item[key] !== '') {
+      const n = typeof item[key] === 'number' ? item[key] : parseInt(String(item[key]), 10);
+      if (Number.isFinite(n)) return Math.max(1, n);
+    }
+  }
+  const zeroBasedKeys = ['nestingLevel', 'nesting', 'nesting_level', 'indentLevel', 'indent_level', 'indent'];
+  for (const key of zeroBasedKeys) {
+    if (item[key] !== undefined && item[key] !== null && item[key] !== '') {
+      const n = typeof item[key] === 'number' ? item[key] : parseInt(String(item[key]), 10);
+      if (Number.isFinite(n)) return Math.max(1, n + 1);
+    }
+  }
+  return 1;
+}
+
+function morningItemText(item) {
+  if (typeof item === 'string') return item;
+  if (!item || typeof item !== 'object') return '';
+  return item.text ?? item.content ?? item.body ?? item.title ?? item.name ?? '';
+}
+
+function flattenMorningItems(items, baseLevel = 1, path = 'root') {
+  const flattened = [];
+  (Array.isArray(items) ? items : []).forEach((item, index) => {
+    const itemPath = `${path}_${index}`;
+    if (typeof item === 'string') {
+      const text = item.trim();
+      if (text) flattened.push({ item, text, level: baseLevel, path: itemPath });
+    } else if (item && typeof item === 'object') {
+      const text = morningItemText(item);
+      const level = ['level', 'depth', 'hierarchyLevel', 'hierarchy_level', 'nestingLevel', 'nesting', 'nesting_level', 'indentLevel', 'indent_level', 'indent']
+        .some(key => item[key] !== undefined && item[key] !== null && item[key] !== '')
+        ? morningItemLevel(item)
+        : baseLevel;
+      if (String(text).trim()) flattened.push({ item, text: String(text), level, path: itemPath });
+      const children = item.children ?? item.subitems ?? item.subItems ?? item.nested ?? item.items;
+      if (Array.isArray(children)) {
+        flattened.push(...flattenMorningItems(children, level + 1, itemPath));
+      }
+    }
+  });
+  return flattened;
 }
 
 function isMorningTaskBlock(section, block) {
@@ -950,16 +992,16 @@ function morningTasksInData(data) {
   const tasks = [];
   if (!data) return tasks;
   (Array.isArray(data.sections) ? data.sections : []).forEach((section, sectionIndex) => {
-    (Array.isArray(section?.tasks) ? section.tasks : []).forEach((task, taskIndex) => {
-      const taskId = String(task?.id ?? taskIndex);
+    flattenMorningItems(section?.tasks).forEach(({ item: task, path }) => {
+      const taskId = String(task?.id ?? path);
       tasks.push({ key: `${String(data.id || MORNING.date || '')}_${taskId}`, task });
     });
     (Array.isArray(section?.blocks) ? section.blocks : []).forEach((block, blockIndex) => {
       if (!isMorningTaskBlock(section, block)) return;
-      (Array.isArray(block?.items) ? block.items : []).forEach((item, itemIndex) => {
-        const text = typeof item === 'string' ? item : (item?.text ?? '');
+      flattenMorningItems(block?.items).forEach(({ item, path }) => {
+        const text = morningItemText(item);
         if (!String(text).trim()) return;
-        tasks.push({ key: morningTaskKey(data, 'block', `${sectionIndex}_${blockIndex}_${itemIndex}`), task: item });
+        tasks.push({ key: morningTaskKey(data, 'block', `${sectionIndex}_${blockIndex}_${path}`), task: item });
       });
     });
   });
@@ -1074,17 +1116,15 @@ function renderMorning() {
       if (block?.subtitle) sectionNode.append(h('h4', { class: 'morning-subtitle' }, block.subtitle));
       const taskBlock = isMorningTaskBlock(section, block);
       const list = h('ul', { class: taskBlock ? 'morning-tasks' : 'morning-items' });
-      for (const [itemIndex, item] of (Array.isArray(block?.items) ? block.items : []).entries()) {
-        const text = typeof item === 'string' ? item : (item?.text ?? '');
-        if (!String(text).trim()) continue;
-        const level = typeof item === 'string' ? 1 : morningItemLevel(item);
+      for (const { item, text: itemText, level, path } of flattenMorningItems(block?.items)) {
+        if (!String(itemText).trim()) continue;
         if (taskBlock) {
-          const key = morningTaskKey(data, 'block', `${sectionIndex}_${blockIndex}_${itemIndex}`);
+          const key = morningTaskKey(data, 'block', `${sectionIndex}_${blockIndex}_${path}`);
           const checked = MORNING.checks[key] === true;
           const label = h('span', {
             class: 'morning-task-text',
             style: `padding-left:${(level - 1) * 16}px`
-          }, String(text));
+          }, String(itemText));
           const badges = h('span', { class: 'morning-badges' });
           if (typeof item === 'object' && item?.assignee) badges.append(h('span', { class: 'morning-badge' }, `担当：${item.assignee}`));
           if (typeof item === 'object' && item?.limit) badges.append(h('span', { class: 'morning-badge' }, `期限：${item.limit}`));
@@ -1097,20 +1137,23 @@ function renderMorning() {
             }),
             label));
         } else {
-          list.append(h('li', { class: 'morning-item', style: `padding-left:${(level - 1) * 16}px` }, String(text)));
+          list.append(h('li', { class: 'morning-item', style: `padding-left:${(level - 1) * 16}px` }, String(itemText)));
         }
       }
       if (list.childElementCount) sectionNode.append(list);
     }
 
-    const tasks = Array.isArray(section?.tasks) ? section.tasks : [];
+    const tasks = flattenMorningItems(section?.tasks);
     if (tasks.length) {
       const taskList = h('ul', { class: 'morning-tasks' });
-      for (const [index, task] of tasks.entries()) {
-        const taskId = String(task?.id ?? index);
+      for (const { item: task, text: taskText, level, path } of tasks) {
+        const taskId = String(task?.id ?? path);
         const key = `${String(data.id || MORNING.date || '')}_${taskId}`;
         const checked = MORNING.checks[key] === true;
-        const label = h('span', { class: 'morning-task-text' }, String(task?.text || '（内容なし）'));
+        const label = h('span', {
+          class: 'morning-task-text',
+          style: `padding-left:${(level - 1) * 16}px`
+        }, String(taskText || '（内容なし）'));
         const badges = h('span', { class: 'morning-badges' });
         if (task?.assignee) badges.append(h('span', { class: 'morning-badge' }, `担当：${task.assignee}`));
         if (task?.limit) badges.append(h('span', { class: 'morning-badge' }, `期限：${task.limit}`));
