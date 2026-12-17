@@ -28,3 +28,11 @@ test('bulk sending validates reply targets and reports failed room names', () =>
     assert.match(source, /replyRefs\[refKey\]\.error/);
     assert.match(source, /failedNames\.push/);
 });
+
+test('bulk sending collects reply drafts from every textarea in a selected card', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../public/chat-reply.html'), 'utf8');
+
+    assert.match(source, /card\.querySelectorAll\('textarea\[id\^="reply_text_"\]'\)/);
+    assert.match(source, /if \(text \|\| files\.length\) targets\.push/);
+    assert.match(source, /markReplied\(m\.replyTo\.mid\)/);
+});
