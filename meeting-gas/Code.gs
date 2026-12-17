@@ -36,6 +36,18 @@ function handleRequest(params, request) {
       return jsonResponse({ ok: true, data: readMeetingDocument(docId) });
     }
 
+    if (action === "latest_morning") {
+      var date = String(params.date || "").trim();
+      var matched = findLatestMorningDocument(date);
+      if (!matched) throw new Error("朝礼データが見つかりません");
+      var data = readMeetingDocument(matched.id);
+      data.id = matched.id;
+      data.docId = matched.id;
+      data.docUrl = "https://docs.google.com/document/d/" + matched.id + "/edit";
+      data.meta = { date: date };
+      return jsonResponse({ ok: true, data: data, docId: matched.id, docUrl: data.docUrl });
+    }
+
     if (action === "updateBlock") {
       if (!docId) throw new Error("docId is required");
       var headingText = String(params.headingText || "");
@@ -73,6 +85,17 @@ function listMeetingDocuments(type) {
     return b.title.localeCompare(a.title, "ja");
   });
   return docs;
+}
+
+function findLatestMorningDocument(date) {
+  var compactDate = String(date || "").replace(/-/g, "");
+  var docs = listMeetingDocuments("morning");
+  var exact = docs.find(function (doc) {
+    var title = String(doc.title || "");
+    return title.indexOf(compactDate) >= 0 ||
+      title.indexOf(String(date || "")) >= 0;
+  });
+  return exact || docs[0] || null;
 }
 
 function readMeetingDocument(docId) {
