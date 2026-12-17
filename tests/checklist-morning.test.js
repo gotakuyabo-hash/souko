@@ -96,7 +96,7 @@ test('morning document elements preserve heading and list indentation', () => {
   assert.match(checklist, /headingLevel/);
   assert.match(meeting, /function getElementNestingLevel\(element\)/);
   assert.match(meeting, /\["leftIndent", "indentStart"\]/);
-  assert.match(meeting, /row\.style\.marginLeft = `\$\{nesting \* 20\}px`/);
+  assert.match(meeting, /\.tile-body \.paragraph-row\[data-nesting-level="1"\] \{ margin-left:20px; \}/);
   assert.match(meetingGas, /action === "latest_morning"/);
   assert.match(meetingGas, /findLatestMorningDocument/);
   assert.match(meetingGas, /ElementType\.LIST_ITEM/);
