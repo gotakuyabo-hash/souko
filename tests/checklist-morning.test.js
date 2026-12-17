@@ -87,11 +87,11 @@ test('morning document elements preserve heading and list indentation', () => {
   assert.match(checklist, /Array\.isArray\(data\.elements\)/);
   assert.match(checklist, /cache: 'no-store'/);
   assert.match(checklist, /element\.nestingLevel \?\? element\.nesting/);
-  assert.match(checklist, /\.morning-list-item\[data-level="1"\]::before\{content:"◦"\}/);
-  assert.match(checklist, /'data-level': String\(Math\.max\(0, Math\.min\(level, 3\)\)\)/);
-  assert.match(checklist, /'data-level': String\(Math\.max\(0, Math\.min\(headingLevel - 1, 3\)\)\)/);
+  assert.match(checklist, /\.morning-list-item\[data-level="1"\]\{padding-left:16px !important\}/);
+  assert.match(checklist, /\.morning-list-item\[data-level="2"\]\{padding-left:32px !important\}/);
+  assert.match(checklist, /function morningLevelProps\(level\)/);
+  assert.match(checklist, /'data-level': String\(value\)/);
   assert.match(checklist, /if \(isNumbered\)/);
-  assert.match(checklist, /level = 1;/);
   assert.match(checklist, /Math\.min\(morningElementLevel\([\s\S]*?\) - 1, 8\)/);
   assert.match(checklist, /headingLevel/);
   assert.match(meeting, /function getElementNestingLevel\(element\)/);
