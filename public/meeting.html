@@ -1726,13 +1726,67 @@
       if (!element) return false;
       if (getHeadingClass(element)) return true;
 
-      const text = String(element.text || "").trim();
+      const text = getElementText(element).trim();
       if (!text) return false;
 
       if (/^#{1,6}\s+\S/.test(text)) return true;
       if (/^【[^】]+】/.test(text) && !/^[□☑☐☒]/.test(text)) return true;
 
       return false;
+    }
+
+    function getElementText(element) {
+      if (!element) return "";
+
+      const candidates = [
+        element.text,
+        element.content,
+        element.body,
+        element.value
+      ];
+
+      for (const candidate of candidates) {
+        if (typeof candidate === "string" && candidate.trim()) {
+          return candidate;
+        }
+        if (Array.isArray(candidate)) {
+          const text = candidate
+            .map((item) => typeof item === "string"
+              ? item
+              : getElementText(item))
+            .filter((item) => String(item || "").trim())
+            .join("\n");
+          if (text.trim()) return text;
+        }
+        if (candidate && typeof candidate === "object") {
+          const text = getElementText(candidate);
+          if (text.trim()) return text;
+        }
+      }
+
+      if (String(element.type || "").toUpperCase() === "TABLE" &&
+          Array.isArray(element.tableData)) {
+        return element.tableData
+          .map((row) => Array.isArray(row) ? row.join(" | ") : String(row || ""))
+          .join("\n");
+      }
+
+      return "";
+    }
+
+    function hasTileContent(element) {
+      if (!element) return false;
+
+      const type = String(element.type || "").toUpperCase();
+      if (type === "TABLE") {
+        return Array.isArray(element.tableData) &&
+          element.tableData.some((row) =>
+            Array.isArray(row) && row.some((cell) => String(cell ?? "").trim())
+          );
+      }
+
+      const text = getElementText(element).trim();
+      return Boolean(text);
     }
 
     function groupElementsByHeading(elements) {
@@ -2458,7 +2512,7 @@
       row.dataset.nestingLevel = String(Math.max(0, Math.min(nesting, 9)));
       if (nesting > 0) row.style.marginLeft = `${nesting * 20}px`;
 
-      const rawText = String(element.text ?? element.content ?? element.body ?? "");
+      const rawText = getElementText(element);
       const elementType = String(element.type || "").toUpperCase();
 
       // テーブル
@@ -2537,7 +2591,18 @@
       }
 
       const fragment = document.createDocumentFragment();
-      const groups = groupElementsByHeading(state.elements);
+      const groups = groupElementsByHeading(state.elements).filter((group) =>
+        group.elements.some((element) => hasTileContent(element))
+      );
+
+      if (groups.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = "表示できる段落がありません";
+        elements.documentContent.appendChild(empty);
+        return;
+      }
+
       const hasHeading = groups.some((group) => group.headingElement);
 
       if (hasHeading) {
@@ -3049,8 +3114,10 @@
                 canEdit: false
               };
             }
+            const normalizedText = getElementText(element);
             return {
               ...element,
+              text: normalizedText,
               elementIndex: element.elementIndex ?? index,
               canEdit: false
             };
