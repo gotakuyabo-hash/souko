@@ -65,6 +65,24 @@ test('weekday garbage schedule and special exceptions', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(garbageItems('2026-01-08'))), ['燃やせるごみ', 'ビン']);
 });
 
+test('cardboard collection runs on Monday and Thursday', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  const cardboardMatch = source.match(/function cardboardCollection\(date\) \{[\s\S]*?\n\}/);
+  const parseDate = 'function parseDate(s) { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); }';
+  const fmtD = 'function fmtD(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }';
+  assert.ok(cardboardMatch);
+
+  const context = vm.createContext({ window: {} });
+  vm.runInContext(
+    `${parseDate}\n${fmtD}\n${cardboardMatch[0]}\nwindow.cardboardCollection = cardboardCollection`,
+    context
+  );
+
+  assert.equal(context.window.cardboardCollection('2026-12-14'), '2026-12-14');
+  assert.equal(context.window.cardboardCollection('2026-12-17'), '2026-12-17');
+  assert.equal(context.window.cardboardCollection('2026-12-15'), null);
+});
+
 test('upcoming garbage notice includes tomorrow and day after tomorrow', () => {
   const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
   const extract = re => {

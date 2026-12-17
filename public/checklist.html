@@ -629,6 +629,12 @@ function upcomingGarbageItems(date) {
   });
 }
 
+function cardboardCollection(date) {
+  const d = parseDate(date);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.getDay() === 1 || d.getDay() === 4 ? fmtD(d) : null;
+}
+
 const SHIPSHEET_URL = "https://souko-2de57.firebaseapp.com/shopeesheet.html";
 const SELLER_COLLECTION = 'deliverySellers';
 
@@ -801,7 +807,7 @@ class Saver {
 }
 
 let markFirstLoaded; const firstLoaded = new Promise(r => { markFirstLoaded = r; });
-const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, dutyManual: false, duty: { toiletChecked: false, garbageChecked: false }, amazonBagOrder: '', bagManualOpen: false };
+const CL = { date: null, state: null, edit: false, unsub: null, pendingRemote: null, collapsed: {}, written: [], lateRemote: null, dutyManual: false, duty: { toiletChecked: false, garbageChecked: false, cardboardChecked: false }, amazonBagOrder: '', bagManualOpen: false };
 const BAG_WEEK = { key: '', start: '', end: '', data: {}, unsub: null };
 const BAG_QUOTA = { bagEnabled: false, bagWeeklyCases: 0, labelEnabled: true, labelWeeklyCases: 3 };
 const MORNING = { date: null, data: null, sheetUrl: '', sheetId: '', checks: {}, loading: false, collapsed: false };
@@ -1738,7 +1744,7 @@ function clLoad(date) {
   CL.dutyManual = false;
   CL.amazonBagOrder = '';
   CL.bagManualOpen = false;
-  CL.duty = { toiletChecked: false, garbageChecked: false };
+  CL.duty = { toiletChecked: false, garbageChecked: false, cardboardChecked: false };
   loadMorning(date);
   watchBagWeek(date);
   CL.saver.reset(null);
@@ -1749,7 +1755,11 @@ function clLoad(date) {
       const d = snap.data();
       CL.amazonBagOrder = amazonBagOrderText(d);
       MORNING.checks = d.morningChecks && typeof d.morningChecks === 'object' ? { ...d.morningChecks } : {};
-      CL.duty = { toiletChecked: !!d.toiletChecked, garbageChecked: !!d.garbageChecked };
+      CL.duty = {
+        toiletChecked: !!d.toiletChecked,
+        garbageChecked: !!d.garbageChecked,
+        cardboardChecked: !!d.cardboardChecked
+      };
       renderDutyBox();
       renderMorning();
       if (CL.state && d.updatedBy === CLIENT_ID && CL.written.includes(JSON.stringify(normSections(d.sections, date)))) {
@@ -2139,13 +2149,21 @@ function renderDutyBox() {
   const upcoming = upcomingGarbageItems(CL.date);
   const tomorrowItems = upcoming[0]?.items || [];
   const dayAfterTomorrowItems = upcoming[1]?.items || [];
+  const tomorrowDate = CL.date ? fmtD(addDays(parseDate(CL.date), 1)) : '';
+  const todayCardboardDate = CL.date ? cardboardCollection(CL.date) : null;
+  const tomorrowCardboardDate = cardboardCollection(tomorrowDate);
+  const cardboardDate = todayCardboardDate || tomorrowCardboardDate;
+  const cardboardLabel = todayCardboardDate
+    ? 'ダンボール回収'
+    : '明日のダンボール回収';
   let tomorrowAssignee = '';
-  if (CL.date) {
-    const tomorrowDate = fmtD(addDays(parseDate(CL.date), 1));
-    tomorrowAssignee = toiletAssignee(tomorrowDate);
-  }
-  const total = tomorrowItems.length ? 2 : 1;
-  const done = (CL.duty.toiletChecked ? 1 : 0) + (tomorrowItems.length && CL.duty.garbageChecked ? 1 : 0);
+  if (tomorrowDate) tomorrowAssignee = toiletAssignee(tomorrowDate);
+  let total = tomorrowItems.length ? 2 : 1;
+  if (cardboardDate) total++;
+  const done =
+    (CL.duty.toiletChecked ? 1 : 0) +
+    (tomorrowItems.length && CL.duty.garbageChecked ? 1 : 0) +
+    (cardboardDate && CL.duty.cardboardChecked ? 1 : 0);
   const allDone = done === total;
 
   if (!CL.dutyManual) {
@@ -2187,6 +2205,15 @@ function renderDutyBox() {
       }),
       h('span', { class: 'check-title' }, `明日のごみ出し：${tomorrowItems.join('・')}`)));
   }
+  if (cardboardDate) {
+    body.append(h('label', { class: 'check' + (CL.duty.cardboardChecked ? ' is-on' : '') },
+      h('input', {
+        type: 'checkbox',
+        checked: !!CL.duty.cardboardChecked,
+        onchange: e => saveDutyCheck('cardboardChecked', e.target.checked)
+      }),
+      h('span', { class: 'check-title' }, cardboardLabel)));
+  }
   body.append(h('div', { class: 'bullet' }, h('span', { class: 'dot' }, '・'), h('span', { class: 'small muted' }, `明後日の収集：${dayAfterTomorrowItems.length ? dayAfterTomorrowItems.join('・') : 'なし'}`)));
   box.replaceChildren(head, body);
   $('clOpenAllBtn').textContent = anyClosed() ? 'すべて開く' : 'すべてたたむ';
@@ -2203,6 +2230,11 @@ function updateProgress() {
     if (tomorrowItems.length) {
       total++;
       if (CL.duty.garbageChecked) done++;
+    }
+    const tomorrowDate = fmtD(addDays(parseDate(CL.date), 1));
+    if (cardboardCollection(CL.date) || cardboardCollection(tomorrowDate)) {
+      total++;
+      if (CL.duty.cardboardChecked) done++;
     }
   }
   $('clProgressText').textContent = `${done} / ${total}`;
