@@ -122,9 +122,13 @@ function readMeetingDocument(docId) {
         ? paragraph.getGlyphType()
         : null;
       var listType = getListType(paragraph, type, glyph);
-      var nestingLevel = listType && typeof paragraph.getNestingLevel === "function"
+      var indentLevel = getParagraphIndentLevel(paragraph, rawText);
+      var isListItem = type === DocumentApp.ElementType.LIST_ITEM;
+      var nestingMethodAvailable = isListItem &&
+        typeof paragraph.getNestingLevel === "function";
+      var nestingLevel = nestingMethodAvailable
         ? paragraph.getNestingLevel()
-        : getParagraphIndentLevel(paragraph, rawText);
+        : (isListItem ? 0 : indentLevel);
       nestingLevel = Math.max(0, Number(nestingLevel) || 0);
 
       elements.push({
@@ -137,6 +141,12 @@ function readMeetingDocument(docId) {
         nestingLevel: nestingLevel,
         indentLevel: nestingLevel,
         level: nestingLevel + 1,
+        indentStart: typeof paragraph.getIndentStart === "function"
+          ? Number(paragraph.getIndentStart()) || 0
+          : 0,
+        leftIndent: typeof paragraph.getLeftIndent === "function"
+          ? Number(paragraph.getLeftIndent()) || 0
+          : 0,
         canEdit: true
       });
     } else if (type === DocumentApp.ElementType.TABLE) {

@@ -86,6 +86,7 @@ test('morning document elements preserve heading and list indentation', () => {
   assert.match(checklist, /Array\.isArray\(data\.elements\)/);
   assert.match(checklist, /element\.nestingLevel \?\? element\.nesting/);
   assert.match(checklist, /padding-left:\$\{level \* 16\}px/);
+  assert.match(checklist, /Math\.min\(morningElementLevel\([\s\S]*?\) - 1, 8\)/);
   assert.match(checklist, /headingLevel/);
   assert.match(meetingGas, /action === "latest_morning"/);
   assert.match(meetingGas, /findLatestMorningDocument/);
