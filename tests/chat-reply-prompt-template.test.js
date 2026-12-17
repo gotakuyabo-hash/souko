@@ -20,3 +20,11 @@ test('restored reply drafts remain eligible for bulk sending', () => {
         /ta\.dataset\.lastSaved\s*=.*\n\s*if \(ta\.value\.trim\(\)\) ta\.dataset\.batchSendEligible = '1';/
     );
 });
+
+test('bulk sending validates reply targets and reports failed room names', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../public/chat-reply.html'), 'utf8');
+
+    assert.match(source, /callApi\("get_reply_refs"/);
+    assert.match(source, /replyRefs\[refKey\]\.error/);
+    assert.match(source, /failedNames\.push/);
+});

@@ -1217,13 +1217,30 @@
             btn.disabled = true;
             let sent = 0;
             let failed = 0;
+            const failedNames = [];
+            let replyRefs = {};
+            try {
+                const refs = targets.map(target => {
+                    const m = window.messageStore[target.key] || {};
+                    return { room_id: m.roomId || target.roomId, message_id: m.replyTo && m.replyTo.mid || '' };
+                }).filter(ref => ref.room_id && ref.message_id);
+                if (refs.length) {
+                    const data = await callApi("get_reply_refs", { refs }, { timeoutMs: 45000 });
+                    replyRefs = data.refs || {};
+                }
+            } catch (e) {
+                console.warn("一括送信前の返信先確認に失敗:", e);
+            }
             for (let i = 0; i < targets.length; i++) {
                 const target = targets[i];
                 const m = window.messageStore[target.key] || {};
                 let finalMsg = target.text;
                 const rpBox = document.getElementById(`rp_${target.key}`);
                 if (rpBox && rpBox.checked && m.replyTo && m.replyTo.mid) {
-                    finalMsg = `[rp aid=${m.replyTo.aid} to=${m.roomId}-${m.replyTo.mid}]${m.replyTo.name}さん\n` + finalMsg;
+                    const refKey = `${m.roomId || target.roomId}-${m.replyTo.mid}`;
+                    if (Object.prototype.hasOwnProperty.call(replyRefs, refKey) && !replyRefs[refKey].error) {
+                        finalMsg = `[rp aid=${m.replyTo.aid} to=${m.roomId}-${m.replyTo.mid}]${m.replyTo.name}さん\n` + finalMsg;
+                    }
                 }
                 btn.textContent = `送信中…（${i + 1}/${targets.length}）`;
                 try {
@@ -1246,12 +1263,14 @@
                     sent++;
                 } catch (e) {
                     failed++;
-                    console.error("一括送信エラー:", m.roomName, e);
+                    const reason = (e && e.message) || String(e);
+                    failedNames.push(m.roomName || target.roomName || `ルームID ${m.roomId || target.roomId}`);
+                    console.error("一括送信エラー:", m.roomName, reason);
                 }
             }
             btn.disabled = false;
             btn.textContent = "📤 下書きを一括送信";
-            showToast(`送信完了: ${sent}件${failed ? `、失敗 ${failed}件` : ""}`);
+            showToast(`送信完了: ${sent}件${failed ? `、失敗 ${failed}件（${failedNames.slice(0, 3).join('・')}${failedNames.length > 3 ? ' 他' : ''}）` : ""}`);
             refreshCurrentView(true);
         };
 
@@ -5164,7 +5183,17 @@
 
             const rpBox = document.getElementById(`rp_${key}`);
             if (rpBox && rpBox.checked && m.replyTo && m.replyTo.mid) {
-                finalMsg = `[rp aid=${m.replyTo.aid} to=${m.roomId}-${m.replyTo.mid}]${m.replyTo.name}さん\n` + finalMsg;
+                try {
+                    const data = await callApi("get_reply_refs", {
+                        refs: [{ room_id: m.roomId, message_id: m.replyTo.mid }]
+                    }, { timeoutMs: 45000 });
+                    const ref = (data.refs || {})[`${m.roomId}-${m.replyTo.mid}`];
+                    if (ref && !ref.error) {
+                        finalMsg = `[rp aid=${m.replyTo.aid} to=${m.roomId}-${m.replyTo.mid}]${m.replyTo.name}さん\n` + finalMsg;
+                    }
+                } catch (e) {
+                    console.warn("返信先の確認に失敗したため、本文のみで送信します:", e);
+                }
             }
             const preview = textarea.value.trim();
             const fileNote = files.length ? `\n\n📎 添付 ${files.length}件：${files.map(f => f.name).join('、').slice(0, 80)}` : '';
