@@ -111,6 +111,18 @@ test('morning document elements preserve heading and list indentation', () => {
   assert.doesNotMatch(meetingGas, /level:\s*nestingLevel\s*\+\s*1/);
 });
 
+test('morning loading timeout remains active through JSON parsing', () => {
+  const checklist = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  const loadMatch = checklist.match(/async function loadMorning\(date\) \{[\s\S]*?\n\}/);
+
+  assert.ok(loadMatch);
+  assert.match(loadMatch[0], /let timeoutId = null/);
+  assert.match(loadMatch[0], /timeoutId = setTimeout/);
+  assert.match(loadMatch[0], /const json = await res\.json\(\)/);
+  assert.match(loadMatch[0], /finally \{[\s\S]*if \(timeoutId\) clearTimeout\(timeoutId\)/);
+  assert.doesNotMatch(loadMatch[0], /const res = await fetch\([^;]+\);\n\s*clearTimeout\(timeoutId\)/);
+});
+
 test('morning and meeting use Google Docs references while chat reply stays unchanged', () => {
   const checklist = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
   const meeting = fs.readFileSync(path.join(__dirname, '../public/meeting.html'), 'utf8');
