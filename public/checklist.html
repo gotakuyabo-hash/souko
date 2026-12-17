@@ -928,6 +928,13 @@ async function loadTemplate(date) {
 
 function morningItemLevel(item) {
   if (!item || typeof item !== 'object') return 1;
+  const heading = String(
+    item.heading ?? item.styleType ?? item.namedStyleType ?? item.paragraphStyle ?? ''
+  ).toUpperCase();
+  if (/HEADING_?1|HEADING 1|TITLE/.test(heading)) return 1;
+  if (/HEADING_?2|HEADING 2/.test(heading)) return 2;
+  if (/HEADING_?3|HEADING 3/.test(heading)) return 3;
+
   const oneBasedKeys = ['level', 'depth', 'hierarchyLevel', 'hierarchy_level'];
   for (const key of oneBasedKeys) {
     if (item[key] !== undefined && item[key] !== null && item[key] !== '') {
@@ -960,7 +967,7 @@ function flattenMorningItems(items, baseLevel = 1, path = 'root') {
       if (text) flattened.push({ item, text, level: baseLevel, path: itemPath });
     } else if (item && typeof item === 'object') {
       const text = morningItemText(item);
-      const level = ['level', 'depth', 'hierarchyLevel', 'hierarchy_level', 'nestingLevel', 'nesting', 'nesting_level', 'indentLevel', 'indent_level', 'indent']
+      const level = ['level', 'depth', 'hierarchyLevel', 'hierarchy_level', 'nestingLevel', 'nesting', 'nesting_level', 'indentLevel', 'indent_level', 'indent', 'heading', 'styleType', 'namedStyleType', 'paragraphStyle']
         .some(key => item[key] !== undefined && item[key] !== null && item[key] !== '')
         ? morningItemLevel(item)
         : baseLevel;
@@ -985,6 +992,32 @@ function morningTableData(value) {
   const rowsValue = Array.isArray(value.rows) ? value.rows : (Array.isArray(value.body) ? value.body : null);
   const rows = rowsValue?.filter(row => Array.isArray(row) && row.some(cell => String(cell ?? '').trim()));
   return rows?.length ? { headers, rows } : null;
+}
+
+function morningRowLevel(row) {
+  if (!row || typeof row !== 'object') return 1;
+  const explicitKeys = ['level', 'depth', 'hierarchyLevel', 'hierarchy_level'];
+  for (const key of explicitKeys) {
+    if (row[key] !== undefined && row[key] !== null && row[key] !== '') {
+      const n = typeof row[key] === 'number' ? row[key] : parseInt(String(row[key]), 10);
+      if (Number.isFinite(n)) return Math.max(1, n);
+    }
+  }
+  const zeroBasedKeys = ['nestingLevel', 'nesting', 'nesting_level', 'indentLevel', 'indent_level', 'indent'];
+  for (const key of zeroBasedKeys) {
+    if (row[key] !== undefined && row[key] !== null && row[key] !== '') {
+      const n = typeof row[key] === 'number' ? row[key] : parseInt(String(row[key]), 10);
+      if (Number.isFinite(n)) return Math.max(1, n + 1);
+    }
+  }
+  const text = String(row.content ?? row.text ?? row.body ?? row.category ?? '');
+  const leading = text.match(/^([\s　]+)/)?.[1] || '';
+  if (leading) {
+    const asciiSpaces = (leading.match(/ /g) || []).length;
+    const fullWidthSpaces = (leading.match(/　/g) || []).length;
+    return Math.max(1, Math.floor((asciiSpaces + fullWidthSpaces * 2) / 2) + 1);
+  }
+  return 1;
 }
 
 function isMorningTaskBlock(section, block) {
@@ -1059,13 +1092,15 @@ function renderMorning() {
     const isHeader = row => Array.isArray(row) && row.join('\t') === 'カテゴリ\t部門・担当\t内容\tステータス';
     const rows = (rawRows[0] && isHeader(rawRows[0]) ? rawRows.slice(1) : rawRows)
       .map((row, index) => {
-        const values = Array.isArray(row) ? row : [];
+        const values = Array.isArray(row) ? row : null;
+        const level = morningRowLevel(row);
         return {
           rowIndex: index + (isHeader(rawRows[0]) ? 2 : 2),
-          category: String(values[0] || ''),
-          assignee: String(values[1] || ''),
-          content: String(values[2] || ''),
-          status: String(values[3] || '未対応')
+          level,
+          category: String(values ? values[0] : (row?.category ?? row?.text ?? row?.title ?? '') || ''),
+          assignee: String(values ? values[1] : (row?.assignee ?? row?.department ?? '') || ''),
+          content: String(values ? values[2] : (row?.content ?? row?.body ?? '') || ''),
+          status: String(values ? values[3] : (row?.status ?? '未対応') || '未対応')
         };
       });
     const table = h('table', { class: 'morning-sheet-table' },
@@ -1085,7 +1120,7 @@ function renderMorning() {
       const checked = row.status === '完了' || MORNING.checks[key] === true;
       if (!checked) unchecked++;
       const tr = h('tr', { class: checked ? 'is-checked' : '' },
-        h('td', {}, row.category),
+        h('td', { style: `padding-left:${7 + (row.level - 1) * 16}px` }, row.category),
         h('td', {}, row.assignee),
         h('td', {}, row.content),
         h('td', {}, row.status)
