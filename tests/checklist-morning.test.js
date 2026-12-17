@@ -81,12 +81,19 @@ test('morning items load nesting levels and nested children', () => {
 
 test('morning document elements preserve heading and list indentation', () => {
   const checklist = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
+  const meeting = fs.readFileSync(path.join(__dirname, '../public/meeting.html'), 'utf8');
   const meetingGas = fs.readFileSync(path.join(__dirname, '../meeting-gas/Code.gs'), 'utf8');
 
   assert.match(checklist, /Array\.isArray\(data\.elements\)/);
   assert.match(checklist, /element\.nestingLevel \?\? element\.nesting/);
-  assert.match(checklist, /padding-left:\$\{level \* 16\}px/);
+  assert.match(checklist, /\.morning-list-item\[data-level="1"\]::before\{content:"◦"\}/);
+  assert.match(checklist, /'data-level': String\(Math\.max\(0, Math\.min\(level, 3\)\)\)/);
+  assert.match(checklist, /'data-level': String\(Math\.max\(0, Math\.min\(headingLevel - 1, 3\)\)\)/);
+  assert.match(checklist, /Math\.min\(morningElementLevel\([\s\S]*?\) - 1, 8\)/);
   assert.match(checklist, /headingLevel/);
+  assert.match(meeting, /function getElementNestingLevel\(element\)/);
+  assert.match(meeting, /\["leftIndent", "indentStart"\]/);
+  assert.match(meeting, /row\.style\.marginLeft = `\$\{nesting \* 20\}px`/);
   assert.match(meetingGas, /action === "latest_morning"/);
   assert.match(meetingGas, /findLatestMorningDocument/);
   assert.match(meetingGas, /ElementType\.LIST_ITEM/);
