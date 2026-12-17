@@ -135,8 +135,6 @@ function readMeetingDocument(docId) {
         styleType: style ? String(style) : "",
         listType: listType,
         nestingLevel: nestingLevel,
-        indentLevel: nestingLevel,
-        level: nestingLevel + 1,
         canEdit: true
       });
     } else if (type === DocumentApp.ElementType.TABLE) {

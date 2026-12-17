@@ -92,6 +92,9 @@ test('morning document elements preserve heading and list indentation', () => {
   assert.match(meetingGas, /ElementType\.LIST_ITEM/);
   assert.match(meetingGas, /insertListItem/);
   assert.match(meetingGas, /getParagraphIndentLevel/);
+  assert.match(meetingGas, /nestingLevel:\s*nestingLevel/);
+  assert.doesNotMatch(meetingGas, /indentLevel:\s*nestingLevel/);
+  assert.doesNotMatch(meetingGas, /level:\s*nestingLevel\s*\+\s*1/);
 });
 
 test('morning and meeting use Google Docs references while chat reply stays unchanged', () => {
