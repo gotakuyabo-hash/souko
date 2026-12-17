@@ -139,14 +139,6 @@ function readMeetingDocument(docId) {
         styleType: style ? String(style) : "",
         listType: listType,
         nestingLevel: nestingLevel,
-        indentLevel: nestingLevel,
-        level: nestingLevel + 1,
-        indentStart: typeof paragraph.getIndentStart === "function"
-          ? Number(paragraph.getIndentStart()) || 0
-          : 0,
-        leftIndent: typeof paragraph.getLeftIndent === "function"
-          ? Number(paragraph.getLeftIndent()) || 0
-          : 0,
         canEdit: true
       });
     } else if (type === DocumentApp.ElementType.TABLE) {
