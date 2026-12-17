@@ -1375,19 +1375,35 @@ function isSameMorningDate(data, targetDate) {
 }
 
 async function loadMorning(date) {
+  console.log('【1. loadMorning 開始】 date:', date);
   MORNING.date = date;
   MORNING.loading = true;
   MORNING.data = null;
   MORNING.docUrl = '';
   MORNING.docId = '';
   renderMorning();
+
   try {
     const morningUrl = `${MORNING_GAS_URL}?action=latest_morning&date=${encodeURIComponent(date)}&_=${Date.now()}`;
-    const res = await fetch(morningUrl, { cache: 'no-store' });
+    console.log('【2. fetch直前】 URL:', morningUrl);
+
+    // タイムアウト（10秒）付きのfetchにして、無限に固まるのを防ぐ
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+    const res = await fetch(morningUrl, { cache: 'no-store', signal: controller.signal });
+    clearTimeout(timeoutId);
+
+    console.log('【3. fetch成功】 status:', res.status);
+    
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
+    
+    console.log('【4. JSONパース成功】 json:', json);
+
     if (MORNING.date !== date) return;
     if (!json?.ok) throw new Error(json?.error || '朝礼データの取得に失敗しました');
+
     const payload = json.data && typeof json.data === 'object' ? json.data : json;
     MORNING.data = Array.isArray(payload.rows)
       ? null
@@ -1401,14 +1417,17 @@ async function loadMorning(date) {
       : (MORNING.docId
         ? `https://docs.google.com/document/d/${encodeURIComponent(MORNING.docId)}/edit`
         : '');
- } catch (e) {
-    // ★ ここで何が起きているかを詳細にコンソールに出す
-    console.error('【朝礼データ取得エラー詳細】', e);
-    console.error('アクセスしようとしたURL:', morningUrl);
-    
+
+  } catch (e) {
+    console.error('❌ 【loadMorning 失敗】 エラー内容:', e);
     if (MORNING.date === date) MORNING.data = null;
+  } finally {
+    console.log('【5. loadMorning 終了 (finally)】');
+    if (MORNING.date === date) {
+      MORNING.loading = false;
+      renderMorning();
+    }
   }
-  
 }
 
 async function saveMorningTask(key, checked) {
