@@ -86,7 +86,9 @@ test('morning document elements preserve heading and list indentation', () => {
 
   assert.match(checklist, /Array\.isArray\(data\.elements\)/);
   assert.match(checklist, /element\.nestingLevel \?\? element\.nesting/);
-  assert.match(checklist, /padding-left:\$\{level \* 16\}px/);
+  assert.match(checklist, /\.morning-list-item\[data-level="1"\]::before\{content:"◦"\}/);
+  assert.match(checklist, /'data-level': String\(Math\.max\(0, Math\.min\(level, 3\)\)\)/);
+  assert.match(checklist, /'data-level': String\(Math\.max\(0, Math\.min\(headingLevel - 1, 3\)\)\)/);
   assert.match(checklist, /Math\.min\(morningElementLevel\([\s\S]*?\) - 1, 8\)/);
   assert.match(checklist, /headingLevel/);
   assert.match(meeting, /function getElementNestingLevel\(element\)/);
