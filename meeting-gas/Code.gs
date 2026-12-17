@@ -125,6 +125,7 @@ function readMeetingDocument(docId) {
       var nestingLevel = listType && typeof paragraph.getNestingLevel === "function"
         ? paragraph.getNestingLevel()
         : getParagraphIndentLevel(paragraph, rawText);
+      nestingLevel = Math.max(0, Number(nestingLevel) || 0);
 
       elements.push({
         elementIndex: elementIndex++,
@@ -134,6 +135,8 @@ function readMeetingDocument(docId) {
         styleType: style ? String(style) : "",
         listType: listType,
         nestingLevel: nestingLevel,
+        indentLevel: nestingLevel,
+        level: nestingLevel + 1,
         canEdit: true
       });
     } else if (type === DocumentApp.ElementType.TABLE) {
@@ -199,6 +202,12 @@ function getParagraphIndentLevel(paragraph, rawText) {
     var indentStart = Number(paragraph.getIndentStart()) || 0;
     if (indentStart > 0) {
       indent = Math.max(indent, Math.round(indentStart / 36));
+    }
+  }
+  if (typeof paragraph.getLeftIndent === "function") {
+    var leftIndent = Number(paragraph.getLeftIndent()) || 0;
+    if (leftIndent > 0) {
+      indent = Math.max(indent, Math.round(leftIndent / 36));
     }
   }
   return indent;
