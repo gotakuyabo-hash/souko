@@ -85,6 +85,7 @@ test('morning document elements preserve heading and list indentation', () => {
   const meetingGas = fs.readFileSync(path.join(__dirname, '../meeting-gas/Code.gs'), 'utf8');
 
   assert.match(checklist, /Array\.isArray\(data\.elements\)/);
+  assert.match(checklist, /cache: 'no-store'/);
   assert.match(checklist, /element\.nestingLevel \?\? element\.nesting/);
   assert.match(checklist, /\.morning-list-item\[data-level="1"\]::before\{content:"◦"\}/);
   assert.match(checklist, /'data-level': String\(Math\.max\(0, Math\.min\(level, 3\)\)\)/);
