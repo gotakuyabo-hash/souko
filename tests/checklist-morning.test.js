@@ -19,13 +19,15 @@ function loadMorningHierarchyHelpers() {
   const levelMatch = source.match(/function morningItemLevel\(item\) \{[\s\S]*?\n\}/);
   const textMatch = source.match(/function morningItemText\(item\) \{[\s\S]*?\n\}/);
   const flattenMatch = source.match(/function flattenMorningItems\(items, baseLevel = 1, path = 'root'\) \{[\s\S]*?\n\}/);
+  const tableMatch = source.match(/function morningTableData\(value\) \{[\s\S]*?\n\}/);
   assert.ok(levelMatch);
   assert.ok(textMatch);
   assert.ok(flattenMatch);
+  assert.ok(tableMatch);
 
   const context = vm.createContext({ window: {} });
   vm.runInContext(
-    `${levelMatch[0]}\n${textMatch[0]}\n${flattenMatch[0]}\nwindow.helpers = { morningItemLevel, flattenMorningItems }`,
+    `${levelMatch[0]}\n${textMatch[0]}\n${flattenMatch[0]}\n${tableMatch[0]}\nwindow.helpers = { morningItemLevel, flattenMorningItems, morningTableData }`,
     context
   );
   return context.window.helpers;
@@ -48,7 +50,7 @@ test('decision and action item blocks are recognized as tasks', () => {
 });
 
 test('morning items load nesting levels and nested children', () => {
-  const { morningItemLevel, flattenMorningItems } = loadMorningHierarchyHelpers();
+  const { morningItemLevel, flattenMorningItems, morningTableData } = loadMorningHierarchyHelpers();
 
   assert.equal(morningItemLevel({ level: 2 }), 2);
   assert.equal(morningItemLevel({ nestingLevel: 0 }), 1);
@@ -66,6 +68,14 @@ test('morning items load nesting levels and nested children', () => {
     { text: '孫項目', level: 2 },
     { text: '孫の子項目', level: 3 }
   ]);
+
+  assert.deepEqual(JSON.parse(JSON.stringify(morningTableData({
+    headers: ['項目', '担当'],
+    rows: [['安全確認', '現場']]
+  }))), {
+    headers: ['項目', '担当'],
+    rows: [['安全確認', '現場']]
+  });
 });
 
 test('morning and meeting use Google Docs references while chat reply stays unchanged', () => {

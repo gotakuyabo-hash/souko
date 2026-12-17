@@ -83,8 +83,8 @@ button,input,textarea{font:inherit;color:inherit}
 .morning-panel{margin:0}
 .morning-section{margin:0 0 14px}
 .morning-section:last-child{margin-bottom:0}
-.morning-section-title{margin:0 0 8px;font-size:14px}
-.morning-subtitle{margin:10px 0 5px;font-size:13px;color:var(--muted)}
+.morning-section-title{margin:0 0 8px;padding-bottom:6px;border-bottom:2px solid var(--primary);font-size:15px;color:var(--ink)}
+.morning-subtitle{margin:10px 0 5px;padding-left:7px;border-left:3px solid var(--line);font-size:13px;font-weight:700;color:var(--ink)}
 .morning-items{margin:0;padding:0;list-style:none}
 .morning-item{display:flex;align-items:flex-start;gap:7px;margin:4px 0;font-size:13px;line-height:1.55}
 .morning-item:before{content:'・';flex:none}
@@ -100,6 +100,8 @@ button,input,textarea{font:inherit;color:inherit}
 .morning-sheet-table th,.morning-sheet-table td{padding:7px 8px;border:1px solid var(--line);text-align:left;vertical-align:top}
 .morning-sheet-table th{background:var(--surface-2)}
 .morning-sheet-table tr.is-checked td{color:var(--muted)}
+.morning-table-wrap{overflow-x:auto;margin:8px 0}
+.morning-table-wrap .morning-sheet-table{min-width:520px}
 .muted{color:var(--muted)} .small{font-size:13px}
 .empty{color:var(--muted);font-size:14px;padding:14px;margin:0}
 .lbl{display:block;font-size:13px;font-weight:700;color:var(--muted);margin-bottom:4px}
@@ -972,6 +974,19 @@ function flattenMorningItems(items, baseLevel = 1, path = 'root') {
   return flattened;
 }
 
+function morningTableData(value) {
+  if (!value) return null;
+  if (Array.isArray(value)) {
+    const rows = value.filter(row => Array.isArray(row) && row.some(cell => String(cell ?? '').trim()));
+    return rows.length ? { headers: null, rows } : null;
+  }
+  if (typeof value !== 'object') return null;
+  const headers = Array.isArray(value.headers) ? value.headers : null;
+  const rowsValue = Array.isArray(value.rows) ? value.rows : (Array.isArray(value.body) ? value.body : null);
+  const rows = rowsValue?.filter(row => Array.isArray(row) && row.some(cell => String(cell ?? '').trim()));
+  return rows?.length ? { headers, rows } : null;
+}
+
 function isMorningTaskBlock(section, block) {
   // ▼ 追加：書式ガイド行（「担当者：アクション内容 ／ 期限・備考」など）を除外
   const blockTexts = [block?.subtitle, block?.title];
@@ -1113,7 +1128,19 @@ function renderMorning() {
     if (section?.title) sectionNode.append(h('h3', { class: 'morning-section-title' }, section.title));
 
     for (const [blockIndex, block] of (Array.isArray(section?.blocks) ? section.blocks : []).entries()) {
+      if (block?.title && block.title !== block?.subtitle) sectionNode.append(h('h4', { class: 'morning-subtitle' }, block.title));
       if (block?.subtitle) sectionNode.append(h('h4', { class: 'morning-subtitle' }, block.subtitle));
+      const blockTable = morningTableData(block?.table ?? block?.rows);
+      if (blockTable) {
+        const table = h('table', { class: 'morning-sheet-table' });
+        if (blockTable.headers) {
+          table.append(h('thead', {}, h('tr', {}, ...blockTable.headers.map(header => h('th', {}, String(header ?? ''))))));
+        }
+        const tbody = h('tbody', {});
+        blockTable.rows.forEach(row => tbody.append(h('tr', {}, ...row.map(cell => h('td', {}, String(cell ?? ''))))));
+        table.append(tbody);
+        sectionNode.append(h('div', { class: 'morning-table-wrap' }, table));
+      }
       const taskBlock = isMorningTaskBlock(section, block);
       const list = h('ul', { class: taskBlock ? 'morning-tasks' : 'morning-items' });
       for (const { item, text: itemText, level, path } of flattenMorningItems(block?.items)) {
@@ -1141,6 +1168,18 @@ function renderMorning() {
         }
       }
       if (list.childElementCount) sectionNode.append(list);
+    }
+
+    const sectionTable = morningTableData(section?.table ?? section?.rows);
+    if (sectionTable) {
+      const table = h('table', { class: 'morning-sheet-table' });
+      if (sectionTable.headers) {
+        table.append(h('thead', {}, h('tr', {}, ...sectionTable.headers.map(header => h('th', {}, String(header ?? ''))))));
+      }
+      const tbody = h('tbody', {});
+      sectionTable.rows.forEach(row => tbody.append(h('tr', {}, ...row.map(cell => h('td', {}, String(cell ?? ''))))));
+      table.append(tbody);
+      sectionNode.append(h('div', { class: 'morning-table-wrap' }, table));
     }
 
     const tasks = flattenMorningItems(section?.tasks);
