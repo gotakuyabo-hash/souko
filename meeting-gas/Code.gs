@@ -129,6 +129,9 @@ function readMeetingDocument(docId) {
       var nestingLevel = nestingMethodAvailable
         ? paragraph.getNestingLevel()
         : (isListItem ? 0 : indentLevel);
+      if (isListItem) {
+        nestingLevel = Math.max(Number(nestingLevel) || 0, indentLevel);
+      }
       nestingLevel = Math.max(0, Number(nestingLevel) || 0);
 
       elements.push({

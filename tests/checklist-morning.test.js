@@ -17,17 +17,19 @@ function loadIsSameMorningDate() {
 function loadMorningHierarchyHelpers() {
   const source = fs.readFileSync(path.join(__dirname, '../public/checklist.html'), 'utf8');
   const levelMatch = source.match(/function morningItemLevel\(item\) \{[\s\S]*?\n\}/);
+  const elementLevelMatch = source.match(/function morningElementLevel\(element\) \{[\s\S]*?\n\}/);
   const textMatch = source.match(/function morningItemText\(item\) \{[\s\S]*?\n\}/);
   const flattenMatch = source.match(/function flattenMorningItems\(items, baseLevel = 1, path = 'root'\) \{[\s\S]*?\n\}/);
   const tableMatch = source.match(/function morningTableData\(value\) \{[\s\S]*?\n\}/);
   assert.ok(levelMatch);
+  assert.ok(elementLevelMatch);
   assert.ok(textMatch);
   assert.ok(flattenMatch);
   assert.ok(tableMatch);
 
   const context = vm.createContext({ window: {} });
   vm.runInContext(
-    `${levelMatch[0]}\n${textMatch[0]}\n${flattenMatch[0]}\n${tableMatch[0]}\nwindow.helpers = { morningItemLevel, flattenMorningItems, morningTableData }`,
+    `${levelMatch[0]}\n${elementLevelMatch[0]}\n${textMatch[0]}\n${flattenMatch[0]}\n${tableMatch[0]}\nwindow.helpers = { morningItemLevel, morningElementLevel, flattenMorningItems, morningTableData }`,
     context
   );
   return context.window.helpers;
@@ -50,12 +52,14 @@ test('decision and action item blocks are recognized as tasks', () => {
 });
 
 test('morning items load nesting levels and nested children', () => {
-  const { morningItemLevel, flattenMorningItems, morningTableData } = loadMorningHierarchyHelpers();
+  const { morningItemLevel, morningElementLevel, flattenMorningItems, morningTableData } = loadMorningHierarchyHelpers();
 
   assert.equal(morningItemLevel({ level: 2 }), 2);
   assert.equal(morningItemLevel({ nestingLevel: 0 }), 1);
   assert.equal(morningItemLevel({ nestingLevel: 2 }), 3);
   assert.equal(morningItemLevel({ heading: 'HEADING_2' }), 2);
+  assert.equal(morningElementLevel({ nestingLevel: 0, level: 0 }), 1);
+  assert.equal(morningElementLevel({ nestingLevel: 1, level: 0 }), 2);
 
   const flattened = flattenMorningItems([
     { text: '親項目', nestingLevel: 0, children: [
