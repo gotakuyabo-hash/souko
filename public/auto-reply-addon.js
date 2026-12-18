@@ -4,11 +4,13 @@
   const STORE_NAME = "pairs";
   const PAIR_URL = "/auto_reply_reference_pairs.json";
   let memoryPairs = [];
-  let initialized = false;
+  let initPromise = null;
   let lastMatches = {};
   let lastHistory = {};
   const RECENT_HISTORY_LIMIT = 50;
   const RELATED_HISTORY_LIMIT = 20;
+  const MESSAGE_CHAR_LIMIT = 300;      // 履歴1件あたりの最大文字数
+  const REFERENCE_CHAR_LIMIT = 12000;  // AIに渡す参照情報全体の最大文字数
 
   function openDb() {
     return new Promise((resolve, reject) => {
@@ -43,19 +45,25 @@
       const store = tx.objectStore(STORE_NAME);
       pairs.forEach(p => store.put(normalizePair(p)));
       tx.oncomplete = () => { db.close(); resolve(); };
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => { db.close(); reject(tx.error); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
     });
+  }
+
+  function makeId() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return "id-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
   }
 
   function normalizePair(p) {
     return {
-      id: p.id != null ? String(p.id) : (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
+      id: p.id != null ? String(p.id) : makeId(),
       date: p.date || "",
       category: p.category || "その他取引先・個別",
       room_id: p.room_id != null ? String(p.room_id) : "",
       room_name: p.room_name || "",
       judgment: p.judgment === "軽い修正" ? "軽い修正" : "そのまま",
-      edit_rate: Number(p.edit_rate || 0),
+      edit_rate: Number(p.edit_rate) || 0,
       intent_hint: p.intent_hint || "",
       incoming_context: p.incoming_context || "",
       incoming_latest: p.incoming_latest || p.incoming_context || "",
@@ -63,25 +71,41 @@
     };
   }
 
-  async function init() {
-    if (initialized) return memoryPairs;
-    initialized = true;
-    try {
-      const cached = await readAll();
-      if (cached.length) {
-        memoryPairs = cached;
-      } else {
-        const res = await fetch(PAIR_URL, { cache: "no-cache" });
-        if (!res.ok) throw new Error("参照データの取得に失敗しました");
-        const data = await res.json();
-        const pairs = Array.isArray(data) ? data.map(normalizePair) : [];
-        memoryPairs = pairs;
-        await writeMany(pairs);
-      }
-    } catch (e) {
-      if (!memoryPairs.length) console.warn("過去履歴参照の初期化:", e.message);
+  // サーバーのJSONを取得し、IDが同じものは上書き・新しいものは追加する
+  // （画面で保存した事例やインポートした事例は消さない）
+  async function syncFromServer() {
+    const res = await fetch(PAIR_URL, { cache: "no-cache" });
+    if (!res.ok) throw new Error("参照データの取得に失敗しました");
+    const data = await res.json();
+    const pairs = Array.isArray(data) ? data.map(normalizePair) : [];
+    const byId = new Map(memoryPairs.map(p => [String(p.id), p]));
+    pairs.forEach(p => byId.set(String(p.id), p));
+    memoryPairs = Array.from(byId.values());
+    try { await writeMany(pairs); } catch (e) { console.warn("IndexedDBへの保存に失敗:", e.message); }
+    return pairs.length;
+  }
+
+  function init() {
+    if (!initPromise) {
+      initPromise = (async () => {
+        let cached = [];
+        try { cached = await readAll(); } catch (e) { console.warn("IndexedDBの読み込みに失敗:", e.message); }
+        if (cached.length) {
+          memoryPairs = cached;
+          // 保存済みデータですぐ使えるようにし、サーバーの最新JSONは裏で取り込む
+          syncFromServer().catch(e => console.warn("参照データの更新に失敗:", e.message));
+          return memoryPairs;
+        }
+        try {
+          await syncFromServer();
+        } catch (e) {
+          console.warn("過去履歴参照の初期化:", e.message);
+          initPromise = null; // 次回また取得を試す
+        }
+        return memoryPairs;
+      })();
     }
-    return memoryPairs;
+    return initPromise;
   }
 
   async function addPair(pair) {
@@ -125,9 +149,18 @@
 
   function tokenize(text) {
     const s = String(text || "").toLowerCase();
-    const words = s.match(/[a-z0-9]+|[\u30a0-\u30ff\u3040-\u309f\u4e00-\u9faf]+/g) || [];
-    const stop = new Set(["です", "ます", "いた", "して", "した", "する", "の", "に", "を", "は", "が", "と", "で"]);
-    return new Set(words.join(" ").split(/\s+/).filter(w => w && !stop.has(w)));
+    const stop = new Set(["です", "ます", "いた", "して", "した", "する", "ださ", "くだ", "さい", "いま", "まし", "ござ", "ざい"]);
+    const out = new Set();
+    (s.match(/[a-z0-9]+/g) || []).forEach(w => out.add(w));
+    // 日本語は空白で区切られないため、2文字ずつ（bigram）に分けて比較する
+    (s.match(/[\u3005\u30a0-\u30ff\u3040-\u309f\u4e00-\u9faf]+/g) || []).forEach(run => {
+      if (run.length === 1) return;
+      for (let i = 0; i < run.length - 1; i++) {
+        const bg = run.slice(i, i + 2);
+        if (!stop.has(bg)) out.add(bg);
+      }
+    });
+    return out;
   }
 
   function jaccard(a, b) {
@@ -137,7 +170,7 @@
     return same / new Set([...a, ...b]).size;
   }
 
-function findSimilarPairs(params) {
+  function findSimilarPairs(params) {
     const roomId = String(params.roomId || "");
     const roomName = String(params.roomName || "");
     const category = detectCategory(roomName);
@@ -151,16 +184,17 @@ function findSimilarPairs(params) {
       if (roomId && String(pair.room_id) === roomId) score += 10;
       if (pair.category === category) score += 3;
 
-      // ↓ ここを .toLower() から .toLowerCase() に修正しました
       const hay = [pair.incoming_latest, pair.incoming_context, pair.intent_hint].filter(Boolean).join("\n").toLowerCase();
 
       business.forEach(k => {
         if (queryLower.includes(k) && hay.includes(k)) score += 1.5;
       });
-      score += jaccard(queryTokens, tokenize(hay)) * 6;
+      const sim = jaccard(queryTokens, tokenize(hay));
+      score += sim * 6;
+      const relevant = score > 0;
       if (pair.judgment === "そのまま" || Number(pair.edit_rate) === 0) score += 2;
-      return { pair, score };
-    }).sort((a, b) => b.score - a.score).slice(0, 5).filter(x => x.score > 0);
+      return { pair, score, relevant };
+    }).filter(x => x.relevant).sort((a, b) => b.score - a.score).slice(0, 5);
   }
 
   function buildFewShot(matches) {
@@ -188,7 +222,7 @@ function findSimilarPairs(params) {
       const date = m.send_time
         ? new Date(Number(m.send_time) * 1000).toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
         : "";
-      return `${date ? `[${date}] ` : ""}${name ? name + ": " : ""}${body}`.slice(0, 500);
+      return `${date ? `[${date}] ` : ""}${name ? name + ": " : ""}${body}`.slice(0, MESSAGE_CHAR_LIMIT);
     }).filter(Boolean).join("\n");
   }
 
@@ -223,17 +257,30 @@ function findSimilarPairs(params) {
     }
   }
 
-  function buildReferenceText(matches, history) {
+  function composeReference(fewShot, recent, related) {
     const parts = [];
-    const fewShot = buildFewShot(matches);
     if (fewShot) parts.push("類似した過去事例（最大5件）\n" + fewShot);
-    if (history.recent && history.recent.length) {
-      parts.push("直近のやり取り（最大50件）\n" + historyText(history.recent));
-    }
-    if (history.related && history.related.length) {
-      parts.push("今回の内容に関連する過去メッセージ（最大20件）\n" + historyText(history.related));
-    }
+    if (recent.length) parts.push("直近のやり取り\n" + historyText(recent));
+    if (related.length) parts.push("今回の内容に関連する過去メッセージ\n" + historyText(related));
     return parts.join("\n\n");
+  }
+
+  function buildReferenceText(matches, history) {
+    const fewShot = buildFewShot(matches);
+    let recent = (history.recent || []).slice();
+    let related = (history.related || []).slice();
+    let text = composeReference(fewShot, recent, related);
+    // 上限を超える場合は、関連履歴→直近履歴の順に古いものから削る
+    while (text.length > REFERENCE_CHAR_LIMIT && (related.length || recent.length > 10)) {
+      if (related.length) related.shift();
+      else recent.shift();
+      text = composeReference(fewShot, recent, related);
+    }
+    if (text.length > REFERENCE_CHAR_LIMIT) text = text.slice(0, REFERENCE_CHAR_LIMIT);
+    // 画面の「参照内容」表示を実際に送った件数に合わせる
+    history.sentRecent = recent.length;
+    history.sentRelated = related.length;
+    return text;
   }
 
   function esc(s) {
@@ -273,23 +320,26 @@ function findSimilarPairs(params) {
   }
 
   async function generate(key, tone, btn) {
-    await init();
-    const m = window.messageStore && window.messageStore[key] || {};
-    const memo = (document.getElementById("ai_memo_" + key)?.value || "").trim();
-    const matches = findSimilarPairs({
-      roomId: m.roomId,
-      roomName: m.roomName,
-      incomingLatest: m.body || "",
-      incomingContext: m.context || "",
-      instructionMemo: memo
-    });
-    lastMatches[key] = matches;
-    const history = await fetchHistory(m);
-    lastHistory[key] = history;
-    const referenceText = buildReferenceText(matches, history);
-    const result = document.getElementById("ai_result_" + key);
+    if (btn && btn.disabled) return;
+    const m = window.messageStore && window.messageStore[key];
+    if (!m) { showToast("対象のメッセージが見つかりません"); return; }
+    const originalLabel = btn ? btn.textContent : "";
+    // 履歴取得にも時間がかかるため、最初にボタンを無効化して二重押しを防ぐ
     if (btn) { btn.disabled = true; btn.textContent = "生成中…"; }
     try {
+      await init();
+      const memo = (document.getElementById("ai_memo_" + key)?.value || "").trim();
+      const matches = findSimilarPairs({
+        roomId: m.roomId,
+        roomName: m.roomName,
+        incomingLatest: m.body || "",
+        incomingContext: m.context || "",
+        instructionMemo: memo
+      });
+      lastMatches[key] = matches;
+      const history = await fetchHistory(m);
+      lastHistory[key] = history;
+      const referenceText = buildReferenceText(matches, history);
       const data = await callApi("generate_ai_reply", {
         room_id: m.roomId,
         room_name: m.roomName || "ルーム",
@@ -300,7 +350,8 @@ function findSimilarPairs(params) {
         tone,
         few_shot: referenceText
       });
-      const text = data.ai_reply || "";
+      const text = (data && data.ai_reply) || "";
+      const result = document.getElementById("ai_result_" + key);
       if (result) result.value = text;
       const main = document.getElementById("reply_text_" + key);
       if (main && text) main.value = text;
@@ -308,23 +359,25 @@ function findSimilarPairs(params) {
     } catch (e) {
       alert("AI返信案の生成に失敗しました: " + e.message);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = tone === "通常" ? "通常" : tone; }
+      if (btn) { btn.disabled = false; btn.textContent = originalLabel; }
     }
   }
 
   function updateMatches(key) {
     const matches = lastMatches[key] || [];
     const history = lastHistory[key] || { recent: [], related: [] };
+    const sentRecent = history.sentRecent != null ? history.sentRecent : history.recent.length;
+    const sentRelated = history.sentRelated != null ? history.sentRelated : history.related.length;
     const host = document.getElementById("ai_matches_" + key);
     const toggle = host?.previousElementSibling;
     if (toggle) {
-      toggle.textContent = "▼ 参照内容（直近" + history.recent.length + "件・関連" + history.related.length + "件・類似事例" + matches.length + "件）";
+      toggle.textContent = (host && !host.classList.contains("hidden") ? "▲" : "▼") + " 参照内容（直近" + sentRecent + "件・関連" + sentRelated + "件・類似事例" + matches.length + "件）";
     }
     if (host) {
       const historyHtml = `
         <div class="rounded-lg bg-white border p-2 text-xs space-y-1">
           <b>このルームの履歴</b>
-          <div>直近${history.recent.length}件・今回の内容に関連する過去メッセージ${history.related.length}件を参照</div>
+          <div>直近${sentRecent}件・今回の内容に関連する過去メッセージ${sentRelated}件を参照</div>
         </div>`;
       host.innerHTML = historyHtml + matches.map(x => `
         <div class="rounded-lg bg-white border p-2 text-xs space-y-1">
@@ -339,13 +392,22 @@ function findSimilarPairs(params) {
   function toggleMatches(key) {
     const host = document.getElementById("ai_matches_" + key);
     if (!host) return;
-    host.classList.toggle("hidden");
+    const hidden = host.classList.toggle("hidden");
+    const toggle = host.previousElementSibling;
+    if (toggle) toggle.textContent = toggle.textContent.replace(/^[▼▲]/, hidden ? "▼" : "▲");
   }
 
   async function copy(key) {
     const text = document.getElementById("ai_result_" + key)?.value || "";
-    await navigator.clipboard.writeText(text);
-    showToast("コピーしました");
+    if (!text) { showToast("コピーする返信文がありません"); return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("コピーしました");
+    } catch (e) {
+      const ta = document.getElementById("ai_result_" + key);
+      if (ta) { ta.select(); document.execCommand("copy"); showToast("コピーしました"); }
+      else alert("コピーに失敗しました");
+    }
   }
 
   async function send(key, btn) {
@@ -354,13 +416,17 @@ function findSimilarPairs(params) {
     const main = document.getElementById("reply_text_" + key);
     if (main) main.value = text;
     if (typeof sendReplyForMessage === "function") await sendReplyForMessage(key, btn);
+    else showToast("送信機能が見つかりません（sendReplyForMessage未定義）");
   }
 
-  async function save(key) {
+  async function save(key, btn) {
+    if (btn && btn.disabled) return;
     await init();
     const m = window.messageStore && window.messageStore[key] || {};
     const text = document.getElementById("ai_result_" + key)?.value.trim() || "";
     if (!text) { showToast("保存する返信文がありません"); return; }
+    if (btn) btn.disabled = true;
+    try {
     await addPair({
       id: "local-" + Date.now(),
       date: new Date().toISOString(),
@@ -375,6 +441,11 @@ function findSimilarPairs(params) {
       ideal_reply: text
     });
     showToast("良い返信をナレッジに保存しました");
+    } catch (e) {
+      alert("保存に失敗しました: " + e.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function manage() {
@@ -389,10 +460,13 @@ function findSimilarPairs(params) {
       <div class="bg-white rounded-2xl p-5 w-full max-w-md space-y-3">
         <div class="flex items-center justify-between"><b>過去履歴ナレッジ管理</b><button type="button" onclick="AutoReplyAddon.closeManage()">×</button></div>
         <div id="ai_ref_count" class="text-sm text-slate-600">読み込み中…</div>
-        <label class="btn btn-sub w-full cursor-pointer">JSONをインポート<input id="ai_ref_file" type="file" accept=".json,application/json" class="hidden" onchange="AutoReplyAddon.importFile(this.files[0])"></label>
+        <label class="btn btn-sub w-full cursor-pointer">JSONをインポート<input id="ai_ref_file" type="file" accept=".json,application/json" class="hidden" onchange="AutoReplyAddon.importFile(this.files[0]);this.value=''"></label>
         <button type="button" onclick="AutoReplyAddon.export()" class="btn btn-main w-full">ナレッジをエクスポート</button>
       </div>`;
-    init().then(() => { document.getElementById("ai_ref_count").textContent = "現在の総事例数：" + memoryPairs.length + "件"; });
+    init().then(() => {
+      const el = document.getElementById("ai_ref_count");
+      if (el) el.textContent = "現在の総事例数：" + memoryPairs.length + "件";
+    });
   }
 
   function closeManage() {
@@ -403,8 +477,10 @@ function findSimilarPairs(params) {
   async function importFile(file) {
     if (!file) return;
     try {
+      await init();
       const count = await mergeImport(file);
-      document.getElementById("ai_ref_count").textContent = "現在の総事例数：" + memoryPairs.length + "件（" + count + "件をインポート）";
+      const el = document.getElementById("ai_ref_count");
+      if (el) el.textContent = "現在の総事例数：" + memoryPairs.length + "件（" + count + "件をインポート）";
       showToast("ナレッジをマージしました");
     } catch (e) { alert("インポート失敗: " + e.message); }
   }
