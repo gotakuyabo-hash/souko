@@ -2635,6 +2635,23 @@ let linkPlan = null;
 async function loadTodayPacked(){
   const packed = new Set();
   const nos = new Set();
+  const oidNos = new Map();
+  const fixedNos = new Map();
+  const addOidMap = (oid, no) => {
+    const k = cleanOrderNoNormalized(oid);
+    if (!k || !Number.isInteger(no) || no <= 0) return;
+    const arr = oidNos.get(k) || [];
+    if (!arr.includes(no)) arr.push(no);
+    oidNos.set(k, arr);
+    if (typeof ShipKeys !== 'undefined') {
+      const fixed = ShipKeys.sagawaManagementNo(oid);
+      if (fixed) {
+        const arr2 = fixedNos.get(fixed) || [];
+        if (!arr2.includes(no)) arr2.push(no);
+        fixedNos.set(fixed, arr2);
+      }
+    }
+  };
   try{
     const from = new Date(); from.setHours(0,0,0,0);
     const [ordersSnap, progressSnap] = await Promise.all([
@@ -2653,6 +2670,7 @@ async function loadTodayPacked(){
       if (Number.isInteger(no) && no > 0){
         packed.add(cleanOrderNoNormalized(d.id));
         nos.add(no);
+        addOidMap(oid, no);
       }
     });
     const doneMap = (progressSnap.exists && progressSnap.data() && progressSnap.data().done) || {};
@@ -2672,9 +2690,17 @@ async function loadTodayPacked(){
         const m = String(v == null ? '' : v).trim().match(/^(?:No\.?)?(\d{1,7})$/i);
         if (m) nos.add(Number(m[1]));
       });
+      [k, r.orderNo].forEach(v => {
+        noCandidates.forEach(nv => {
+          const m = String(nv == null ? '' : nv).trim().match(/^(?:No\.?)?(\d{1,7})$/i);
+          if (m) addOidMap(v, Number(m[1]));
+        });
+      });
     });
   }catch(e){ console.error(e); throw new Error('本日の梱包完了記録を読めませんでした：'+(e.message || e)); }
   packed._nos = [...nos].filter(Boolean).sort((a,b) => a-b);
+  packed._oidNos = oidNos;
+  packed._fixedNos = fixedNos;
   return packed;
 }
 function packedHas(packed, values){
@@ -3007,6 +3033,15 @@ $('#btnLink').onclick = async () => {
       c.nos = Array.isArray(c.nos) ? c.nos : [];
       if (c.nos.length) return;
       const orderNo = String(c.orderNo ?? '');
+      const fixedNo = String(c.fixedNo ?? c.itemName2 ?? c.item2 ?? '').replace(/[^0-9]/g, '');
+      const directNos = [
+        ...(packed && packed._fixedNos && packed._fixedNos.get(fixedNo) ? packed._fixedNos.get(fixedNo) : []),
+        ...(packed && packed._oidNos && packed._oidNos.get(cleanOrderNoNormalized(orderNo)) ? packed._oidNos.get(cleanOrderNoNormalized(orderNo)) : [])
+      ];
+      if (directNos.length) {
+        c.nos = [...new Set(directNos)];
+        return;
+      }
       const candidates = [
         oidMap[orderNo],
         oidMap[oidOf(orderNo)],
