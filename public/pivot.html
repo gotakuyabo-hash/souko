@@ -86,6 +86,12 @@
   .tag{display:inline-block;font-size:11px;border-radius:10px;padding:1px 7px}
   .tag.sg{background:#e0f2fe;color:#0369a1}
   .tag.ym{background:#fef9c3;color:#854d0e}
+  .filebar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:10px 12px;margin-bottom:12px}
+  .filebar .fl{font-weight:700;font-size:13px}
+  .filebar select{font:inherit;border:1px solid var(--line);border-radius:8px;padding:7px 8px;max-width:420px;background:#fff}
+  .filebar input{flex:1;min-width:220px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit}
+  .filebar a{color:var(--blue);font-size:13px;text-decoration:none;white-space:nowrap}
+  .filebar a:hover{text-decoration:underline}
   .err{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:var(--radius);padding:12px 14px;margin-bottom:12px;display:none}
 </style>
 </head>
@@ -98,6 +104,14 @@
     <button id="copyBtn" title="表をコピーして、スプレッドシートに貼り付けできます">📋 表をコピー</button>
     <button class="primary" id="reloadBtn">🔄 最新にする</button>
   </header>
+
+  <div class="filebar">
+    <span class="fl">📄 集計するファイル</span>
+    <select id="fileSel" title="一度開いたファイルはここから選べます"></select>
+    <input type="text" id="fileInput" placeholder="別のスプレッドシートのURLかIDを貼り付け → 開く">
+    <button id="openBtn">開く</button>
+    <a id="fileLink" target="_blank" rel="noopener">シートを開く ↗</a>
+  </div>
 
   <div class="err" id="err"></div>
 
@@ -167,21 +181,38 @@
   function showErr(msg){ var e=$('err'); e.textContent='⚠ '+msg; e.style.display='block'; }
 
   // ---- 読み込み ----
-  function load(){
+  var curId = '';           // '' = 今開いているファイル
+  function load(id){
+    if (id === undefined) id = curId;
     $('loading').style.display='flex'; $('err').style.display='none';
     if (window.google && google.script && google.script.run){
       google.script.run.withSuccessHandler(onData).withFailureHandler(function(e){
         $('loading').style.display='none'; showErr(e && e.message ? e.message : e);
-      }).getPivotData();
+        $('fileSel').value = curId;   // 開けなかったときは元のファイルのまま
+      }).getPivotData(id);
     } else {
-      setTimeout(function(){ onData(demoData()); }, 300); // プレビュー用
+      setTimeout(function(){ onData(demoData(id)); }, 300); // プレビュー用
     }
+  }
+
+  function renderFiles(d){
+    var h = '<option value="">このファイル（'+esc(d.activeTitle||'今開いているシート')+'）</option>';
+    (d.history||[]).forEach(function(f){
+      if (f.id === d.activeId) return;
+      h += '<option value="'+esc(f.id)+'">'+esc(f.title)+'</option>';
+    });
+    $('fileSel').innerHTML = h;
+    $('fileSel').value = curId;
+    $('fileLink').href = 'https://docs.google.com/spreadsheets/d/'+encodeURIComponent(d.id||'')+'/edit';
   }
 
   function onData(d){
     $('loading').style.display='none';
     F = {}; d.fields.forEach(function(f,i){ F[f]=i; });
     RAW = d.rows || [];
+    curId = (d.id && d.id !== d.activeId) ? d.id : '';
+    renderFiles(d);
+    $('fileInput').value = '';
     if (d.warnings && d.warnings.length) showErr(d.warnings.join('　／　'));
     $('meta').textContent = (d.title||'') + '　（' + (d.loadedAt||'') + ' 読込）';
     render();
@@ -355,7 +386,14 @@
     copyText(lines.join('\n'));
   };
   $('copyBtn').onclick = copyTable;
-  $('reloadBtn').onclick = load;
+  $('reloadBtn').onclick = function(){ load(); };
+  $('fileSel').onchange = function(){ load(this.value); };
+  $('openBtn').onclick = function(){
+    var v = $('fileInput').value.trim();
+    if (!v){ toast('スプレッドシートのURLかIDを貼り付けてください'); return; }
+    load(v);
+  };
+  $('fileInput').addEventListener('keydown', function(e){ if (e.key==='Enter') $('openBtn').click(); });
   var qt; $('q').addEventListener('input', function(){ var v=this.value; clearTimeout(qt); qt=setTimeout(function(){ state.q=v; render(); },150); });
   $('merge').onchange = function(){ state.merge = this.checked; render(); };
   function seg(id, key){
@@ -368,7 +406,8 @@
   seg('carrierSeg','carrier'); seg('modeSeg','mode'); seg('sortSeg','sort');
 
   // ---- プレビュー用のサンプルデータ（スプレッドシート外で開いたときだけ使用） ----
-  function demoData(){
+  var demoHist = [{id:'DEMO_OCT', title:'【R8.10月度】請求貼付シート（プレビュー）'}];
+  function demoData(id){
     var fields = ['carrier','row','user','size','order','track','date','fee','pref','memo'];
     var sg = [
       ['Ｈｉｓｔｏｒｉａ　楽天市場店',{'60':312,'80':43,'100':19,'140':3,'160':1}],['Historia楽天市場店',{'60':26,'80':7,'100':2}],
@@ -390,8 +429,13 @@
       rows.push([carrier, n, p[0], s, 'R'+(100000+n), carrier==='佐川'?String(444010700000+n):String(437140000000+n),
         carrier==='佐川'?'202611'+('0'+d).slice(-2):'2026/11/'+('0'+d).slice(-2), String(fee[s]), pref[n%pref.length], '']);
     }}); }); }
+    if (id) { sg = sg.slice(0,6); ym = ym.slice(2); }
     add('佐川', sg); add('ヤマト', ym);
-    return { title:'【R8.11月度】請求貼付シート（プレビュー）', fields:fields, rows:rows, loadedAt:'サンプル' };
+    var other = !!id;
+    if (other && !demoHist.some(function(h){return h.id===id;})) demoHist.unshift({id:id, title:'（貼り付けたファイル）'});
+    return { id: other?id:'DEMO_NOV', activeId:'DEMO_NOV', activeTitle:'【R8.11月度】請求貼付シート（プレビュー）',
+      title: other ? (demoHist.filter(function(h){return h.id===id;})[0].title) : '【R8.11月度】請求貼付シート（プレビュー）',
+      history: demoHist, fields:fields, rows:rows, loadedAt:'サンプル' };
   }
 
   load();
