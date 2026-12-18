@@ -31,7 +31,11 @@
     : String(v || '').normalize('NFKC').replace(/[\s　\-‐－−ー―]/g, '').toUpperCase();
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const todayStr = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-  const when = s => String(s || '').slice(5, 16).replace('T', ' ').replace('-', '/');
+  const when = s => {
+    const d = new Date(s); if (!s || isNaN(d)) return '';
+    const p = n => String(n).padStart(2, '0');
+    return p(d.getMonth() + 1) + '/' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  };
 
   const st = { holds: {}, user: null, ready: false, err: '', orders: [], opt: {}, cbs: [], m: null, booting: null, watching: false };
 
@@ -73,14 +77,19 @@
   // OrderIDをまとめて保留にする
   async function hold(orderNos, reason) {
     if (!st.user) throw new Error('Googleでログインしてください');
-    const { fs, db } = st.m, now = new Date(), upd = {};
-    const list = [...new Set(orderNos.map(v => String(v || '').normalize('NFKC').trim()).filter(v => keyOf(v).length >= 4))];
+    const { fs, db } = st.m, now = new Date(), upd = {}, carryDel = {};
+    // 同じキーになるOrderIDは1件にまとめる（ABC-123 と ABC123 など）
+    const seen = new Set(), list = [];
+    orderNos.map(v => String(v || '').normalize('NFKC').trim()).forEach(v => {
+      const k = keyOf(v); if (k.length >= 4 && !seen.has(k)) { seen.add(k); list.push(v); }
+    });
     list.forEach(no => {
+      carryDel[keyOf(no)] = fs.deleteField();   // 解除済み（carry）に残っていたら消す＝保留中は出荷通知CSVに入れない
       upd[keyOf(no)] = { orderNo: no, at: now.toISOString(), atSec: Math.floor(now / 1000), by: st.user.email || '', date: todayStr(),
         kind: 'manual', reason: String(reason || '').trim().slice(0, 200), src: st.opt.src || '', srcName: st.opt.srcName || '', notify: st.opt.notify !== false };
     });
     if (!list.length) return 0;
-    await fs.setDoc(fs.doc(db, 'settings', 'ship_holds'), { holds: upd, updatedAt: now.toISOString() }, { merge: true });
+    await fs.setDoc(fs.doc(db, 'settings', 'ship_holds'), { holds: upd, carry: carryDel, updatedAt: now.toISOString() }, { merge: true });
     return list.length;
   }
   // 保留を解除（欠品の保留も解除できる。出荷通知CSVを使う注文だけ carry に入れる）
@@ -180,6 +189,6 @@
         (h.reason ? '<div style="font-size:11px;font-weight:700">' + esc(h.reason) + '</div>' : '') + '</div>';
     },
     onChange(f) { if (typeof f === 'function') st.cbs.push(f); },
-    hold, release, keyOf, VERSION: 1
+    hold, release, keyOf, VERSION: 2
   };
 })(window);
