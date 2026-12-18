@@ -157,6 +157,36 @@
 <div class="loading" id="loading"><div class="spin"></div><div>シートを読み込んでいます…</div></div>
 <div class="toast" id="toast"></div>
 
+<script type="module">
+(function(){
+  var firebaseReady = null;
+  try {
+    // Firebase Firestoreから集計データを読み込む。
+    // 標準データは settings/pivot、過去ファイルは pivot_files/{id} に保存する。
+    Promise.all([
+      import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js'),
+      import('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js')
+    ]).then(function(mods){
+      var app = mods[0].initializeApp({
+        apiKey: "AIzaSyAFeCMbCRN0Rj3dKnLu25Nw6f_M0RG_wg0",
+        authDomain: "souko-2de57.firebaseapp.com",
+        projectId: "souko-2de57",
+        storageBucket: "souko-2de57.firebasestorage.app"
+      });
+      var db = mods[1].getFirestore(app);
+      window.__pivotFirebase = {
+        db: db,
+        firestore: mods[1]
+      };
+    }).catch(function(e){
+      window.__pivotFirebaseError = e;
+    });
+  } catch (e) {
+    window.__pivotFirebaseError = e;
+  }
+
+})();
+</script>
 <script>
 (function(){
   // ---- 状態 ----
@@ -185,14 +215,47 @@
   function load(id){
     if (id === undefined) id = curId;
     $('loading').style.display='flex'; $('err').style.display='none';
-    if (window.google && google.script && google.script.run){
-      google.script.run.withSuccessHandler(onData).withFailureHandler(function(e){
-        $('loading').style.display='none'; showErr(e && e.message ? e.message : e);
-        $('fileSel').value = curId;   // 開けなかったときは元のファイルのまま
-      }).getPivotData(id);
-    } else {
-      setTimeout(function(){ onData(demoData(id)); }, 300); // プレビュー用
+    var firebase = window.__pivotFirebase;
+    if (!firebase) {
+      if (window.__pivotFirebaseError) {
+        $('loading').style.display='none';
+        showErr('Firebaseを読み込めませんでした：' + (window.__pivotFirebaseError.message || window.__pivotFirebaseError));
+        return;
+      }
+      setTimeout(function(){ load(id); }, 100);
+      return;
     }
+
+    var fs = firebase.firestore;
+    var pivotRef = fs.doc(firebase.db, 'settings', 'pivot');
+    var fileRef = id ? fs.doc(firebase.db, 'pivot_files', id) : null;
+    Promise.all([
+      fs.getDoc(fileRef || pivotRef),
+      fs.getDocs(fs.collection(firebase.db, 'pivot_files'))
+    ]).then(function(results){
+      var snap = results[0], fileList = results[1];
+      if (!snap.exists()) throw new Error(id ? '指定された集計データが見つかりません。' : 'settings/pivot のデータがまだ登録されていません。');
+      var d = snap.data() || {};
+      var history = [];
+      fileList.forEach(function(docSnap){
+        var v = docSnap.data() || {};
+        history.push({ id: docSnap.id, title: v.title || v.activeTitle || docSnap.id });
+      });
+      history.sort(function(a,b){ return String(b.id).localeCompare(String(a.id),'ja'); });
+      d.id = d.id || (id || 'pivot');
+      d.activeId = d.activeId || d.id;
+      d.activeTitle = d.activeTitle || d.title || '配送料集計';
+      d.history = history;
+      d.fields = d.fields || [];
+      d.rows = d.rows || [];
+      d.loadedAt = d.loadedAt || d.updatedAt || '';
+      if (d.loadedAt && d.loadedAt.toDate) d.loadedAt = d.loadedAt.toDate().toLocaleString('ja-JP');
+      onData(d);
+    }).catch(function(e){
+      $('loading').style.display='none';
+      showErr(e && e.message ? e.message : e);
+      $('fileSel').value = curId;
+    });
   }
 
   function renderFiles(d){
