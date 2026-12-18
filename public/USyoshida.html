@@ -3292,8 +3292,21 @@ function buildCarrierMap(rows, recByOid){
   const lists = new Map();
   rows.forEach(c => {
     if (!c.tracking) return;
-    const keys = [cleanOrderNoNormalized(c.orderNo)];
-    (c.texts || []).forEach(t => { const v = ShipKeys.segOrderNo(t); if (v) keys.push(cleanOrderNoNormalized(v)); });
+    const carrierCode = SHIP_CODE[String(c.carrier || '')] || String(c.carrier || '').toLowerCase();
+    const keys = [];
+    if (carrierCode === 'sagawa') {
+      // 佐川は品名2の固定16桁で照合する。受注番号からも固定番号を作れるようにする。
+      [c.fixedNo, c.managementNo, c.itemName2, c.item2].forEach(v => {
+        const fixed = cleanOrderNoNormalized(v);
+        if (/^\d{16}$/.test(fixed)) keys.push(fixed);
+      });
+      const orderNo = String(c.orderNo || '').trim();
+      const generated = ShipKeys.sagawaManagementNo(orderNo);
+      if (generated) keys.push(generated);
+    } else {
+      keys.push(cleanOrderNoNormalized(c.orderNo));
+      (c.texts || []).forEach(t => { const v = ShipKeys.segOrderNo(t); if (v) keys.push(cleanOrderNoNormalized(v)); });
+    }
     [...new Set(keys.filter(Boolean))].forEach(key => {
       if (!lists.has(key)) lists.set(key, []);
       lists.get(key).push(c);
@@ -3333,6 +3346,10 @@ function recipientFilterCandidates(candidates, src, header){
 }
 function resolveCarrierEntry(cmap, key, src, header){
   if (cmap.map.has(key)) return { entry:cmap.map.get(key), ambiguous:false };
+  if (typeof ShipKeys !== 'undefined' && typeof ShipKeys.sagawaManagementNo === 'function') {
+    const fixedKey = ShipKeys.sagawaManagementNo(key);
+    if (fixedKey && cmap.map.has(fixedKey)) return { entry:cmap.map.get(fixedKey), ambiguous:false };
+  }
   const candidates = cmap.prefixRows.filter(x => ShipKeys.orderMatch(key, x.key));
   if (!candidates.length) return { entry:null, ambiguous:false };
   const narrowed = recipientFilterCandidates(candidates, src, header);

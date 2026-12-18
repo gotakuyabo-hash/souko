@@ -48,6 +48,20 @@ test('legacy Yamato CSV uses AG for the order number', () => {
   assert.equal(result.rows[0].orderNo, 'No:ABC-12345');
 });
 
+test('Sagawa issued CSV uses item 2 fixed 16-digit number as the link key', () => {
+  const window = loadWindowScript('issued-csv.js');
+  const result = window.IssuedCsv.fromRows([
+    ['お問い合わせ送り状No.', '出荷日', 'お客様管理番号', '品名2', '品名3'],
+    ['123456789012', '2026/12/18', 'ABC-12345', '固定番号 1234567890123456', 'ABC-12345']
+  ], 'sagawa.csv');
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0].carrier, 'sagawa');
+  assert.equal(result.rows[0].tracking, '123456789012');
+  assert.equal(result.rows[0].fixedNo, '1234567890123456');
+});
+
 test('restoring packed items fills every quantity back to complete', () => {
   const window = loadWindowScript('pack-qr.js');
   const items = [
