@@ -1013,6 +1013,45 @@ function morningElementLevel(element) {
   return 1;
 }
 
+// Docの段落の階層（0始まり）を、届いたデータから読み取る。読み取れないときは null
+function morningElementDepth(element, rawText, isList) {
+  const num = v => {
+    if (v === undefined || v === null || v === '') return null;
+    const n = typeof v === 'number' ? v : parseFloat(String(v));
+    return Number.isFinite(n) ? n : null;
+  };
+  // ① 段数そのもの（getNestingLevel など、0始まり）
+  for (const key of ['nestingLevel', 'nesting', 'nesting_level', 'indentLevel', 'indent_level', 'listIndentLevel', 'level0']) {
+    const n = num(element[key]);
+    if (n !== null && n >= 0 && n <= 8) return Math.round(n);
+  }
+  // ② 1始まりの段数
+  for (const key of ['depth', 'hierarchyLevel', 'hierarchy_level']) {
+    const n = num(element[key]);
+    if (n !== null && n >= 1 && n <= 9) return Math.round(n) - 1;
+  }
+  // ③ インデント幅（pt）。Googleドキュメントは1段＝36pt
+  for (const key of ['indentStart', 'indent_start', 'leftIndent', 'indent', 'listIndent', 'indentFirstLine']) {
+    const n = num(element[key]);
+    if (n === null) continue;
+    if (n <= 8 && Number.isInteger(n) && key !== 'indentStart' && key !== 'indent_start') return n; // 段数として送られている場合
+    const steps = Math.round(n / 36);
+    return Math.max(0, isList ? steps - 1 : steps);
+  }
+  // ④ 文頭の空白（タブ・全角スペース・半角スペース2個＝1段）
+  const lead = (String(rawText || '').match(/^[\t 　]+/) || [''])[0];
+  if (lead) {
+    let d = 0, spaces = 0;
+    for (const ch of lead) {
+      if (ch === ' ') spaces++;
+      else d++;
+    }
+    d += Math.floor(spaces / 2);
+    if (d > 0) return d;
+  }
+  return null;
+}
+
 function morningItemText(item) {
   if (typeof item === 'string') return item;
   if (!item || typeof item !== 'object') return '';
@@ -1140,12 +1179,14 @@ function renderMorning() {
   if (MORNING.collapsed) meta.textContent = MORNING.metaCollapsed;
 
   if (Array.isArray(data.elements)) {
+    console.debug('朝礼Doc elements（階層確認用）', data.elements.slice(0, 15));
     const elementNodes = [];
     let unchecked = 0;
 
     data.elements.forEach((element, elementIndex) => {
       if (!element || typeof element !== 'object') return;
-      const text = String(element.text ?? element.content ?? element.body ?? '').trim();
+      const rawText = String(element.text ?? element.content ?? element.body ?? '');
+      const text = rawText.trim();
       if (!text) return;
 
       const heading = String(element.heading ?? element.styleType ?? element.namedStyleType ?? element.paragraphStyle ?? '').toUpperCase();
@@ -1173,23 +1214,16 @@ function renderMorning() {
         return;
       }
 
-      const nestingLevel = element.nestingLevel ?? element.nesting ?? element.nesting_level ??
-        element.indentLevel ?? element.indent_level ?? element.indent ??
-        element.listIndent ?? element.listIndentLevel ?? element.leftIndent;
-      let level = Math.min(morningElementLevel({
-        ...element,
-        nestingLevel: nestingLevel
-      }) - 1, 8);
-      const listType = String(element.listType || element.list || element.bullet || '').toUpperCase();
-      const isList = listType.includes('BULLET') || listType.includes('NUMBER') || listType.includes('LIST') ||
-        /^[-*•‣◦●○◆◇・]/.test(text) || /^\d+[.．)、)]\s*/.test(text);
-      const hasExplicitNesting = nestingLevel !== undefined && nestingLevel !== null && nestingLevel !== '';
+      const listType = String(element.listType || element.list || element.bullet || element.glyphType || element.type || '').toUpperCase();
       const isNumbered = /^\d+[.．)、)]\s*/.test(text);
-      if (isNumbered) {
-        level = 0;
-      } else if (isList && (!hasExplicitNesting || Number(nestingLevel) === 0)) {
-        level = 1;
-      }
+      const isList = listType.includes('BULLET') || listType.includes('NUMBER') || listType.includes('LIST') ||
+        /^[-*•‣◦●○◆◇・]/.test(text) || isNumbered;
+      // 階層（0始まり）。取れなければ null
+      const depth = morningElementDepth(element, rawText, isList);
+      let level;
+      if (isNumbered) level = depth ?? 0;
+      else if (isList) level = (depth ?? 0) + 1;
+      else level = depth ?? 0;
       const task = text.match(/^\[([ xX])\]\s*(.*)$/);
 
       if (task) {
