@@ -54,8 +54,8 @@
       const cZip = head.findIndex(h => /^お届け先郵便番号/.test(h));
       const cOrder = find(/お客様管理番号/), cType = find(/送り状種類/), cDel = find(/^削除区分$/);   // e飛伝で削除した送り状は保存しない
       const cTexts = head.map((h, i) => /品名|記事/.test(h) ? i : -1).filter(i => i >= 0);
-      const cItem2 = head.findIndex(h => /^品名\s*[2２]$/.test(String(h).replace(/[\u3000 ]/g, '')));
-      const cItem3 = head.findIndex(h => /^品名\s*[3３]$/.test(String(h).replace(/[\u3000 ]/g, '')));
+      const cItem2 = head.findIndex(h => /^品名\s*[2２]$/.test(String(h).normalize('NFKC').replace(/[\u3000 ]/g, '')));
+      const cItem3 = head.findIndex(h => /^品名\s*[3３]$/.test(String(h).normalize('NFKC').replace(/[\u3000 ]/g, '')));
       if (cTrk < 0) return { rows:[], error:`${fileName}：追跡番号の列が見つかりません` };
       rows.slice(1).forEach(r => {
         const trk = clean(r[cTrk]).replace(/[^0-9]/g, ''); if (trk.length < 10) return;

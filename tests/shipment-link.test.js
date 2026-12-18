@@ -51,7 +51,7 @@ test('legacy Yamato CSV uses AG for the order number', () => {
 test('Sagawa issued CSV uses item 2 fixed 16-digit number as the link key', () => {
   const window = loadWindowScript('issued-csv.js');
   const result = window.IssuedCsv.fromRows([
-    ['お問い合わせ送り状No.', '出荷日', 'お客様管理番号', '品名2', '品名3'],
+    ['お問い合わせ送り状No.', '出荷日', 'お客様管理番号', '品名２', '品名３'],
     ['123456789012', '2026/12/18', 'ROBOT-IN-ID', '固定番号 9791242617809983', '429831-20261125-0149721997']
   ], 'sagawa.csv');
 
@@ -62,6 +62,19 @@ test('Sagawa issued CSV uses item 2 fixed 16-digit number as the link key', () =
   assert.equal(result.rows[0].fixedNo, '9791242617809983');
   assert.equal(result.rows[0].managementNo, 'ROBOT-IN-ID');
   assert.equal(result.rows[0].orderNo, '429831-20261125-0149721997');
+});
+
+test('Sagawa issued CSV falls back to management number when item 3 is blank', () => {
+  const window = loadWindowScript('issued-csv.js');
+  const result = window.IssuedCsv.fromRows([
+    ['お問い合わせ送り状No.', '出荷日', 'お客様管理番号', '品名２', '品名３'],
+    ['444010771035', '2026/12/18', '6b24b451b6a5cb90', '8411299141812305', '']
+  ], 'sagawa.csv');
+
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0].fixedNo, '8411299141812305');
+  assert.equal(result.rows[0].managementNo, '6b24b451b6a5cb90');
+  assert.equal(result.rows[0].orderNo, '6b24b451b6a5cb90');
 });
 
 test('restoring packed items fills every quantity back to complete', () => {
