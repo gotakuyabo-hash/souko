@@ -45,6 +45,7 @@ const isSadamono = r => {
   const n = String(r.name || '');
   return u === 'IP191' || u === '191' || /定者/.test(n);
 };
+const isTeishaText = t => /定者|(?<![0-9A-Za-z])(?:IP[\s\-]*)?191(?!\d)/i.test(String(t || ''));
 const isShopeeHokan = r => HOKAN_FORMS.includes(norm(r.form)) || /shopee/i.test(String(r.formLabel || ''));
 const isHokanIn  = r => !isSadamono(r) && isShopeeHokan(r) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
 const isHokanOut = r => !isSadamono(r) && isShopeeHokan(r) &&
@@ -62,7 +63,6 @@ function expBadge(exp) {
   if (d <= EXP_SOON_DAYS) return `<span class="badge exp">期限まで${d}日</span>`;
   return '';
 }
-const expText = exp => exp ? `賞味期限 ${exp}` : '';
 function addMonths(s, n) {
   const [y, m, d] = s.split('-').map(Number);
   const last = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate();
@@ -72,7 +72,11 @@ const daysSince = s => Math.max(0, Math.round((Date.parse(todayYmd()) - Date.par
 const monthEnd = ym => { const [y, m] = ym.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
 const prevMonth = () => { const [y, m] = todayYmd().split('-').map(Number); return addMonths(`${y}-${String(m).padStart(2, '0')}-01`, -1).slice(0, 7); };
 const feeStart = l => addMonths(l.inDate, HOKAN_FREE_MONTHS);
-const remainAt = (l, date) => (l.qtyIn || 0) - (l.outs || []).filter(o => !date || o.date <= date).reduce((s, o) => s + o.qty, 0);
+const remainAt = (l, date) => {
+  const lateIn = date ? (l.addIns || []).filter(a => a.date > date).reduce((s, a) => s + (Number(a.qty) || 0), 0) : 0;
+  const outQty = (l.outs || []).filter(o => !date || o.date <= date).reduce((s, o) => s + (Number(o.qty) || 0), 0);
+  return (Number(l.qtyIn) || 0) - lateIn - outQty;
+};
 const remain = l => remainAt(l);
 function inboundRemainAt(l, date) {
   const addIns = (l.addIns || []).filter(a => Number(a.qty) > 0 && (!date || a.date <= date));
@@ -181,7 +185,7 @@ async function openLazadaForSadamono(r, mode) {
     toast('ラザダくんのセラー一覧を読み込めませんでした。少し待ってから、もう一度開いてください');
     return;
   }
-  const seller = LZ.sellers.find(x => /定者|191/i.test(`${x.name || ''} ${x.id || ''} ${x.platform || ''}`));
+  const seller = LZ.sellers.find(x => isTeishaText(`${x.name || ''} ${x.platform || ''}`) || ['IP191', '191'].includes(String(x.id || '').trim().toUpperCase()));
   if (!seller) {
     toast('ラザダくんで定者さん（IP191）のセラーが見つかりません。セラー管理を確認してください');
     return;
@@ -299,23 +303,6 @@ async function addLots(r, items, inDate) {
     await b.commit();
     if (items.length > 400) toast(`登録中… ${Math.min(i + 400, items.length)}／${items.length}件`);
   }
-}
-
-async function appendToLots(plan, info) {
-  await runTransaction(db, async tx => {
-    const got = [];
-    for (const p of plan) got.push([p, await tx.get(doc(db, 'hokan_lots', p.id))]);
-    for (const [p, s] of got) {
-      if (!s.exists()) throw new Error('追加入庫先の在庫が見つかりません');
-    }
-    for (const [p, s] of got) {
-      const d = s.data();
-      tx.update(s.ref, {
-        qtyIn: (Number(d.qtyIn) || 0) + p.qty,
-        addIns: [...(d.addIns || []), { id: uid(), date: info.date, qty: p.qty, reqId: info.reqId || '', by: S.user.email, at: new Date().toISOString() }]
-      });
-    }
-  });
 }
 
 async function undoReqIns(lots, reqId) {
@@ -511,6 +498,7 @@ onAuthStateChanged(auth, user => {
   S.unsubs.forEach(u => u()); S.unsubs = [];
   S.loaded = { reqs: false, acts: false };
   S.reqs.clear(); S.acts.clear(); S.narrow = false; S.allLoaded = false;
+  S.lots.clear(); S.sellers.clear(); S.cancels = {}; S.skip = {}; S.lotsErr = ''; IDX = null;
   S.user = user;
   lzReset();
   $('loginView').hidden = !!user;
@@ -763,7 +751,10 @@ function fillSheet(r, force) {
     </div>
     ${r.canceled ? '' : `<div class="actions" style="margin-top:10px;justify-content:flex-end"><button class="mini danger" id="cancelReq">この依頼を取り消す</button></div>`}`;
   $('closeSheet').onclick = closeSheet;
-  if ($('toggleDone')) $('toggleDone').onclick = () => { closeSheet(); toggleDone(r.id); };
+  if ($('toggleDone')) $('toggleDone').onclick = () => {
+    if (!r.done && !r.canceled && needsHokanDialog(r)) { toggleDone(r.id, false, true); return; }
+    closeSheet(); toggleDone(r.id);
+  };
   if ($('cancelReq')) $('cancelReq').onclick = () => cancelReq(r.id);
   if ($('saveNote')) $('saveNote').onclick = () => saveNote(r.id, $('noteIn').value);
   bindHokanPanel(r);
@@ -863,7 +854,7 @@ async function lookupProduct(code, box, onSelect) {
           lastError = new Error(r && r.message ? r.message : '商品検索サーバーからエラー応答が返りました');
         } catch (e) {
           clearTimeout(timer);
-          lastError = e;
+          lastError = e && e.name === 'AbortError' ? new Error('商品検索がタイムアウトしました') : e;
           if (attempt < 1) await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
         }
         if (r && r.ok) break;
@@ -893,71 +884,13 @@ async function findProduct(row, btn) {
   if (!code) { toast('JANか型番を入れてください'); ci.focus(); return; }
   btn.disabled = true; btn.textContent = '検索中…';
   try {
-    const idToken = await S.user.getIdToken();
-    let r;
-    let lastError;
-    const endpoints = [
-      {
-        url: EXPORT_URL,
-        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-        body: JSON.stringify({ idToken, action: 'lookup', code })
-      },
-      {
-        url: LOOKUP_URL,
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
-        body: JSON.stringify({ code })
-      }
-    ];
-    for (const endpoint of endpoints) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15000);
-        try {
-          const res = await fetch(endpoint.url, {
-            method: 'POST',
-            headers: endpoint.headers,
-            body: endpoint.body,
-            cache: 'no-store',
-            signal: controller.signal
-          });
-          clearTimeout(timer);
-          if (!res.ok) {
-            lastError = new Error(`商品検索サーバーが応答しませんでした（HTTP ${res.status}）`);
-            if (res.status >= 500 || res.status === 429) continue;
-            throw lastError;
-          }
-          try { r = await res.json(); }
-          catch (_) { throw new Error('商品検索サーバーから読み取れない応答が返りました'); }
-          if (r && r.ok) break;
-          lastError = new Error(r && r.message ? r.message : '商品検索サーバーからエラー応答が返りました');
-        } catch (e) {
-          clearTimeout(timer);
-          lastError = e;
-          if (attempt < 1) await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
-        }
-        if (r && r.ok) break;
-      }
-      if (r && r.ok) break;
-    }
-    if (!r) throw lastError || new Error('商品検索サーバーに接続できませんでした');
-    if (!r.ok) { box.innerHTML = ''; toast(r.message || '検索できませんでした'); return; }
-    if (!(r.items || []).length) { box.innerHTML = '<p class="hint">見つかりませんでした。商品名を手で入れてください。</p>'; return; }
-    box.innerHTML = r.items.map((h, i) => `<button class="hk-hit" data-i="${i}">${h.image ? `<img src="${esc(h.image)}" alt="" loading="lazy">` : ''}
-        <span>${esc(h.clean || h.name)}<small>${esc([h.brand, h.jan && 'JAN ' + h.jan].filter(Boolean).join('・'))}</small></span></button>`).join('')
-      + '<div class="credit"><a href="https://developer.yahoo.co.jp/sitemap/" target="_blank" rel="noopener">Web Services by Yahoo! JAPAN</a></div>';
-    box.querySelectorAll('.hk-hit').forEach(b => b.onclick = () => {
-      const h = r.items[+b.dataset.i];
+    await lookupProduct(code, box, h => {
       row.querySelector('.hk-p').value = h.clean || h.name;
       if (h.jan && !isJan(code)) ci.dataset.jan = h.jan;
-      box.innerHTML = '';
       $('sheet').dataset.dirty = '1';
       rowsTotal();
       const q = row.querySelector('.hk-q'); if (!q.value) q.focus();
     });
-  } catch (e) {
-    const message = e && e.message ? e.message : '商品検索サーバーに接続できませんでした';
-    box.innerHTML = '';
-    toast(`${message}。少し待ってから、もう一度お試しください。`);
   } finally {
     btn.disabled = false; btn.textContent = '🔍 検索';
   }
@@ -1044,7 +977,7 @@ function hokanPanelBody(r) {
         <button class="mini" id="hkAdd">＋商品を追加</button>
       </div>
 
-      <label class="field"><span>入庫日（新規登録時は保管日）</span><input type="date" id="hkDate" value="${todayYmd()}"></label>
+      <label class="field"><span>入庫日（保管日）</span><input type="date" id="hkDate" value="${todayYmd()}"></label>
       <div class="actions" style="flex-wrap:wrap">
         <button class="primary" id="hkRegIn">登録して完了</button>
       </div></div>`;
@@ -1132,11 +1065,18 @@ function bindHokanPanel(r) {
 
   bindRows(() => { sh.dataset.dirty = '1'; });
   if ($('hkOut')) $('hkOut').onclick = async () => {
+    const short = [];
     const plan = [...document.querySelectorAll('.hk-o')].reduce((out, x) => {
       const qty = toNum(x.value);
-      if (qty > 0) out.push(...expandOutQuantity((x.dataset.lots || '').split(',').filter(Boolean), qty));
+      if (qty > 0) {
+        const lines = expandOutQuantity((x.dataset.lots || '').split(',').filter(Boolean), qty);
+        const got = sumQty(lines);
+        if (got < qty) short.push(`${(x.getAttribute('aria-label') || '').replace(/の出庫数$/, '')}（${qty}点 → 在庫${got}点）`);
+        out.push(...lines);
+      }
       return out;
     }, []);
+    if (short.length) { toast('在庫が足りない商品があります。数量を直してください：' + short.join('、')); return; }
     if (!plan.length) { toast('出庫する数量を入れてください'); return; }
     const date = $('hkDate').value; if (!date) { toast('出庫日を入れてください'); return; }
     try {
@@ -1150,7 +1090,6 @@ function bindHokanPanel(r) {
 }
 
 const PACK_URL = new URL('pack.html', location.href).href.split('#')[0];
-function packHash(s){ return PackQr.sheetHash(s, PACK_URL); }
 function printPackSheets(sheets, heading){
   if (!window.PackQr){ alert('pack-qr.js を読み込めませんでした（同じフォルダに置いてください）'); return; }
   return PackQr.printSheets(sheets, heading, PACK_URL);
@@ -1228,6 +1167,7 @@ function bindShipCancel(r) {
 }
 async function findShipsForCancel(r) {
   const box = $('scList');
+  if (!window.ShipKeys) { box.innerHTML = '<p class="err">ship-keys.js を読み込めませんでした（同じフォルダに置いてください）</p>'; return; }
   const words = [...new Set($('scQ').value.split(/[\s,、，]+/).map(shipNormK).filter(k => k.length >= 4))];
   if (!words.length) { box.innerHTML = '<p class="hint">受注番号を入れてください（4文字以上）</p>'; return; }
   box.innerHTML = '<p class="hint">探しています…</p>';
@@ -1892,7 +1832,7 @@ function billData() {
   });
   LZ.bySeller.forEach((D, sid) => {
     const seller = LZ.sellers.find(x => x.id === sid) || {};
-    const teisha = /定者|191|IP191/i.test([seller.name, seller.platform, D.title].filter(Boolean).join(' '));
+    const teisha = isTeishaText([seller.name, seller.platform, D.title].filter(Boolean).join(' '));
     const lzRows = lzFeeRows(D, ym);
     const qty = lzRows.reduce((s, r) => s + (Number(r.left) || 0), 0);
     if (!qty) return;
@@ -1912,7 +1852,7 @@ function billData() {
   S.sellers.forEach(d => { if (d.seller && feeMode(d.seller) === 'pallet' && palletFee(d.seller) > 0) get(d.seller, d.name); });
   rows.forEach(g => { if (g.mode === 'pallet') { const d = sellerInfo(g.seller); g.pallets = Number(d.pallets) || 0; g.palletRate = Number(d.palletRate) || 0; g.amount = palletFee(g.seller); } });
   const list = [...rows.values()].filter(g => g.amount > 0).sort((a, b) => a.seller.localeCompare(b.seller, 'ja'));
-  list.forEach(g => g.lots.sort((a, b) => a.inDate.localeCompare(b.inDate)));
+  list.forEach(g => g.lots.sort((a, b) => String(a.inDate || '').localeCompare(String(b.inDate || ''))));
   return { ym, cut, list };
 }
 const billQty = g => g.mode === 'pallet' ? `パレット${g.pallets}枚` : `${g.qty}点`;
@@ -1996,20 +1936,29 @@ async function restoreReq(id, isUndo) {
   try {
     await updateDoc(cancelRef(), new FieldPath('ids', id), deleteField());
     await writeAction(r, { done: false, doneDate: '' });
-    toast('取り消しをやめて、未対応に戻しました');
+    toast((isHokanIn(r) || isHokanOut(r) || isLzHokanIn(r) || isLzHokanOut(r))
+      ? '未対応に戻しました。取り消したときに戻した在庫の登録・出庫は戻っていないので、必要ならもう一度行ってください'
+      : '取り消しをやめて、未対応に戻しました');
   } catch (e) { toast('戻せませんでした：' + e.message); }
 }
 
-async function toggleDone(id, isUndo) {
+async function toggleDone(id, isUndo, fromSheet) {
   const r = find(id); if (!r) return;
   if (r.canceled) { await restoreReq(id); return; }
   const next = !r.done;
   try {
     if (next && !isUndo && needsHokanDialog(r)) {
+      if (fromSheet) {
+        if (!confirm('在庫の登録・出庫をせずに、この依頼を完了にしますか？\n（あとから在庫に反映するときは、依頼を開いて登録・出庫してください）')) return;
+        closeSheet();
+        await writeAction(r, { done: true, doneDate: todayJST() });
+        toast('在庫に反映せずに完了にしました', () => toggleDone(id, true));
+        return;
+      }
       openSheet(r, true);
       toast((isHokanOut(r) || isLzHokanOut(r) || (/出荷|発送|出庫/.test(r.type || '') || /Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '')))
         ? 'どの在庫品を出荷するか選択し、出庫して完了してください'
-        : '入庫する商品（新規／追加入庫）を選択し、登録して完了してください');
+        : '入庫する商品を入力し、登録して完了してください');
       return;
     }
     if (!next) await stockOnUndo(r, isUndo);
@@ -2103,7 +2052,7 @@ $('exportNow').onclick = exportNow;
 $('lzSeller').onchange = e => lzSelect(e.target.value);
 $('lzReload').onclick = () => { if (LZ.sid) lzLoad(); };
 $('lzOutBtn').onclick = () => openLzOut('');
-$('lzInBtn').onclick = openLzIn;
+$('lzInBtn').onclick = () => openLzIn();
 $('lzq').oninput = e => { LZ.q = e.target.value; renderLz(); };
 $('lzq').onkeydown = e => {
   if (e.key !== 'Enter' || e.isComposing || !LZ.D) return;
