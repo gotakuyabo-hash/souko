@@ -1912,6 +1912,7 @@ function sagawaRow(l, cfg){
   v['品名１'] = cutB(toZen(l.item), 32);
   v['品名２'] = ShipKeys.sagawaManagementNo(r0.orderId);
   v['品名３'] = cutB(r0.orderId, 32);
+  v['品名４'] = noTag(l.rows, 32).text;
   v['出荷個数'] = '1';
   v['配達日'] = compactDate(l.dd);
   v['配達指定時間帯'] = l.tm ? l.tm.s : '';
@@ -2814,9 +2815,10 @@ function issuedRows(kind, rows, fileName){
     (rows || []).slice(1).forEach(r => {
       if (!r || !t(r[ciTracking])) return;
       if (cDel >= 0 && t(r[cDel]) && t(r[cDel]) !== '0') return;
-      out.push({ carrier:'佐川急便', type:'', tracking:t(r[ciTracking]), orderNo:t(r[ciItem3]), nos:parseNos(r[ciItem2]), date:normDate(r[ciDate]),
+      const texts = cTexts.map(i => t(r[i])).filter(Boolean);
+      out.push({ carrier:'佐川急便', type:'', tracking:t(r[ciTracking]), orderNo:t(r[ciItem3]), fixedNo:t(r[ciItem2]), nos:ShipKeys.nosFromTexts(texts), date:normDate(r[ciDate]),
         name: cName >= 0 ? t(r[cName]) : '', tel:cTel >= 0 ? t(r[cTel]) : '', zip:cZip >= 0 ? t(r[cZip]) : '',
-        texts: cTexts.map(i => t(r[i])).filter(Boolean), file:fileName || '' });
+        texts, file:fileName || '' });
     });
   }
   return out;
@@ -2863,10 +2865,14 @@ async function saveSharedShipments(list, deleted){
     const code = SHIP_CODE[c.carrier], trk = String(c.tracking || '').replace(/\D/g, '');
     if (!code || trk.length < 10 || trk.length > 14) return;
     const texts = (c.texts || []).slice(0, 8);
+    const fixedNo = String(c.fixedNo || (code === 'sagawa'
+      ? (texts.find(v => /^\d{16}$/.test(String(v).trim())) || '')
+      : '')).trim();
     const data = { carrier:code, carrierName:SHIP_NAME[code], tracking:trk, type:c.type || '',
       date: /^\d{4}-\d{2}-\d{2}$/.test(c.date || '') ? c.date : '', name:String(c.name || '').slice(0, 60),
       tel:String(c.tel || '').slice(0, 30), zip:String(c.zip || '').replace(/\D/g, '').slice(0, 10),
       orderNo:String(c.orderNo || '').slice(0, 60), nos:(c.nos || []).map(Number).filter(Boolean).slice(0, 30),
+      fixedNo, itemName2:fixedNo, item2:fixedNo, managementNo:fixedNo,
       items:texts.join(' / ').slice(0, 300), file:String(c.file || '').slice(0, 100),
       importedAt:Math.floor(Date.now() / 1000), importedFrom:'配送管理アプリ', importedBy:(state.user && state.user.email) || '' };
     data.keys = shipKeysK({ tracking:trk, orderNo:data.orderNo, name:data.name, texts, nos:data.nos });
@@ -2884,7 +2890,7 @@ async function saveSharedShipments(list, deleted){
       const snap = await db.collection('shipments').where('date', 'in', part).get();
       snap.forEach(x => have.set(x.id, x.data()));
     }
-    const sameShip = (a, b) => !!a && ['carrier','tracking','type','date','name','orderNo','items'].every(k => String(a[k] || '') === String(b[k] || ''))
+    const sameShip = (a, b) => !!a && ['carrier','tracking','type','date','name','orderNo','fixedNo','items'].every(k => String(a[k] || '') === String(b[k] || ''))
       && (a.nos || []).join(',') === (b.nos || []).join(',');
     have.forEach((v, id) => { if (v.canceled) files.canceled.add(id); });   // 取り消し済みの送り状は紐づけに使わない
     const todo = items.filter(([ref, d]) => !sameShip(have.get(ref.id), d));
