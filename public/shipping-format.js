@@ -31,11 +31,35 @@ var zipPending = new Set(), zipFailed = new Set();
            （チェックリストで足す先を選んだサービスは「手入力＋自動」の合計になる）
    ========================================================= */
 // 出荷件数の自動加算：中身は shukka-auto.js（まとまるくん・梱包くん・ラザダくん・分割くん・USくんで共通）
-const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js' });
+const shukkaAuto = (typeof ShukkaAuto !== 'undefined' && ShukkaAuto.create)
+  ? ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js' })
+  : null;
+
+// 共通ファイル・ライブラリが読み込めているか確かめ、足りないときは画面の上に出す
+function checkRequiredScripts() {
+  const need = [
+    ['ShipKeys', 'ship-keys.js', '佐川CSV・出荷通知の照合'],
+    ['ShukkaAuto', 'shukka-auto.js', 'チェックリストの出荷件数'],
+    ['ZaicoCache', 'zaico-cache.js', 'zaicoの在庫の写し（ないときはzaicoから直接読みます）'],
+    ['AddressCheck', 'address-check.js', '英語住所の変換・住所の確認'],
+    ['IssuedCsv', 'issued-csv.js', '発行済みデータの保存'],
+    ['Encoding', 'encoding-japanese（ライブラリ）', '送り状CSVの書き出し'],
+    ['qrcode', 'qrcode-generator（ライブラリ）', '検品シートのQR']
+  ];
+  const missing = need.filter(([g]) => typeof window[g] === 'undefined');
+  if (!missing.length) return;
+  console.warn('読み込めていないファイル', missing);
+  const el = document.createElement('div');
+  el.style.cssText = 'position:sticky;top:0;z-index:9999;background:#fdecea;color:#a93226;border-bottom:2px solid #c0392b;padding:8px 12px;font-size:13px;font-weight:700';
+  el.innerHTML = '⚠ 次のファイルを読み込めませんでした（HTMLと同じフォルダにあるか、読み込む順番を確認してください）：<br>'
+    + missing.map(([, f, use]) => `・${escapeHtml(f)}（${escapeHtml(use)}が使えません）`).join('<br>');
+  document.body.prepend(el);
+}
 
 // 送り状CSVを出力した注文を、今日の出荷としてショップごとに数える（同じ注文は何回出力しても1件）
 async function registerShukka(orderNos) {
   if (!orderNos.length) return;
+  if (!shukkaAuto) { toast('shukka-auto.js がないため、チェックリストの出荷件数を足せませんでした'); return; }
   const shopMap = getOrderShopMap();
   const byShop = new Map();
   orderNos.forEach(no => { const shop = String(shopMap.get(no) || '').trim(); if (!byShop.has(shop)) byShop.set(shop, []); byShop.get(shop).push(no); });
@@ -64,6 +88,7 @@ async function registerFrozen(orderNos) {
 const URL_CREATE_SHIPMENT = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiCreateZaicoShipment";
 const URL_LIST_ZAICO_INVENTORIES = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiListZaicoInventories";
 // zaicoの関数はログインした人だけ使える。ログインのしるし（IDトークン）を付けて送る
+async function zaicoIdTokenOrEmpty() { try { return await zaicoIdToken(); } catch (e) { return ''; } }
 async function zaicoIdToken() {
   const u = getAuth(app).currentUser;
   if (!u) throw new Error('ログインしていないため、zaicoにつなげません。ログインしてから、もう一度お試しください');
@@ -162,6 +187,8 @@ function getOrderDateMs(row) {
 let uploadedFiles = [];
 let pickGroups = [];        // バーコード単位でまとめたピック行
 let masterMapCache = null;  // 商品マスタ（SKU → マスタ）。ピック数算出か検品シート印刷で1回だけ読む
+let masterMapCacheAt = 0;   // 商品マスタを読んだ時刻（直前に読んだものは読み直さない）
+const MASTER_FRESH_MS = 2 * 60 * 1000;
 let pickMeta = null;
 let pickStale = false;
 let dataLoadGeneration = 0;
@@ -187,8 +214,9 @@ window.addEventListener('DOMContentLoaded', () => {
   initOkiSettings();
   initAddrSetting();
   updateAccumulatedData(false);
-  loadMasterItems().then(() => loadCwRequests());
+  // 商品マスタ・コックピット依頼は、ログインできたとき（onAuthStateChanged）に1回だけ読む
   initCwSender();
+  checkRequiredScripts();
 });
 
 /* ---------- 共通 ---------- */
@@ -694,6 +722,10 @@ function compareShopOrder(a, b) {
     }
     return (a.originalIndex ?? 0) - (b.originalIndex ?? 0);
   }
+  if (orderSortState.col === 'shipType') {   // 配送種別で並べ替え（もう一度押すと逆順）
+    const c = compareShipTypes(a.shipType, b.shipType);
+    if (c) return orderSortState.asc ? c : -c;
+  }
   const ca = getCompanyRank(a.shipType), cb = getCompanyRank(b.shipType);
   if (ca !== cb) return ca - cb;
   const ta = getTypeRank(a.kind, a.shipType), tb = getTypeRank(b.kind, b.shipType);
@@ -987,19 +1019,17 @@ function invalidateStockAllocation() {
 }
 
 async function ensureStockAllocation() {
-  if (stockAllocationReady && !stockAllocationStale) return;
-  if (stockAllocationPromise) return stockAllocationPromise;
-
-  const version = stockAllocationVersion;
-  const run = (async () => {
-    await calculateStockAllocation(version);
-  })();
-  stockAllocationPromise = run;
-  try {
-    await run;
-  } finally {
-    if (stockAllocationPromise === run) stockAllocationPromise = null;
+  // 計算の途中でCSVやマスタが変わったときは、新しいデータで計算し直してから進む（最大5回）
+  for (let tries = 0; tries < 5; tries++) {
+    if (stockAllocationReady && !stockAllocationStale) return;
+    if (!stockAllocationPromise) {
+      const run = calculateStockAllocation(stockAllocationVersion);
+      stockAllocationPromise = run;
+      run.finally(() => { if (stockAllocationPromise === run) stockAllocationPromise = null; }).catch(() => {});
+    }
+    await stockAllocationPromise;
   }
+  if (!(stockAllocationReady && !stockAllocationStale)) throw new Error('在庫引当の途中でデータが変わり続けたため、引当を終えられませんでした');
 }
 
 async function calculateStockAllocation(version) {
@@ -1020,7 +1050,7 @@ async function calculateStockAllocation(version) {
       const snap = await getDocs(collection(db, "product_masters"));
       masterMap = new Map();
       snap.forEach(d => masterMap.set(d.id, d.data()));
-      masterMapCache = masterMap;
+      masterMapCache = masterMap; masterMapCacheAt = Date.now();
     } catch (e) {
       if (version !== stockAllocationVersion) return;
       throw new Error('商品マスタを読み込めませんでした: ' + (e && e.message ? e.message : String(e)));
@@ -1178,9 +1208,13 @@ async function calculateStockAllocation(version) {
   try {
     const upd = { updatedAt: new Date().toISOString() };
     upd.holds = {};
+    const loadedKeys = new Set(groups.keys());   // いま読み込んでいる受注CSVの注文
+    const oldLimitSec = Math.floor(Date.now() / 1000) - 14 * 86400;
     Object.keys(oldHolds).forEach(k => {
       const h = oldHolds[k];
-      if (h && h.kind === 'stock') upd.holds[k] = deleteField();
+      if (!h || h.kind !== 'stock') return;
+      // 読み込んでいる注文の保留だけ計算し直す。それ以外（別のPC・前のバッチの注文）は残し、14日より古い保留だけ片づける
+      if (loadedKeys.has(cleanOrderNoNormalized(k)) || (Number(h.atSec) > 0 && Number(h.atSec) < oldLimitSec)) upd.holds[k] = deleteField();
     });
     Object.assign(upd.holds, newStockHolds);
     await setDoc(doc(db, 'settings', 'ship_holds'), upd, { merge: true });
@@ -1205,8 +1239,11 @@ function todayStringLocal() {
 
 function formatOrderDateShort(text, ms) {
   if (text) {
-    const m = String(text).match(/(?:20\d{2}[\/\-年])?(\d{1,2})[\/\-月](\d{1,2})日?\s*(\d{1,2})[:時]?(\d{1,2})?/);
-    if (m) return `${String(m[1]).padStart(2, '0')}/${String(m[2]).padStart(2, '0')} ${String(m[3] || 0).padStart(2, '0')}:${String(m[4] || 0).padStart(2, '0')}`;
+    // 年つき（2026/12/18 など）を先に見る。時刻がない日付だけのときは時刻を出さない
+    const s = String(text);
+    const m = s.match(/(?:20\d{2}[\/\-年])(\d{1,2})[\/\-月](\d{1,2})日?(?:\s*(\d{1,2})[:時](\d{1,2})?)?/)
+           || s.match(/(\d{1,2})[\/\-月](\d{1,2})日?(?:\s*(\d{1,2})[:時](\d{1,2})?)?/);
+    if (m) return `${String(m[1]).padStart(2, '0')}/${String(m[2]).padStart(2, '0')}` + (m[3] ? ` ${String(m[3]).padStart(2, '0')}:${String(m[4] || 0).padStart(2, '0')}` : '');
   }
   if (Number.isFinite(ms)) {
     const d = new Date(ms);
@@ -1333,10 +1370,14 @@ window.processOrderPickCalculation = (opts = {}) => withActionLock('calcPickBtn'
   const pickResultArea = document.getElementById('pickResultArea');
   if (pickResultArea) pickResultArea.innerHTML = '<p class="empty">商品マスタと照合しています…</p>';
   try {
-    const snap = await getDocs(collection(db, "product_masters"));
-    const masterMap = new Map();
-    snap.forEach(d => masterMap.set(d.id, d.data()));
-    masterMapCache = masterMap;
+    // 直前（2分以内）に読んだ商品マスタがあれば、それを使う（引当とあわせて2回読んでいた）
+    let masterMap = masterMapCache;
+    if (!masterMap || Date.now() - masterMapCacheAt > MASTER_FRESH_MS) {
+      const snap = await getDocs(collection(db, "product_masters"));
+      masterMap = new Map();
+      snap.forEach(d => masterMap.set(d.id, d.data()));
+      masterMapCache = masterMap; masterMapCacheAt = Date.now();
+    }
 
     // バーコード → 棚番（セットの中身の棚番が空のとき、単品マスタから拾う）
     const shelfByBc = new Map();
@@ -2131,6 +2172,7 @@ function writeZaicoInvCache() {
 const URL_SYNC_ZAICO_INVENTORY = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiSyncZaicoInventory";
 const ZINV = { meta: null, base: null, baseV: null, patches: new Map(), on: false, failed: false, asked: false, ready: null, readyFn: null };
 function zinvStart() {
+  if (typeof ZaicoCache === 'undefined') { ZINV.failed = true; return Promise.resolve(false); }   // zaico-cache.js がないときはzaicoから直接読む
   if (ZINV.on || ZINV.failed) return ZINV.ready;
   ZINV.on = true;
   ZINV.ready = new Promise(res => { ZINV.readyFn = res; });
@@ -2139,7 +2181,16 @@ function zinvStart() {
   onSnapshot(ref, async snap => {
     const m = snap.data();
     if (!m) {   // まだ写しがない → 作ってもらう（できるまで待つ）
-      if (!ZINV.asked) { ZINV.asked = true; fetch(URL_SYNC_ZAICO_INVENTORY, { method: 'POST' }).catch(fail); }
+      if (!ZINV.asked) {   // ログインのしるしを付けて頼む。失敗の返事が来たら、待たずにzaicoから直接読む
+        ZINV.asked = true;
+        zaicoIdTokenOrEmpty()
+          .then(idToken => fetch(URL_SYNC_ZAICO_INVENTORY, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: 'まとまるくん', idToken }) }))
+          .then(async r => {
+            let d = null; try { d = await r.json(); } catch (_) {}
+            if (!r.ok || (d && d.success === false)) throw new Error((d && d.error) || ('在庫の写しを作れませんでした（' + r.status + '）'));
+          })
+          .catch(fail);
+      }
       return;
     }
     ZINV.meta = m;
@@ -2173,7 +2224,8 @@ async function loadZaicoInventories(force = false) {
     if (force) {
       if (zaicoInvProgress) zaicoInvProgress(0);
       try {
-        const res = await fetch(URL_SYNC_ZAICO_INVENTORY, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: 'まとまるくん' }) });
+        const idToken = await zaicoIdTokenOrEmpty();
+        const res = await fetch(URL_SYNC_ZAICO_INVENTORY, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: 'まとまるくん', idToken }) });
         const d = await res.json();
         if (!d.success) throw new Error(d.error || '更新できませんでした');
       } catch (e) { console.warn('在庫の写しを更新できなかったので、zaicoから直接取り寄せます', e); return loadZaicoInventoriesDirect(true); }
@@ -2457,10 +2509,13 @@ window.linkNotSentFromZaico = (logId, idx) => {
     shelfFor: x => it.shelfNumber || x.place || '',
     onPick: async (x, shelf) => {
       try {
-        const exSnap = await getDocs(collection(db, 'product_masters'));
+        // セット品かどうかは、その商品だけ読んで確かめる（商品マスタを全件読んでいた）
         const setSkus = [];
-        exSnap.forEach(d => { if (d.data().isSet) setSkus.push(d.id); });
-        if (it.skuCodes.some(c => setSkus.includes(c))) { alert('この商品はセット品です。商品マスタタブの「セット品の登録」で中身を設定してください。'); return; }
+        for (const c of it.skuCodes) {
+          const d = await getDoc(doc(db, 'product_masters', c));
+          if (d.exists() && d.data().isSet) setSkus.push(c);
+        }
+        if (setSkus.length) { alert('この商品はセット品です。商品マスタタブの「セット品の登録」で中身を設定してください。'); return; }
         for (const sku of it.skuCodes) {
           masterMapCache = null; await setDoc(doc(db, 'product_masters', sku), {
             skuCode: sku, barcode: x.code, shelfNumber: shelf,
@@ -2488,7 +2543,7 @@ window.loadZaicoInvForMaster = async (force = false) => {
   area.innerHTML = '<p class="empty">zaicoの在庫一覧と商品マスタを読み込んでいます…</p>';
   zaicoInvProgress = n => { area.innerHTML = `<p class="empty">zaicoの在庫一覧を読み込んでいます…（${n.toLocaleString()}件）</p>`; };
   try {
-    const [, snap] = await Promise.all([loadZaicoInventories(force), getDocs(collection(db, 'product_masters'))]); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()]));
+    const [, snap] = await Promise.all([loadZaicoInventories(force), getDocs(collection(db, 'product_masters'))]); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()])); masterMapCacheAt = Date.now();
     zaicoInvMasters = [];
     snap.forEach(d => zaicoInvMasters.push({ id: d.id, ...d.data() }));
     renderZaicoInvTable();
@@ -2788,7 +2843,7 @@ window.resendZaicoProblems = async (id) => {
   // 商品マスタを読み直して、あとから入れたバーコード・棚番を拾う
   let masters = [];
   try {
-    const snap = await getDocs(collection(db, 'product_masters')); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()]));
+    const snap = await getDocs(collection(db, 'product_masters')); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()])); masterMapCacheAt = Date.now();
     snap.forEach(d => masters.push({ sku: d.id, ...d.data() }));
   } catch (err) {
     console.warn('商品マスタを読めませんでした', err);
@@ -3871,7 +3926,7 @@ async function getMasterMapCached() {
   const snap = await getDocs(collection(db, "product_masters"));
   const m = new Map();
   snap.forEach(d => m.set(d.id, d.data()));
-  masterMapCache = m;
+  masterMapCache = m; masterMapCacheAt = Date.now();
   return m;
 }
 // おまけ扱いにする商品名のキーワード（必要に応じて足してください）
@@ -4239,7 +4294,7 @@ window.loadMasterItems = async () => {
   const area = document.getElementById('masterResultArea');
   if (area) area.innerHTML = '<p class="empty">マスタデータを取得しています…</p>';
   try {
-    const [snap] = await Promise.all([getDocs(collection(db, "product_masters")), loadPackMaterials(true)]); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()]));
+    const [snap] = await Promise.all([getDocs(collection(db, "product_masters")), loadPackMaterials(true)]); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()])); masterMapCacheAt = Date.now();
     masterItemsCache = [];
     snap.forEach(d => masterItemsCache.push({ id: d.id, ...d.data() }));
     document.getElementById('masterSearch').value = '';
@@ -5233,7 +5288,9 @@ async function rbMake(){
   const cxSet = new Set();
   try {
     const cs = await getDoc(doc(db, 'settings', 'ship_cancels'));   // 読み取り1回（依頼まとめ管理がまとめて書く）
-    Object.keys((cs.exists() && cs.data().keys) || {}).forEach(k => cxSet.add(cleanOrderNoNormalized(k)));
+    Object.entries((cs.exists() && cs.data().keys) || {}).forEach(([k, v]) => {
+      [k, v && (v.orderNo || v.word)].forEach(raw => { const n = cleanOrderNoNormalized(raw); if (n) cxSet.add(n); });
+    });
   } catch (e) { out.textContent = 'キャンセル済みの受注番号を読めませんでした：' + e.message; return; }
   // 欠品で保留中の注文（holds）と、保留を解除した注文（carry）：settings/ship_holds・読み取り1回
   let holdSet = new Set(), holdCarry = {};
