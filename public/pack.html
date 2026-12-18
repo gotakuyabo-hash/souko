@@ -723,10 +723,24 @@ async function usLabelCheck(raw){
     return true;
   }
   const fmt = n => 'No.' + n + (US.rows[n] && US.rows[n].name ? '（' + US.rows[n].name + '）' : '');
-  const mine = L.nos.filter(n => US.rows[n]);
+  let mine = L.nos.filter(n => US.rows[n]);
+  if (L.d.carrier === 'sagawa') {
+    const fixedFields = [L.d.fixedNo, L.d.fixed, L.d.itemName2, L.d.item2, L.d.managementNo]
+      .map(normalizeText).filter(v => /^\d{16}$/.test(v));
+    fixedFields.push(...String(L.d.items || '').split(' / ')
+      .map(v => String(v).trim()).filter(v => /^\d{16}$/.test(v)));
+    const fixedSet = new Set(fixedFields);
+    Object.keys(US.rows).forEach(n => {
+      const r = US.rows[n];
+      const generated = ShipKeys.sagawaManagementNo(r && r.orderId);
+      if (generated && fixedSet.has(normalizeText(generated))) mine.push(Number(n));
+      if (r && r.orderId && ShipKeys.orderMatch(r.orderId, L.d.orderNo)) mine.push(Number(n));
+    });
+    mine = [...new Set(mine)].filter(n => US.rows[n]);
+  }
   if (US.sel) {
     const bd = usBundle(US.sel);
-    if (L.nos.some(n => bd.nos.includes(n))) {
+    if (mine.some(n => bd.nos.includes(n))) {
       bd.nos.forEach(n => US.labeled.add(n));
       const target = bd.nos.includes(US.sel) && !usPacked(US.sel) && !usStop(US.sel) ? US.sel : bd.nos.find(n => !usPacked(n) && !usStop(n));
       if (target) { await usPutIn(target, '✓ 送り状OK（' + (L.d.carrierName || '') + ' ' + L.trk + '）'); return true; }
