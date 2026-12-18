@@ -24,6 +24,7 @@ const lzMonthEnd = ym => { const [y,m] = String(ym || '').split('-').map(Number)
 const lzAddMonth1 = s => { const [y,m,d] = String(s || '').split('-').map(Number); if (!y || !m || !d) return ''; const last = new Date(y,m+1,0).getDate(); const n = new Date(y,m,Math.min(d,last)); return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`; };
 
 function lzReset() {
+  LZ.token++;   // 読み込み中の結果を捨てる（前のセラーの在庫が出ないように）
   if (LZ.unsub) { LZ.unsub(); LZ.unsub = null; }
   smUnsubs.forEach(u => u()); smUnsubs = []; SM_REMARKS = null; SM_OUTS = {};
   LZ.bySeller.clear();
@@ -64,8 +65,8 @@ async function lzSaveCache() {
     for (let i = 0; i < n; i++) b.set(doc(ref, 'parts', 'p' + i), { i, v, s: json.slice(i * LZ_PART, (i + 1) * LZ_PART) });
     for (let i = n; i < n + 10; i++) b.delete(doc(ref, 'parts', 'p' + i));
     b.set(ref, { v, parts: n, sheetId: seller.sheetId || '', client: LZ_CLIENT, by: S.user.email, at: serverTimestamp() });
-    LZ.v = v;
     await b.commit();
+    LZ.v = v;   // 保存できてから版番号を進める
   } catch (e) { console.warn('ラザダくんの保存に書けませんでした', e); }
 }
 // ラザダくん側で入庫・出荷・出庫があったら、自動で差し替える
@@ -94,6 +95,7 @@ async function lzLoadSellers() {
     const cur = LZ.sellers.find(x => x.id === saved) || LZ.sellers.find(x => /lazada/i.test(x.platform || '')) || LZ.sellers[0];
     if (cur) lzSelect(cur.id); else render();
   } catch (e) {
+    if (e.code !== 'permission-denied') LZ.sellersLoaded = false;   // 通信エラーなどは、次の表示でもう一度読む
     LZ.sellersErr = e.code === 'permission-denied' ? 'ラザダくんのセラー一覧（deliverySellers）を読む許可がありません。Firestoreのルールを確認してください。' : 'セラー一覧を読み込めませんでした：' + e.message;
     render();
   }
@@ -141,7 +143,7 @@ async function lzLoadBillData() {
     LZ.sellers = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(x => x.sheetId)
       .sort((a, b) => String(a.name).localeCompare(String(b.name), 'ja'));
     LZ.sellersLoaded = true;
-    const cacheAndFresh = await Promise.all(LZ.sellers.map(async seller => {
+    await Promise.all(LZ.sellers.map(async seller => {
       const cached = await lzReadCache(seller.id).catch(() => null);
       if (cached) {
         LZ.bySeller.set(seller.id, cached.data);
@@ -151,7 +153,7 @@ async function lzLoadBillData() {
         const fresh = await lzRun(seller.sheetId, 'getData');
         if (fresh) {
           LZ.bySeller.set(seller.id, fresh);
-          if (seller.id === LZ.sid) LZ.D = fresh;
+          if (seller.id === LZ.sid && !LZ.writing) LZ.D = fresh;   // 記録中は上書きしない
         }
       } catch (e) {
         console.warn('lzLoadBillData:', seller.id, e);
@@ -210,7 +212,7 @@ function lzFeeRows(D, ym) {
     .forEach(b => {
       const k = key(b.code, b.name);
       if (!lots.has(k)) lots.set(k, []);
-      lots.get(k).push({ k, code: codeOf(b.code, b.name), name: stockName.get(k) || b.name, inDate: b.inDate, left: Number(b.inQty) });
+      lots.get(k).push({ k, code: codeOf(b.code, b.name), name: stockName.get(k) || String(b.name || '').trim(), inDate: b.inDate, left: Number(b.inQty) });
     });
   const take = (k, qty) => {
     const ls = lots.get(k); if (!ls) return;
@@ -314,9 +316,16 @@ async function smOutDo(orderNo) {
   const seller = lzSeller(), sid = LZ.sid;
   LZ.writing = true;
   try {
+    const doneLines = [];
     for (const l of ok) {
       const rec = { code: l.row.code, name: l.row.name, qty: l.qty, date: todayYmd(), dest: 'Shopee', staff: lzStore('lastStaff'), note: 'ShopeeMate ' + orderNo };
-      const res = await lzRun(seller.sheetId, 'addManualOut', rec);
+      let res;
+      try { res = await lzRun(seller.sheetId, 'addManualOut', rec); }
+      catch (e) {
+        // 途中で失敗したら、どこまで記録できたかを知らせる（残りは出庫済み扱いになるため）
+        throw new Error((doneLines.length ? `${doneLines.join('、')} は出庫済み。` : '') + `${l.row.name} で失敗：${e.message}（残りはラザダくんの手動出庫で入れてください）`);
+      }
+      doneLines.push(l.row.name);
       if (sid === LZ.sid) {
         if (res && res.data) { LZ.D = res.data; LZ.bySeller.set(sid, res.data); await lzSaveCache(); }
         else { LZ.D.manual = (LZ.D.manual || []).concat([{ row: -Date.now(), id: '', ...rec }]); LZ.bySeller.set(sid, LZ.D); }
@@ -334,7 +343,7 @@ async function smOutDo(orderNo) {
     toast(`注文 ${orderNo} の ${ok.length}品目を出庫しました`);
     render();
   } catch (e) {
-    toast('出庫できませんでした：' + e.message);
+    toast('出庫できませんでした：' + e.message, true);
   } finally {
     LZ.writing = false;
     render();
@@ -457,7 +466,7 @@ function openLzOut(presetKey, opt = {}) {
   $('lzoGo').onclick = async () => {
     const r = pick(), qty = toNum($('lzoQ').value), date = $('lzoD').value;
     if (!r) { toast('商品を選んでください'); return; }
-    if (!(qty > 0)) { toast('出庫数を1以上で入れてください'); return; }
+    if (!Number.isInteger(qty) || qty <= 0) { toast('出庫数を1以上の整数で入れてください'); return; }
     if (!date) { toast('出庫日を入れてください'); return; }
     if (qty > r.stock && !confirm(`在庫（${r.stock}点）より多く出庫します。よろしいですか？`)) return;
     if (sid !== LZ.sid) { toast('セラーが切り替わりました。もう一度開いてください'); closeSheet(); return; }
@@ -571,6 +580,8 @@ function openLzIn(opt = {}) {
     const entry = { name: $('lziN').value.trim(), code: lzCode($('lziC').value), planned: half($('lziP').value).trim(), expiry: $('lziE').value.trim(),
       inDate: $('lziD').value, inQty: half($('lziQ').value).trim(), staff: $('lziS').value.trim(), note: $('lziNote').value.trim() };
     if (!entry.name) { toast('商品名を入れてください'); return; }
+    if (entry.inQty !== '' && !/^\d+$/.test(entry.inQty)) { toast('入庫数量は数字で入れてください'); return; }
+    if (entry.planned !== '' && !/^\d+$/.test(entry.planned)) { toast('入荷予定数は数字で入れてください'); return; }
     if (entry.inDate && entry.inQty === '') { toast('入荷日を入れたときは入庫数量も入れてください'); return; }
     if (!entry.inDate && entry.planned === '') { toast('入荷待ちで登録するときは入荷予定数を入れてください'); return; }
     if (sid !== LZ.sid) { toast('セラーが切り替わりました。もう一度開いてください'); closeSheet(); return; }
