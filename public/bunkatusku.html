@@ -48,10 +48,12 @@
            （チェックリストで足す先を選んだサービスは「手入力＋自動」の合計になる）
    ========================================================= */
 // 出荷件数の自動加算：中身は shukka-auto.js（まとまるくん・梱包くん・ラザダくん・分割くん・USくんで共通）
-const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js' });
-        window.shukkaAuto = shukkaAuto;
-        
+        // 商品マスタの読み込みを先に動かす（shukka-auto.js が読めなくてもマスタは読み込まれるように）
         window.initFirestoreMaster();
+
+        try {
+            window.shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js' });
+        } catch (e) { console.warn('shukka-auto.js を読み込めませんでした', e); }
     </script>
 
     <style>
@@ -459,7 +461,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
         </div>
     </div>
 
-    <div id="bulkMasterModal"class="hidden fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+    <div id="bulkMasterModal" class="hidden fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
         <div class="bg-white rounded-2xl shadow-xl max-w-2xl w-full p-6 space-y-4">
             <div class="flex justify-between items-center border-b pb-3">
                 <h3 class="font-bold text-sm"><i class="fa-solid fa-file-csv text-slate-400 mr-2"></i>CSV・コピペマスタ一括登録</h3>
@@ -1533,6 +1535,13 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                         processAllData();
                     }
                 };
+                reader.onerror = () => {
+                    alert(`読み込みに失敗しました：${file.name}`);
+                    if (++loaded === targets.length) {
+                        document.getElementById('loadingState').classList.add('hidden');
+                        processAllData();
+                    }
+                };
                 reader.readAsArrayBuffer(file);
             });
         }
@@ -1684,7 +1693,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 trackingCol = trackingCol >= 0 ? trackingCol : 0;
                 orderCol = orderCol >= 0 ? orderCol : 1;
                 productCol = productCol >= 0 ? productCol : 2;
-                headerRow = rows.length ? 0 : -1;
+                headerRow = -1;   // 見出しが見つからないときは1行目から読む（見出し行は isHeaderRow で除く）
             }
 
             return { headerRow, trackingCol, orderCol, productCol };
@@ -1696,7 +1705,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 const cols = findPackingColumns(fileObj.rows);
                 const startRow = cols.headerRow >= 0 ? cols.headerRow + 1 : 0;
                 fileObj.rows.slice(startRow).forEach(row => {
-                    if (isHeaderRow(row)) return;
+                    if (isHeaderRow([row[cols.trackingCol], row[cols.orderCol], row[cols.productCol]])) return;
                     const trackingNum = cols.trackingCol >= 0 ? normPackingValue(row[cols.trackingCol]) : "";
                     const orderSn = cols.orderCol >= 0 ? normPackingValue(row[cols.orderCol]) : "";
                     const productInfo = cols.productCol >= 0 ? String(row[cols.productCol] ?? '') : "";
@@ -2205,7 +2214,7 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                     };
                     // text/plain で送るとGAS側でCORSエラーになりにくい
                     const resp = await fetch(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) });
-                    const data = await resp.json();
+                    const data = await readGas(resp);
                     if (!data.ok) throw new Error(data.error || '不明なエラー');
 
                     let html = `<i class="fa-solid fa-circle-check mr-1"></i>${data.writtenOrders}件（${data.written}行）書き込みました`;
