@@ -55,6 +55,7 @@
       const cOrder = find(/お客様管理番号/), cType = find(/送り状種類/), cDel = find(/^削除区分$/);   // e飛伝で削除した送り状は保存しない
       const cTexts = head.map((h, i) => /品名|記事/.test(h) ? i : -1).filter(i => i >= 0);
       const cItem2 = head.findIndex(h => /^品名\s*[2２]$/.test(String(h).replace(/[\u3000 ]/g, '')));
+      const cItem3 = head.findIndex(h => /^品名\s*[3３]$/.test(String(h).replace(/[\u3000 ]/g, '')));
       if (cTrk < 0) return { rows:[], error:`${fileName}：追跡番号の列が見つかりません` };
       rows.slice(1).forEach(r => {
         const trk = clean(r[cTrk]).replace(/[^0-9]/g, ''); if (trk.length < 10) return;
@@ -69,7 +70,8 @@
           const m = clean(r[cItem2]).match(/(?:^|[^0-9])([0-9]{16})(?:[^0-9]|$)/);
           if (m) fixedNo = m[1];
         }
-        const orderNo = managementNo;
+        const itemOrderNo = sagawa && cItem3 >= 0 ? clean(r[cItem3]) : '';
+        const orderNo = itemOrderNo || managementNo;
         out.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '', name: cName >= 0 ? clean(r[cName]) : '',
           tel:cTel >= 0 ? clean(r[cTel]) : '', zip:cZip >= 0 ? clean(r[cZip]) : '',
           orderNo, managementNo, fixedNo, type: cType >= 0 ? clean(r[cType]) : '', texts, file:fileName });
