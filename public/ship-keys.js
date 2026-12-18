@@ -51,7 +51,10 @@
   function keys(r) {
     const ks = new Set(), add = k => { k = String(k || ''); if (k.length >= 4 && k.length <= 60) ks.add(k); };
     add(norm(r.tracking)); add(norm(r.orderNo)); add(norm(r.managementNo)); add(norm(r.fixedNo)); add(norm(r.customerManagementNo)); add(normName(r.name));
-    if (r.carrier === 'sagawa') return Array.from(ks).slice(0, 30);
+    if (r.carrier === 'sagawa') {
+      (r.nos || []).forEach(n => add(String(n)));
+      return Array.from(ks).slice(0, 30);
+    }
     // 欄まるごとが受注番号のもの（主にヤマトの記事）を先に入れる（30個までで切れないように）
     (r.texts || []).forEach(t => { const s = String(t || '').trim(); const m = s.match(/^No[:：]\s*(\S.{0,60})$/i); if (m) add(norm(m[1])); else if (/^(No\.?\s*)?[0-9A-Za-z][0-9A-Za-z\-]{5,}$/i.test(s)) add(norm(s.replace(/^No[:：.]?\s*/i, ''))); });
     (r.texts || []).forEach(t => {
@@ -118,5 +121,5 @@
   }
 
   global.ShipKeys = { norm, normName, nosFromTexts, keys, segOrderNo, sagawaManagementNo, orderKey, orderMatch, cancelKey,
-    normalizeText, normalizeName, normalizePhone, normalizePostal, phoneMatch, resolveSagawaOrder, VERSION: 5 };
+    normalizeText, normalizeName, normalizePhone, normalizePostal, phoneMatch, resolveSagawaOrder, VERSION: 6 };
 })(window);

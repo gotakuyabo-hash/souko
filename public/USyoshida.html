@@ -2806,8 +2806,8 @@ function issuedRows(kind, rows, fileName){
     const cDel = head.findIndex(h => /^削除区分$/.test(h));   // e飛伝で削除した送り状は使わない
     const cTracking = findCol(/お問い合せ送り状No\./);
     const cDate = findCol(/^出荷日$/);
-    const cItem2 = findCol(/^品名2$/);
-    const cItem3 = findCol(/^品名3$/);
+    const cItem2 = head.findIndex(h => h.normalize('NFKC') === '品名2');
+    const cItem3 = head.findIndex(h => h.normalize('NFKC') === '品名3');
     const ciTracking = cTracking >= 0 ? cTracking : 0;
     const ciDate = cDate >= 0 ? cDate : 2;
     const ciItem2 = cItem2 >= 0 ? cItem2 : 39;
@@ -2816,7 +2816,10 @@ function issuedRows(kind, rows, fileName){
       if (!r || !t(r[ciTracking])) return;
       if (cDel >= 0 && t(r[cDel]) && t(r[cDel]) !== '0') return;
       const texts = cTexts.map(i => t(r[i])).filter(Boolean);
-      out.push({ carrier:'佐川急便', type:'', tracking:t(r[ciTracking]), orderNo:t(r[ciItem3]), fixedNo:t(r[ciItem2]), nos:ShipKeys.nosFromTexts(texts), date:normDate(r[ciDate]),
+      const orderNo = t(r[ciItem3]);
+      const fixedFromColumn = t(r[ciItem2]);
+      const fixedNo = /^\d{16}$/.test(fixedFromColumn) ? fixedFromColumn : ShipKeys.sagawaManagementNo(orderNo);
+      out.push({ carrier:'佐川急便', type:'', tracking:t(r[ciTracking]), orderNo, fixedNo, nos:ShipKeys.nosFromTexts(texts), date:normDate(r[ciDate]),
         name: cName >= 0 ? t(r[cName]) : '', tel:cTel >= 0 ? t(r[cTel]) : '', zip:cZip >= 0 ? t(r[cZip]) : '',
         texts, file:fileName || '' });
     });
@@ -2865,9 +2868,11 @@ async function saveSharedShipments(list, deleted){
     const code = SHIP_CODE[c.carrier], trk = String(c.tracking || '').replace(/\D/g, '');
     if (!code || trk.length < 10 || trk.length > 14) return;
     const texts = (c.texts || []).slice(0, 8);
-    const fixedNo = String(c.fixedNo || (code === 'sagawa'
-      ? (texts.find(v => /^\d{16}$/.test(String(v).trim())) || '')
-      : '')).trim();
+    let fixedNo = String(c.fixedNo || '').trim();
+    if (code === 'sagawa' && !/^\d{16}$/.test(fixedNo)) {
+      fixedNo = texts.map(v => String(v).trim()).find(v => /^\d{16}$/.test(v))
+        || ShipKeys.sagawaManagementNo(c.orderNo);
+    }
     const data = { carrier:code, carrierName:SHIP_NAME[code], tracking:trk, type:c.type || '',
       date: /^\d{4}-\d{2}-\d{2}$/.test(c.date || '') ? c.date : '', name:String(c.name || '').slice(0, 60),
       tel:String(c.tel || '').slice(0, 30), zip:String(c.zip || '').replace(/\D/g, '').slice(0, 10),
