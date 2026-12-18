@@ -321,14 +321,14 @@ async function appendQaToSheet(params) {
   }
 
   const title = target.properties.title;
-  const now = new Date();
+  const now = new Date(Date.now() + 9 * 3600 * 1000);   // 日本時間（サーバーはUTCで動くため）
   const timestamp = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, "0"),
-    String(now.getDate()).padStart(2, "0")
+    now.getUTCFullYear(),
+    String(now.getUTCMonth() + 1).padStart(2, "0"),
+    String(now.getUTCDate()).padStart(2, "0")
   ].join("/") + " " + [
-    String(now.getHours()).padStart(2, "0"),
-    String(now.getMinutes()).padStart(2, "0")
+    String(now.getUTCHours()).padStart(2, "0"),
+    String(now.getUTCMinutes()).padStart(2, "0")
   ].join(":");
   const rows = items.map(item => [
     String(item.category || "").trim(),
@@ -366,16 +366,16 @@ async function appendQaToDoc(params) {
     ? (content[content.length - 1].endIndex || content.length)
     : 1;
   const insertIndex = Math.max(1, endIndex - 1);
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const dd = String(now.getDate()).padStart(2, "0");
-  const hh = String(now.getHours()).padStart(2, "0");
-  const mi = String(now.getMinutes()).padStart(2, "0");
+  const now = new Date(Date.now() + 9 * 3600 * 1000);   // 日本時間（サーバーはUTCで動くため）
+  const yyyy = now.getUTCFullYear();
+  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(now.getUTCDate()).padStart(2, "0");
+  const hh = String(now.getUTCHours()).padStart(2, "0");
+  const mi = String(now.getUTCMinutes()).padStart(2, "0");
   let text = "\n━━━━━━━━━━━━━━━━━━━━\n";
   text += "【自動抽出Q&A追記 - " + yyyy + "/" + mm + "/" + dd + " " + hh + ":" + mi + " / 担当: " + by + "】\n";
 
-  items.forEach((item, i) => {
+  items.forEach(item => {
     const category = String(item.category || "").trim();
     const question = String(item.question || "").trim();
     const answer = String(item.answer || "").trim();
@@ -528,8 +528,8 @@ async function handleRequest(p) {
       result = await getAiConfigForEdit();
     } else if (action === "save_ai_config") {
       result = await saveAiConfig(p);
-    } else if (action === "suggest_ai_rules") {
-      result = await suggestAiRules(p);
+    } else if (action === "suggest_ai_rules" || action === "extract_qa_candidates") {
+      result = await extractQaCandidates(p);
     } else if (action === "get_room_note") {
       result = await getRoomNote(p.room_id);
     } else if (action === "save_room_note") {
@@ -1212,7 +1212,6 @@ async function roomFacts(account, roomId) {
 
 // 返信案・新規発信の文章を作成
 async function generateAiReply(params) {
-  const roomName = params.room_name || "ルーム";
   const contextText = params.context || "";
   const customPrompt = params.custom_prompt || "";
   const tone = params.tone || "通常";
@@ -1813,14 +1812,12 @@ async function getOptionList(label, fresh) {
   if (hit) return hit;
 
   // 手動修正（コックピットの「🎥 撮影オプション」で変更した内容）
+  //   保存先はコックピットと同じ cw_server/option_overrides（JSON）
   const ov = {};
   try {
-    const snap = await db.collection("option_overrides").where("label", "==", label).get();
-    snap.forEach(d => {
-      const o = d.data();
-      const k = normalize(o.k || o.kanriNo || "");
-      if (k.length >= 2) ov[k] = o;
-    });
+    const all = await getOptionOverrides();
+    const byLabel = all[label] || {};
+    Object.keys(byLabel).forEach(k => { if (k.length >= 2) ov[k] = byLabel[k]; });
   } catch (e) {
     console.error("手動修正の読み込みに失敗: " + e.message);
   }
@@ -3601,6 +3598,7 @@ const PACKING_LIST_EXT = {
 exports.sendPackingListToChatwork = onCall(
   { region: REGION, secrets: [CW_TOKEN_STAFF], memory: "256MiB", timeoutSeconds: 60 },
   async (request) => {
+    if (!request.auth) throw new HttpsError("unauthenticated", "ログインが必要です");
     const { fileName, fileBase64, message } = request.data || {};
 
     if (typeof fileName !== "string" || typeof fileBase64 !== "string") {
@@ -3804,6 +3802,7 @@ async function nisshintoaReplyHead(token, date) {
 exports.sendNisshintoaReport = onCall(
   { region: REGION, secrets: [CW_TOKEN_STAFF], memory: "256MiB", timeoutSeconds: 60 },
   async (request) => {
+    if (!request.auth) throw new HttpsError("unauthenticated", "ログインが必要です");
     const { date, count, normal, fba, body, by } = request.data || {};
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) throw new HttpsError("invalid-argument", "日付が正しくありません");
     const n = Number(count);
@@ -3851,13 +3850,13 @@ exports.sendNisshintoaReport = onCall(
     try { await markSentFromCockpit(NISSHINTOA_ROOM_ID, finalText); } catch (e) {}   // AI添削ログに入れないための目印
 
     await ref.set({
-      sent: { [date]: { count: n, normal: Number.isInteger(Number(normal)) ? Number(normal) : n, fba: Number.isInteger(Number(fba)) ? Number(fba) : 0, body: finalText, sentAt: nowSec(), sends: sends + 1, by: String(by || "").slice(0, 40), messageId: String((posted && posted.message_id) || "") } }
+      sent: { [date]: { count: n, normal: Number.isInteger(Number(normal)) ? Number(normal) : n, fba: Number.isInteger(Number(fba)) ? Number(fba) : 0, body: finalText, sentAt: nowSec(), sends: sends, by: String(by || "").slice(0, 40), messageId: String((posted && posted.message_id) || "") } }
     }, { merge: true });
 
     let checked = false;
     try { checked = (await autoCheckChecklist(date, NISSHINTOA_CHECK, "nisshintoa")).ok; }
     catch (e) { console.error("チェックリストにレ点を付けられませんでした: " + e.message); }
-    return { ok: true, checked, sends: sends + 1, replied: !!replyHead };
+    return { ok: true, checked, sends: sends, replied: !!replyHead };
   }
 );
 
@@ -3895,6 +3894,7 @@ const MINUTES_RULES = `【ルール】
 exports.makeMinutes = onCall(
   { region: REGION, secrets: [OPENAI_API_KEY], memory: "256MiB", timeoutSeconds: 300 },
   async (request) => {
+    if (!request.auth) throw new HttpsError("unauthenticated", "ログインが必要です");
     const { date, title, attendees, transcript } = request.data || {};
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) throw new HttpsError("invalid-argument", "日付が正しくありません");
     const text = String(transcript || "").trim();
