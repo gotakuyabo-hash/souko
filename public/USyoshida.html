@@ -185,7 +185,7 @@ table.res th{background:var(--bg);border-top:0;white-space:nowrap}
 .st-warn{color:#b25e00;font-weight:700}
 .st-ng{color:var(--danger);font-weight:700}
 .mini{padding:3px 8px;font-size:12px}
-#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:var(--surface);padding:10px 18px;border-radius:6px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw;z-index:9}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:var(--surface);padding:10px 18px;border-radius:6px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw;z-index:10000}
 #toast.show{opacity:1}
 /* ===== zaico在庫 ===== */
 .zseg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;width:max-content}
@@ -885,9 +885,9 @@ $('#btnSaveSettings').onclick = async () => {
 };
 
 /* ===== 検索 ===== */
-document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+document.querySelectorAll('.search .seg button').forEach(b => b.onclick = () => {
   state.mode = b.dataset.mode;
-  document.querySelectorAll('.seg button').forEach(x => { x.classList.toggle('on', x===b); x.setAttribute('aria-selected', x===b); });
+  document.querySelectorAll('.search .seg button').forEach(x => { x.classList.toggle('on', x===b); x.setAttribute('aria-selected', x===b); });
   $('#q').placeholder = state.mode === 'no'
     ? 'No.を入力または貼り付け（例：10266 10267）'
     : '倉庫追跡番号を入力または貼り付け（改行・スペース・カンマ区切りで複数OK。3桁以上で候補が出ます）';
@@ -1054,7 +1054,7 @@ $('#q').addEventListener('blur', () => setTimeout(closeSugg, 120));
 
 /* ===== 同梱・注意の判定 ===== */
 // 備考欄のNo.（5〜6桁。電話番号など長い数字の一部は拾わない）
-function noteNos(note){ return (String(note||'').match(/(?<!\d)\d{5,6}(?!\d)/g) || []).map(Number); }
+function noteNos(note){ return (String(note||'').match(/(?:^|\D)\d{5,6}(?!\d)/g) || []).map(s => Number(s.replace(/\D/g,''))); }
 function groupOf(no){ const g = state.groups.find(g => g.rows.indexOf(no) >= 0); return g ? g.key : ''; }
 function infoOf(r){
   const badges = [];
@@ -1944,6 +1944,10 @@ $('#dlYamato').onclick = () => saveCsv('yamato');
 $('#dlSagawa').onclick = () => saveCsv('sagawa');
 
 function saveCsv(carrier){
+  try { saveCsvMain(carrier); }
+  catch(e){ console.error(e); toast('CSVを作れませんでした：'+e.message, 8000); }
+}
+function saveCsvMain(carrier){
   if (!L.shipDate) { toast('出荷日を選んでください'); return; }
   const cfg = labelCfg();
   const list = L.labels.filter(l => l.include && l.carrier===carrier);
@@ -2010,7 +2014,7 @@ async function updateScopeInfo(){
     const nos = packed._nos || [];
     el.textContent = nos.length
       ? '本日梱包完了にした注文：'+nos.length+'件（'+nos.map(no => 'No.'+no).join('、')+'）'
-      : '本日梱包完了にした注文は未完了です';
+      : '本日梱包完了にした注文はまだありません';
   }catch(e){
     console.error(e);
     el.textContent = '本日梱包完了にした注文：読み込めませんでした（'+(e.message || e)+'）';
@@ -2935,9 +2939,9 @@ async function saveSharedShipments(list, deleted){
     const writes = [...todo, ...cx.map(x => [db.collection('shipments').doc(x.id),
       { canceled:true, canceledAt:Math.floor(Date.now() / 1000), canceledBy:(state.user && state.user.email) || '', canceledReason:'e飛伝で削除' }])];
     if (writes.length) await batchSetAll(writes);
-    if (cx.length) toast('e飛伝で削除された送り状 '+cx.length+'件を、取り消し済みにしました', 5000);
-    toast(todo.length ? '共有の発行済みデータに保存しました（新しく '+todo.length+'件'+(skip ? '・保存済み '+skip+'件はそのまま' : '')+'）'
-      : '共有の発行済みデータには、すべて保存済みでした（'+skip+'件）');
+    const cxMsg = cx.length ? '（e飛伝で削除された送り状 '+cx.length+'件は取り消し済みにしました）' : '';
+    toast((todo.length ? '共有の発行済みデータに保存しました（新しく '+todo.length+'件'+(skip ? '・保存済み '+skip+'件はそのまま' : '')+'）'
+      : '共有の発行済みデータには、すべて保存済みでした（'+skip+'件）') + cxMsg, cx.length ? 7000 : 3200);
   }
   catch(e){ console.warn(e); toast('共有の発行済みデータに保存できませんでした（このアプリでの紐づけはそのまま使えます）：'+e.message, 7000); }
 }
@@ -3319,6 +3323,7 @@ function robotAccDetectShow(){
     el.innerHTML = '<span class="st-warn">店舗（'+esc(shops)+'）からアカウントを決められませんでした。選んでください（次からは自動で選びます）</span>';
   }
 }
+$('#robotAcc').onchange = e => lsSet('dm_robot_acc', e.target.value);
 function robotAccRender(){
   const sel = $('#robotAcc'); if (!sel) return;
   const list = robotAccs(), saved = lsGet('dm_robot_acc');
