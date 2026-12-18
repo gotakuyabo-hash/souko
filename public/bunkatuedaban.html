@@ -49,7 +49,10 @@
            （チェックリストで足す先を選んだサービスは「手入力＋自動」の合計になる）
    ========================================================= */
 // 出荷件数の自動加算：中身は shukka-auto.js（まとまるくん・梱包くん・ラザダくん・分割くん・USくんで共通）
-const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js' });
+let shukkaAuto = null;
+        try {
+            shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js' });
+        } catch (e) { console.warn('shukka-auto.js が読み込めませんでした（出荷件数の自動加算だけ止まります）', e); }
         window.shukkaAuto = shukkaAuto;
 
         // Chatwork送信用（Cloud Functions：東京リージョン）
@@ -799,77 +802,69 @@ const shukkaAuto = ShukkaAuto.create({ getDb: () => db, fsUrl: 'https://www.gsta
                 alert('有効なデータが見つかりませんでした。');
                 return;
             }
-            const existingKeys = new Set(multiplierMaster.map(m => String(m.key).toLowerCase()));
+            // 同じ「SKU＋商品名」の行は最初の1行だけ使う（セット商品は同じSKUで複数行あってOK）
             const seen = new Set();
-            const toAdd = [];
-            const toUpdate = [];
-            let existCount = 0, dupCount = 0, invalidCount = 0;
+            const groups = new Map();   // SKU(小文字) → 行の配列
+            let dupCount = 0, invalidCount = 0;
 
             rows.forEach(r => {
-                const lk = r.key.toLowerCase();
                 if (!isValidDocId(r.key)) { invalidCount++; return; }
-                if (seen.has(lk)) { dupCount++; return; }             // インポート内の重複は最初の1件のみ
-                seen.add(lk);
-                if (existingKeys.has(lk)) {
-                    existCount++;
-                    toUpdate.push(r);
-                } else {
-                    toAdd.push(r);
-                }
+                const lk = r.key.toLowerCase();
+                const rowKey = lk + '|' + String(r.jpName || '').trim();
+                if (seen.has(rowKey)) { dupCount++; return; }
+                seen.add(rowKey);
+                if (!groups.has(lk)) groups.set(lk, []);
+                groups.get(lk).push(r);
             });
 
-            const detail = `（登録済みなので棚番等を更新 ${existCount}件 / 重複 ${dupCount}件 / 使えないSKU ${invalidCount}件）`;
-            if (toAdd.length === 0 && toUpdate.length === 0) {
-                alert(`新しく追加できるSKUはありませんでした。\n${detail}`);
+            if (groups.size === 0) {
+                alert(`登録できるSKUはありませんでした。\n（重複 ${dupCount}件 / 使えないSKU ${invalidCount}件）`);
                 return;
             }
 
-            try {
-                const writes = [];
-                toAdd.forEach(r => writes.push(batch => batch.set(masterDocRef(r.key), {
-                    key: r.key,
-                    items: [{
-                        jpName: r.jpName,
-                        shelf: r.shelf || '',
-                        multiplier: r.multiplier || 1,
-                        ...(r.imageUrl ? { imageUrl: r.imageUrl } : {})
-                    }]
-                })));
-                toUpdate.forEach(r => writes.push(batch => {
-                    const rule = multiplierMaster.find(m => String(m.key).toLowerCase() === r.key.toLowerCase());
-                    if (!rule) return;
-                    const items = (rule.items || []).map(item => ({ ...item }));
-                    const itemIndex = items.findIndex(item =>
-                        r.jpName && String(item.jpName || '').trim() === r.jpName
-                    );
-                    if (itemIndex >= 0) {
-                        items[itemIndex].jpName = r.jpName;
-                        items[itemIndex].shelf = r.shelf || '';
-                        items[itemIndex].multiplier = r.multiplier || 1;
-                        if (r.imageUrl) items[itemIndex].imageUrl = r.imageUrl;
-                        else delete items[itemIndex].imageUrl;
-                    } else if (items.length === 1) {
-                        items[0] = {
-                            jpName: r.jpName,
-                            shelf: r.shelf || '',
-                            multiplier: r.multiplier || 1,
-                            ...(r.imageUrl ? { imageUrl: r.imageUrl } : {})
-                        };
+            const toItem = (r, old) => {
+                const it = { ...(old || {}), jpName: r.jpName, shelf: r.shelf || '', multiplier: r.multiplier || 1 };
+                if (r.imageUrl) it.imageUrl = r.imageUrl;   // 画像URLが空欄のときは、今の画像をそのまま残す
+                return it;
+            };
+
+            const entries = [];
+            let addSku = 0, updSku = 0, addItem = 0, updItem = 0;
+
+            groups.forEach((groupRows, lk) => {
+                const rule = findMaster(lk);
+                if (!rule) {
+                    // 新しいSKU：CSVの行をそのまま商品構成にする
+                    entries.push({ key: groupRows[0].key, items: groupRows.map(r => toItem(r)) });
+                    addSku++; addItem += groupRows.length;
+                    return;
+                }
+                const items = (rule.items || []).map(it => ({ ...it }));
+                groupRows.forEach(r => {
+                    const idx = items.findIndex(it => String(it.jpName || '').trim() === r.jpName);
+                    if (idx >= 0) {
+                        items[idx] = toItem(r, items[idx]);
+                        updItem++;
+                    } else if (groupRows.length === 1 && items.length === 1) {
+                        // 単品SKUで商品名を変えた場合は、追加ではなく名前を書き換える
+                        items[0] = toItem(r, items[0]);
+                        updItem++;
                     } else {
-                        items.push({
-                            jpName: r.jpName,
-                            shelf: r.shelf || '',
-                            multiplier: r.multiplier || 1,
-                            ...(r.imageUrl ? { imageUrl: r.imageUrl } : {})
-                        });
+                        items.push(toItem(r));
+                        addItem++;
                     }
-                    batch.set(masterDocRef(r.key), { key: r.key, items });
-                }));
-                await commitInChunks(writes);
+                });
+                entries.push({ key: rule.key, items });
+                updSku++;
+            });
+
+            const detail = `（重複 ${dupCount}件 / 使えないSKU ${invalidCount}件）`;
+            try {
+                await commitInChunks(entries.map(en => batch => batch.set(masterDocRef(en.key), en)));
                 await window.initFirestoreMaster();
                 closeMasterImportModal();
                 if (allFilesRawData.length > 0) processAllData();
-                alert(`${toAdd.length}件を新規追加、${toUpdate.length}件を棚番などに更新しました。\n${detail}`);
+                alert(`新しいSKU ${addSku}件・登録済みSKU ${updSku}件を保存しました。\n商品：更新 ${updItem}件 / 追加 ${addItem}件\n${detail}`);
             } catch (e) {
                 console.error(e);
                 alert('インポート中にエラーが発生しました');
