@@ -1864,6 +1864,19 @@ function clLoad(date) {
       };
       renderDutyBox();
       renderMorning();
+      // トイレ・ごみ出し・朝礼のチェックだけで作られた日の記録には、チェック項目（sections）が入っていない。
+      // そのままだとニッシン報告・medishopee連絡の自動チェックが項目を見つけられないので、すぐに保存して入れる
+      if (!d.sections || typeof d.sections !== 'object') {
+        if (!CL.state) {
+          const sections = await loadTemplate(date);
+          if (CL.date !== date || CL.state) return;
+          CL.state = { date, sections, frozenChecked: !!d.frozenChecked };
+          renderChecklist();
+        }
+        CL.saver.savedJSON = null;
+        CL.saver.flush({ pushUndo: false });
+        return;
+      }
       if (CL.state && d.updatedBy === CLIENT_ID && CL.written.includes(JSON.stringify(normSections(d.sections, date)))) {
         CL.lateRemote = null;
         if (!isTyping('tab-checklist')) renderChecklist();
@@ -1886,8 +1899,10 @@ function clLoad(date) {
       const sections = await loadTemplate(date);
       if (CL.date !== date || CL.state) return;
       CL.state = { date, sections, frozenChecked: false };
-      CL.saver.reset(JSON.stringify(CL.state));
+      CL.saver.reset(null);
       renderChecklist();
+      // その日の記録をすぐ作っておく（自動チェックが項目を見つけられるように）
+      CL.saver.flush({ pushUndo: false });
     }
   }, err => {
     console.error(err);
@@ -3393,11 +3408,20 @@ async function rpDoSend(date, n, body, normal, fba) {
       await SK.saver.flush();
       put = true;
     }
+    // サーバー側でレ点が付かなかったときは、この画面から付けて保存する
+    let checked = !!r.data?.checked;
+    if (!checked && CL.state && CL.date === date) {
+      for (const k in CL.state.sections) {
+        const it = CL.state.sections[k].find(x => x.type === 'checkbox' && /ニッシン/.test(x.title) && /報告/.test(x.title));
+        if (it) { it.checked = true; checked = true; break; }
+      }
+      if (checked) { renderChecklist(); await CL.saver.flush(); }
+    }
     const notes = [];
     if (/\{返信先\}/.test(body)) notes.push(r.data?.replied ? '出荷依頼のメッセージに返信しました' : 'その日の出荷依頼が見つからず、返信なしで送りました');
     notes.push(put ? '出荷件数に入れました' : '出荷件数には入れられませんでした（⚙️で欄を選んでください）');
-    notes.push(r.data?.checked ? 'チェックリストにレ点を付けました' : 'チェックリストの項目が見つからずレ点は付けていません');
-    toast('送信しました。' + notes.join('・'), put && r.data?.checked ? '' : 'error');
+    notes.push(checked ? 'チェックリストにレ点を付けました' : 'チェックリストの項目が見つからずレ点は付けていません');
+    toast('送信しました。' + notes.join('・'), put && checked ? '' : 'error');
   } catch (e) {
     console.error(e);
     toast('送信できませんでした：' + (e.message || e), 'error');
