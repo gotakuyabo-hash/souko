@@ -372,7 +372,7 @@ function openZcIn(presetCode) {
         const d = await zcPost(ZC_IN_URL, { mode: 'create', title, code, shop, place, quantity: n });
         if (d.exists && d.item) {   // ほかの人がすでに作っていた → その商品への入庫に切り替える
           let x = ZC.items.find(v => v.id === String(d.inventoryId));
-          if (!x) { x = { ...d.item, group: '' }; ZC.items.push(x); zcSaveCache(); }
+          if (!x) { x = { ...d.item, id: String(d.inventoryId), group: '' }; ZC.items.push(x); zcSaveCache(); render(); }
           toast(d.error); showAdd(x); return;
         }
         if (!d.success) throw new Error(d.error || '登録できませんでした');
@@ -542,7 +542,14 @@ async function zcSaveLog({ kind, customerName, slipNum = '', items, failures = [
     kind, errorMessage, sentCount: items.length, registeredCountFromZaico: registered, counts,
     sourceFiles: ['依頼まとめ管理（zaico在庫）'], by: S.user ? S.user.email : '', handled: false, items: rows
   };
-  try { await setDoc(doc(db, ZC_LOG_COL, log.id), log); return true; }
+  // オフラインだと setDoc はネットが戻るまで終わらないため、8秒で待つのをやめる（書き込みは端末に残り、ネットが戻れば送られる）
+  try {
+    await Promise.race([
+      setDoc(doc(db, ZC_LOG_COL, log.id), log),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('保存の待ち時間を過ぎました')), 8000))
+    ]);
+    return true;
+  }
   catch (e) { console.warn('zaico出庫履歴を保存できませんでした', e); return false; }
 }
 
