@@ -874,9 +874,11 @@
             if (!targets.length) { alert('「請求済み」にする記録がありません'); return; }
             if (!confirm(`${sellerLabel(g)} の ${targets.length} 件を「請求済み」にしますか？`)) return;
             try {
-                const b = writeBatch(db);
-                targets.forEach(r => b.update(doc(db, 'billing_records', r._id), { status: 'billed', billedAt: serverTimestamp() }));
-                await b.commit();
+                await withLogin(() => {
+                    const b = writeBatch(db);
+                    targets.forEach(r => b.update(doc(db, 'billing_records', r._id), { status: 'billed', billedAt: serverTimestamp() }));
+                    return b.commit();
+                });
                 targets.forEach(r => r.status = 'billed');
                 render();
             } catch (e) { alert('更新に失敗しました：' + e.message); }
@@ -1040,9 +1042,13 @@
                 Object.keys(old).forEach(id => { if (old[id].status !== 'billed') writes.push(['delete', id]); });
 
                 for (let i = 0; i < writes.length; i += 400) {
-                    const b = writeBatch(db);
-                    writes.slice(i, i + 400).forEach(([op, id, data]) => op === 'set' ? b.set(doc(db, 'billing_records', id), data) : b.delete(doc(db, 'billing_records', id)));
-                    await withLogin(() => b.commit());
+                    const chunk = writes.slice(i, i + 400);
+                    // やり直しのときもバッチを作り直す（使い終わったバッチは使い回せないため）
+                    await withLogin(() => {
+                        const b = writeBatch(db);
+                        chunk.forEach(([op, id, data]) => op === 'set' ? b.set(doc(db, 'billing_records', id), data) : b.delete(doc(db, 'billing_records', id)));
+                        return b.commit();
+                    });
                 }
                 const sets = writes.filter(w => w[0] === 'set');
                 const total = sets.reduce((n, w) => n + w[2].amount, 0);
@@ -1109,9 +1115,12 @@
                 // 対象がなくなった未請求の梱包料は消す
                 Object.keys(old).forEach(id => { if (old[id].status !== 'billed') writes.push(['delete', id]); });
                 if (writes.length) {
-                    const b = writeBatch(db);
-                    writes.forEach(([op, id, data]) => op === 'set' ? b.set(doc(db, 'billing_records', id), data) : b.delete(doc(db, 'billing_records', id)));
-                    await withLogin(() => b.commit());
+                    // やり直しのときもバッチを作り直す（使い終わったバッチは使い回せないため）
+                    await withLogin(() => {
+                        const b = writeBatch(db);
+                        writes.forEach(([op, id, data]) => op === 'set' ? b.set(doc(db, 'billing_records', id), data) : b.delete(doc(db, 'billing_records', id)));
+                        return b.commit();
+                    });
                 }
                 const sets = writes.filter(w => w[0] === 'set');
                 await loadMonth();
@@ -1139,7 +1148,7 @@
             } catch (e) {}
             if (isKanri && !shop && !confirm(`管理番号「${kanri}」のセラーが見つかりませんでした。このまま設定しますか？`)) return;
             try {
-                await updateDoc(doc(db, 'billing_records', id), { kanriNo: kanri, shopName: shop || r.shopName || '' });
+                await withLogin(() => updateDoc(doc(db, 'billing_records', id), { kanriNo: kanri, shopName: shop || r.shopName || '' }));
                 r.kanriNo = kanri; r.shopName = shop || r.shopName || '';
                 render();
             } catch (e) { alert('更新に失敗しました：' + e.message); }
@@ -1150,10 +1159,9 @@
             if (!confirm('以前の着払い台帳（invoices）の記録を、この台帳に取り込みますか？')) return;
             btn.disabled = true; btn.textContent = '取り込み中…';
             try {
-                await ensureLogin(false);
-                const snap = await getDocs(collection(db, 'invoices'));
+                const snap = await withLogin(() => getDocs(collection(db, 'invoices')));
                 // すでに取り込み済みのものは飛ばす（あとで入れた管理番号や請求済みを消さないため）
-                const done = new Set((await getDocs(query(collection(db, 'billing_records'), where('source', '==', 'invoices_migrated')))).docs.map(d => d.data().legacyId));
+                const done = new Set((await withLogin(() => getDocs(query(collection(db, 'billing_records'), where('source', '==', 'invoices_migrated'))))).docs.map(d => d.data().legacyId));
                 const docs = snap.docs.filter(d => !done.has(d.id));
                 const jst = iso => {
                     const d = new Date(iso);
@@ -1162,19 +1170,22 @@
                     return `${j.getUTCFullYear()}-${String(j.getUTCMonth() + 1).padStart(2, '0')}-${String(j.getUTCDate()).padStart(2, '0')}`;
                 };
                 for (let i = 0; i < docs.length; i += 400) {
-                    const b = writeBatch(db);
-                    docs.slice(i, i + 400).forEach(d => {
-                        const x = d.data();
-                        const date = jst(x.createdAt) || '2000-01-01';
-                        b.set(doc(db, 'billing_records', 'inv_' + d.id), {
-                            type: '着払い立替', source: 'invoices_migrated', legacyId: d.id,
-                            trackingNo: String(x.number || ''), kanriNo: '', shopName: '',
-                            date: date, month: date.slice(0, 7),
-                            unitPrice: Number(x.amount) || 0, quantity: 1, amount: Number(x.amount) || 0, taxMode: '税込',
-                            memo: x.memo || '', status: 'unbilled', by: '（以前の台帳）', createdAt: serverTimestamp()
+                    const chunk = docs.slice(i, i + 400);
+                    await withLogin(() => {
+                        const b = writeBatch(db);
+                        chunk.forEach(d => {
+                            const x = d.data();
+                            const date = jst(x.createdAt) || '2000-01-01';
+                            b.set(doc(db, 'billing_records', 'inv_' + d.id), {
+                                type: '着払い立替', source: 'invoices_migrated', legacyId: d.id,
+                                trackingNo: String(x.number || ''), kanriNo: '', shopName: '',
+                                date: date, month: date.slice(0, 7),
+                                unitPrice: Number(x.amount) || 0, quantity: 1, amount: Number(x.amount) || 0, taxMode: '税込',
+                                memo: x.memo || '', status: 'unbilled', by: '（以前の台帳）', createdAt: serverTimestamp()
+                            });
                         });
+                        return b.commit();
                     });
-                    await b.commit();
                 }
                 alert(docs.length ? `${docs.length} 件を取り込みました。対象月を選んで「読み込む」で確認できます。` : '新しく取り込む記録はありませんでした（取り込み済みです）。');
             } catch (e) {
@@ -1194,11 +1205,14 @@
             btn.disabled = true;
             try {
                 for (let i = 0; i < targets.length; i += 400) {
-                    const b = writeBatch(db);
-                    targets.slice(i, i + 400).forEach(r => b.update(doc(db, 'billing_records', r._id), {
-                        unitPrice: -Math.abs(Number(r.unitPrice) || 0), amount: -Math.abs(Number(r.amount) || 0)
-                    }));
-                    await b.commit();
+                    const chunk = targets.slice(i, i + 400);
+                    await withLogin(() => {
+                        const b = writeBatch(db);
+                        chunk.forEach(r => b.update(doc(db, 'billing_records', r._id), {
+                            unitPrice: -Math.abs(Number(r.unitPrice) || 0), amount: -Math.abs(Number(r.amount) || 0)
+                        }));
+                        return b.commit();
+                    });
                 }
                 targets.forEach(r => { r.unitPrice = -Math.abs(Number(r.unitPrice) || 0); r.amount = -Math.abs(Number(r.amount) || 0); });
                 render();
@@ -1215,7 +1229,7 @@
             if (!r) return;
             const next = r.status === 'billed' ? 'unbilled' : 'billed';
             try {
-                await updateDoc(doc(db, 'billing_records', id), { status: next, billedAt: next === 'billed' ? serverTimestamp() : null });
+                await withLogin(() => updateDoc(doc(db, 'billing_records', id), { status: next, billedAt: next === 'billed' ? serverTimestamp() : null }));
                 r.status = next;
                 render();
             } catch (e) { alert('更新に失敗しました：' + e.message); }
@@ -1225,7 +1239,7 @@
             const r = records.find(x => x._id === id);
             if (!r || !confirm(`${r.date}「${r.type}」${yen(r.amount)} の記録を削除しますか？`)) return;
             try {
-                await deleteDoc(doc(db, 'billing_records', id));
+                await withLogin(() => deleteDoc(doc(db, 'billing_records', id)));
                 records = records.filter(x => x._id !== id);
                 render();
             } catch (e) { alert('削除に失敗しました：' + e.message); }
@@ -1353,9 +1367,12 @@
             if (!confirm(`表示中の ${targets.length} 件を「請求済み」にしますか？`)) return;
             try {
                 for (let i = 0; i < targets.length; i += 400) {
-                    const b = writeBatch(db);
-                    targets.slice(i, i + 400).forEach(r => b.update(doc(db, 'billing_records', r._id), { status: 'billed', billedAt: serverTimestamp() }));
-                    await b.commit();
+                    const chunk = targets.slice(i, i + 400);
+                    await withLogin(() => {
+                        const b = writeBatch(db);
+                        chunk.forEach(r => b.update(doc(db, 'billing_records', r._id), { status: 'billed', billedAt: serverTimestamp() }));
+                        return b.commit();
+                    });
                 }
                 targets.forEach(r => r.status = 'billed');
                 render();
