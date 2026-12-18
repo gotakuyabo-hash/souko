@@ -69,7 +69,7 @@ main{max-width:1100px;margin:0 auto;padding:16px 16px 48px}
 
 /* タスクカード */
 .task{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
-.task.is-done{opacity:.55}
+.one-task.is-done{opacity:.55}
 .task-head{display:flex;align-items:baseline;gap:8px;padding:12px 16px 0;color:var(--muted);font-size:13px;flex-wrap:wrap}
 .task-head .due.over{color:var(--warn);font-weight:700}
 .kind{font-size:15px;font-weight:700;padding:4px 12px;border-radius:8px;border:1px solid var(--line);background:var(--soft);color:var(--ink)}
@@ -137,7 +137,7 @@ details.others summary{cursor:pointer;color:var(--muted);font-weight:700;padding
 
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:999px;font-size:14px;z-index:30;max-width:92vw;display:flex;gap:12px;align-items:center}
 .toast button{background:none;border:0;color:var(--bg);font-weight:700;text-decoration:underline;padding:4px;white-space:nowrap}
-@media (prefers-reduced-motion:no-preference){.task{transition:opacity .3s}}
+@media (prefers-reduced-motion:no-preference){.one-task{transition:opacity .3s}}
 
 /* 検索 */
 .finder{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px 16px;margin-bottom:16px}
@@ -345,10 +345,15 @@ function toast(msg, actionLabel, onAction) {
 }
 
 async function api(path, opt = {}) {
-  const res = await fetch(API + path, {
-    ...opt,
-    headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
-  });
+  let res;
+  try {
+    res = await fetch(API + path, {
+      ...opt,
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
+    });
+  } catch (e) {
+    throw new Error("通信できませんでした。電波・Wi-Fiを確認してもう一度お試しください。");
+  }
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && path !== "/login") { logout(); throw new Error("ログインが切れました。合言葉を入れ直してください。"); }
   if (!res.ok) {
@@ -526,8 +531,9 @@ function printStatusCompleteLabel(no, value) {
     <div class="status-print-no">返送No.${esc(no)}</div>
     <div class="status-print-value">${esc(value)}</div>
   </section>`;
+  // スマホでは print() が待たずに進むため、印刷が終わってから中身を消す
+  window.addEventListener("afterprint", () => { area.innerHTML = ""; }, { once: true });
   window.print();
-  setTimeout(() => { area.innerHTML = ""; }, 500);
 }
 
 /* ---------- タスク完了タブ ---------- */
@@ -733,7 +739,8 @@ function renderPast() {
 async function setHaiki(no, by, undo) {
   const d = await api("/haiki", { method: "POST", body: JSON.stringify({ no, by, undo }) });
   if (past) {
-    past.items.filter((it) => String(it.no) === String(d.no)).forEach((it) => (it.haiki = d.haiki));
+    const target = String(d.no ?? no);
+    past.items.filter((it) => String(it.no) === target).forEach((it) => (it.haiki = d.haiki));
     if (past.haikiCounts) {
       past.haikiCounts.todo += undo ? 1 : -1;
       past.haikiCounts.done += undo ? -1 : 1;
