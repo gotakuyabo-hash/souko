@@ -70,7 +70,7 @@ textarea{ width:100%; min-height:140px; font-family:monospace; font-size:12px; p
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getFirestore, doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, getDoc, setDoc, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
 const app = initializeApp({
@@ -87,10 +87,12 @@ let usage = {};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 
-// rows：画面で編集中の一覧（[{name, img, num, shop}]）。保存するときに items（資材名 → 中身）に直して1回で書く
-let rows = [], dirty = false, user = null;
+// rows：画面で編集中の一覧（[{name, img, url, num, shop, size, orig, _d}]）。保存するときに items（資材名 → 中身）に直して1回で書く
+// orig：保存済みの資材名（新しく追加した資材は空）。使用枚数はこの名前で読み書きする。_d：編集中の印（オレンジ枠）
+// savedNames：最後に読み込み・保存したときの資材名（削除した資材の使用枚数を消すのに使う）
+let rows = [], dirty = false, user = null, savedNames = [], editSeq = 0;
 const setMsg = (t, cls) => { $('msg').textContent = t; $('msg').className = 'msg ' + (cls || ''); };
-const markDirty = () => { dirty = true; $('saveBtn').disabled = false; };
+const markDirty = () => { dirty = true; editSeq++; $('saveBtn').disabled = false; };
 
 onAuthStateChanged(auth, async u => {
   user = u; $('gate').style.display = u ? 'none' : 'flex';
@@ -106,7 +108,8 @@ async function load(){
     const [d, u] = await Promise.all([getDoc(REF), getDoc(UREF)]);
     usage = (u.exists() && u.data().mats) || {};
     const items = (d.exists() && d.data().items) || {};
-    rows = Object.entries(items).map(([name, v]) => ({ name, img: v.img || '', url: v.url || '', num: v.num || '', shop: v.shop || '', size: v.size ? String(v.size) : '' }));
+    rows = Object.entries(items).map(([name, v]) => ({ name, orig: name, img: v.img || '', url: v.url || '', num: v.num || '', shop: v.shop || '', size: v.size ? String(v.size) : '' }));
+    savedNames = rows.map(r => r.name);
     sortRows();
     dirty = false; $('saveBtn').disabled = true;
     setMsg(rows.length ? '登録済み ' + rows.length + '件' : 'まだ登録がありません。「＋ 資材を追加」か、下の「まとめて取り込む」から登録してください');
@@ -118,8 +121,10 @@ async function load(){
 function sortRows(){ rows.sort((a, b) => (Number(a.size) || 0) - (Number(b.size) || 0)); }
 const fmtDay = s => { const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? Number(m[2]) + '/' + Number(m[3]) : ''; };
 const isAlert = name => { const u = usage[name]; return !!(u && Number(u.point) > 0 && (Number(u.used) || 0) >= Number(u.point)); };
-function usageHtml(name){
-  if (!name) return '';
+// 使用枚数の欄は「保存済みの名前（orig）」で出す。まだ保存していない資材には出さない（未保存の名前に発注点を書かないため）
+function usageHtml(r){
+  const name = r.orig;
+  if (!name) return '<div class="use">使用枚数・発注点は、資材を「保存」したあとに入れられます</div>';
   const u = usage[name] || {}, used = Number(u.used) || 0, pt = Number(u.point) || 0, al = isAlert(name);
   return '<div class="use' + (al ? ' alert' : '') + '">' + (al ? '⚠ 発注点に届きました<br>' : '')
     + (u.orderedAt ? fmtDay(u.orderedAt) + 'の発注から' : '使用枚数') + '　<b class="n">' + used + '</b> 枚'
@@ -127,24 +132,25 @@ function usageHtml(name){
     + '<button class="btn order" style="width:100%;margin-top:6px" data-order="' + esc(name) + '">発注した（0に戻す）</button></div>';
 }
 function paint(){
-  $('grid').innerHTML = rows.map((r, i) => '<div class="card" data-i="' + i + '">'
+  $('grid').innerHTML = rows.map((r, i) => '<div class="card' + (r._d ? ' dirty' : '') + '" data-i="' + i + '">'
     + (r.img ? '<img src="' + esc(r.img) + '" alt="" referrerpolicy="no-referrer" onerror="this.outerHTML=\'<div class=&quot;noimg&quot;>写真を読めません</div>\'">' : '<div class="noimg">写真なし</div>')
     + '<label>資材名（QRの m= と同じ）</label><input class="name" data-f="name" value="' + esc(r.name) + '">'
     + '<label>写真のURL</label><input data-f="img" value="' + esc(r.img) + '" placeholder="https://…">'
     + '<label>商品ページのURL（発注するページ）</label><div style="display:flex;gap:4px"><input data-f="url" value="' + esc(r.url) + '" placeholder="https://…">' + (/^https?:\/\//.test(r.url) ? '<a class="btn ghost" style="padding:4px 8px;font-size:12px;text-decoration:none" href="' + esc(r.url) + '" target="_blank" rel="noopener">開く</a>' : '') + '</div>'
     + '<label>型番</label><input data-f="num" value="' + esc(r.num) + '">'
     + '<label>購入先</label><input data-f="shop" value="' + esc(r.shop) + '" placeholder="空欄＝ダンボールワン">'
-    + '<label>大きさ（数字が大きいほど大きい資材。1つの注文ではいちばん大きい資材を使います）</label><input data-f="size" type="number" min="1" value="' + esc(r.size) + '" placeholder="例：PM-M=10、PM-XL=30"' + (r.size ? '' : ' style="border-color:var(--ng)"') + '>'
-    + usageHtml(r.name)
+    + '<label>大きさ（数字が大きいほど大きい資材。1つの注文ではいちばん大きい資材を使います）</label><input data-f="size" type="number" min="1" value="' + esc(r.size) + '" placeholder="例：PM-M=40、PM-XL=60"' + (r.size ? '' : ' style="border-color:var(--ng)"') + '>'
+    + (r.orig && r.name !== r.orig ? '<div class="note" style="color:#b9770e">※「' + esc(r.orig) + '」から名前を変えます。保存すると使用枚数・発注点も新しい名前に引き継ぎます</div>' : '')
+    + usageHtml(r)
     + '<button class="btn del" data-del="' + i + '">削除</button></div>').join('');
-  rows.forEach((r, i) => { if (isAlert(r.name)) document.querySelector('.card[data-i="' + i + '"]').classList.add('alert'); });
+  rows.forEach((r, i) => { if (r.orig && isAlert(r.orig)) document.querySelector('.card[data-i="' + i + '"]').classList.add('alert'); });
 }
 $('grid').addEventListener('input', e => {
   const c = e.target.closest('.card'), f = e.target.dataset.f; if (!c || !f) return;
-  rows[Number(c.dataset.i)][f] = e.target.value.trim(); c.classList.add('dirty'); markDirty();
+  const r = rows[Number(c.dataset.i)]; r[f] = e.target.value.trim(); r._d = true; c.classList.add('dirty'); markDirty();
 });
-// 写真のURLを変えたら、入力欄から出たときに写真を出し直す
-$('grid').addEventListener('change', e => { if (e.target.dataset.f === 'img' || e.target.dataset.f === 'url') paint(); if (e.target.dataset.f === 'size') { sortRows(); paint(); } });
+// 写真のURL・名前を変えたら、入力欄から出たときに出し直す（名前は「名前を変えます」の案内を出すため）
+$('grid').addEventListener('change', e => { if (e.target.dataset.f === 'img' || e.target.dataset.f === 'url' || e.target.dataset.f === 'name') paint(); if (e.target.dataset.f === 'size') { sortRows(); paint(); } });
 $('grid').addEventListener('click', e => {
   const b = e.target.closest('[data-del]'); if (!b) return;
   const r = rows[Number(b.dataset.del)];
@@ -166,6 +172,7 @@ $('grid').addEventListener('click', async e => {
   const name = b.dataset.order, u = usage[name] || {};
   const v = prompt(name + 'を発注しましたか？\n使用枚数を0に戻します（いま ' + (Number(u.used) || 0) + ' 枚）。\n\n次の発注点（何枚使ったら知らせるか）：', u.point || '');
   if (v === null) return;
+  if (String(v).trim() !== '' && isNaN(Number(String(v).trim()))) return setMsg('発注点は数字で入れてください（使用枚数は戻していません）', 'ng');
   const point = Math.max(0, Number(v) || 0), now = new Date().toISOString();
   try {
     await setDoc(UREF, { mats: { [name]: { used: 0, point, orderedAt: now, orderedBy: (user && user.email) || '', lastUsed: Number(u.used) || 0 } }, updatedAt: now }, { merge: true });
@@ -173,7 +180,7 @@ $('grid').addEventListener('click', async e => {
     setMsg(name + '：使用枚数を0に戻しました（次の発注点 ' + (point || 'なし') + '）', 'ok'); paint();
   } catch (err) { setMsg('記録できませんでした：' + err.message, 'ng'); }
 });
-$('addBtn').onclick = () => { rows.unshift({ name:'', img:'', url:'', num:'', shop:'', size:'' }); markDirty(); paint(); document.querySelector('.card input.name').focus(); };
+$('addBtn').onclick = () => { rows.unshift({ name:'', orig:'', img:'', url:'', num:'', shop:'', size:'', _d:true }); markDirty(); paint(); document.querySelector('.card input.name').focus(); };
 
 $('saveBtn').onclick = async () => {
   const names = rows.map(r => r.name);
@@ -184,28 +191,70 @@ $('saveBtn').onclick = async () => {
   const items = {};
   rows.forEach(r => { items[r.name] = { img: r.img, url: r.url, num: r.num }; if (r.shop) items[r.name].shop = r.shop; if (Number(r.size) > 0) items[r.name].size = Number(r.size); });
   $('saveBtn').disabled = true;
+  const seq = editSeq; // 保存中に編集されたかを見分けるため
+  const snap = rows.map(r => ({ r, name: r.name, url: r.url, orig: r.orig })); // 保存する時点の中身（保存中に打ち替えられても、保存した名前で記録する）
   try {
     // merge なしで丸ごと書く（削除した資材も消えるように）
     await setDoc(REF, { items, updatedAt: new Date().toISOString(), updatedBy: (user && user.email) || '' });
-    // チェックリストのアラートから商品ページに飛べるように、使用枚数のドキュメントにもURLを写す（チェックリストの読み取りを1つで済ませるため）
-    const urls = {}; rows.forEach(r => { urls[r.name] = { url: r.url || '' }; });
-    await setDoc(UREF, { mats: urls }, { merge: true }).catch(e => console.warn('URLを写せませんでした', e));
-    rows.forEach(r => { usage[r.name] = Object.assign({}, usage[r.name], { url: r.url || '' }); });
-    dirty = false; setMsg('保存しました（' + rows.length + '件）。梱包くんには最大12時間で反映されます', 'ok');
-    document.querySelectorAll('.card.dirty').forEach(c => c.classList.remove('dirty'));
+    // 使用枚数のドキュメントを資材マスタに合わせる（失敗しても資材マスタの保存は済んでいる）
+    //  ・URLを写す（チェックリストのアラートから商品ページに飛べるように。チェックリストの読み取りを1つで済ませるため）
+    //  ・名前を変えた資材は、使用枚数・発注点を新しい名前に引き継いで、古い名前の記録を消す
+    //  ・削除した資材の記録を消す（チェックリストに消した資材のアラートが残らないように）
+    // 引き継ぐ枚数が古くならないように、使用枚数をいま読み直す（梱包くんが画面を開いた後に足している場合があるため）
+    try { const u2 = await getDoc(UREF); usage = (u2.exists() && u2.data().mats) || {}; } catch (e3) { console.warn('使用枚数を読み直せませんでした', e3); }
+    const mats = {}, newUsage = Object.assign({}, usage), nowNames = new Set(names);
+    let warn = '';
+    const keep = new Set(); // 消さずに残す古い名前（変えた先の名前にすでに記録があって、引き継げなかったとき）
+    snap.forEach(s => {
+      if (s.orig && s.orig !== s.name && usage[s.orig]) {
+        if (!usage[s.name]) {
+          const moved = Object.assign({}, usage[s.orig], { url: s.url || '' });
+          mats[s.name] = moved; newUsage[s.name] = moved; return;
+        }
+        keep.add(s.orig);
+        warn += '（「' + s.name + '」には前から使用枚数の記録があるので、「' + s.orig + '」の記録は引き継がずに残しました）';
+      }
+      mats[s.name] = { url: s.url || '' };
+      newUsage[s.name] = Object.assign({}, usage[s.name], { url: s.url || '' });
+    });
+    // 削除した資材・名前を変える前の名前の記録を消す。資材マスタに一度も登録されていない名前（梱包くんが数えただけの記録など）は消さない
+    const known = new Set(savedNames.concat(snap.map(s => s.orig).filter(Boolean)));
+    known.forEach(n => { if (!nowNames.has(n) && !keep.has(n)) { mats[n] = deleteField(); delete newUsage[n]; } });
+    let usageOk = false;
+    try {
+      await setDoc(UREF, { mats, updatedAt: new Date().toISOString() }, { merge: true });
+      usage = newUsage; usageOk = true;
+    } catch (e2) { console.warn('使用枚数を更新できませんでした', e2); warn += '（使用枚数の記録は更新できませんでした：' + e2.message + '）'; }
+    const editedDuring = editSeq !== seq;
+    // 使用枚数の更新に失敗したときは、古い名前を覚えたままにして、次の「保存」でもう一度引き継ぎ・削除をする
+    if (usageOk) { snap.forEach(s => { s.r.orig = s.name; }); savedNames = names.slice(); }
+    else { savedNames = [...new Set(savedNames.concat(names))]; }
+    if (!editedDuring) snap.forEach(s => { delete s.r._d; });
+    if (editedDuring) {
+      // 保存中に入力があった：その分はまだ保存されていない
+      dirty = true; $('saveBtn').disabled = false;
+      setMsg('保存しました（' + rows.length + '件）。保存中に変えた所があるので、もう一度「保存」を押してください' + warn, 'ng');
+    } else {
+      dirty = false;
+      setMsg('保存しました（' + rows.length + '件）。梱包くんには最大12時間で反映されます' + warn, warn ? 'ng' : 'ok');
+    }
+    paint();
   } catch (e) { $('saveBtn').disabled = false; setMsg('保存できませんでした：' + e.message, 'ng'); }
 };
 
 $('importBtn').onclick = () => {
   let j; try { j = JSON.parse($('json').value); } catch (e) { return setMsg('JSONの形が正しくありません：' + e.message, 'ng'); }
-  const items = j.items || j; let n = 0;
-  Object.entries(items).forEach(([name, v]) => {
-    if (!name || typeof v !== 'object') return;
+  // null・数字・配列などを貼られても止まらないようにする
+  const items = (j && typeof j === 'object' && !Array.isArray(j)) ? ((j.items && typeof j.items === 'object' && !Array.isArray(j.items)) ? j.items : j) : {};
+  let n = 0;
+  Object.entries(items).forEach(([rawName, v]) => {
+    const name = String(rawName).trim();
+    if (!name || !v || typeof v !== 'object' || Array.isArray(v)) return;
     // すでにある資材は、JSONに書いてある項目だけ変える（書いていない写真・URLなどは消さない）
     const i = rows.findIndex(x => x.name === name);
-    const base = i >= 0 ? rows[i] : { name, img:'', url:'', num:'', shop:'', size:'' };
-    const r = Object.assign({}, base);
-    ['img','url','num','shop','size'].forEach(k => { if (v[k] !== undefined && v[k] !== null) r[k] = String(v[k]); });
+    const base = i >= 0 ? rows[i] : { name, orig:'', img:'', url:'', num:'', shop:'', size:'' };
+    const r = Object.assign({}, base, { _d: true });
+    ['img','url','num','shop','size'].forEach(k => { if (v[k] !== undefined && v[k] !== null && typeof v[k] !== 'object') r[k] = String(v[k]).trim(); });
     if (i >= 0) rows[i] = r; else rows.push(r);
     n++;
   });
@@ -226,7 +275,7 @@ $('sizeBtn').onclick = () => {
     const name = m[1].trim().replace(/^["']|["']$/g, ''), size = String(Number(m[2]));
     const r = rows.find(x => x.name === name);
     if (!r) { miss.push(name); return; }
-    if (r.size !== size) { r.size = size; n++; }
+    if (r.size !== size) { r.size = size; r._d = true; n++; }
   });
   if (n) { sortRows(); markDirty(); paint(); }
   const extra = (miss.length ? '　資材マスタにない名前：' + miss.join('、') : '') + (bad.length ? '　読めなかった行：' + bad.join('、') : '');
