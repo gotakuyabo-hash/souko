@@ -1488,6 +1488,74 @@
     .meeting-table tr:last-child th, .meeting-table tr:last-child td { border-bottom: 0; }
     .meeting-table th:last-child, .meeting-table td:last-child { border-right: 0; }
     .status-message { color: #94a3b8; }
+
+    /* ▼▼▼ コメント表示 ▼▼▼ */
+    .comment-badge {
+      position: absolute;
+      top: 8px;
+      right: 10px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(250, 204, 21, 0.15);
+      border: 1px solid rgba(250, 204, 21, 0.45);
+      color: #fde047;
+      font-size: 11.5px;
+      font-weight: 700;
+      user-select: none;
+    }
+    .paragraph-row.has-comment {
+      border-color: rgba(250, 204, 21, 0.45) !important;
+    }
+    .comment-list {
+      display: grid;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .comment-item {
+      padding: 7px 10px;
+      border-radius: 8px;
+      border-left: 3px solid #facc15;
+      background: rgba(250, 204, 21, 0.08);
+      font-size: calc(var(--base-font-size) - 2px);
+      line-height: 1.55;
+    }
+    .comment-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      color: #fde68a;
+      font-size: 11.5px;
+      font-weight: 700;
+      margin-bottom: 2px;
+    }
+    .comment-meta .comment-date {
+      color: #a8a29e;
+      font-weight: 500;
+    }
+    .comment-body {
+      color: #f1f5f9;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .comment-quote {
+      margin-bottom: 4px;
+      padding-left: 8px;
+      border-left: 2px solid #475569;
+      color: #94a3b8;
+      font-size: 12px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .comment-replies {
+      display: grid;
+      gap: 4px;
+      margin-top: 6px;
+      padding-left: 12px;
+      border-left: 1px dashed #57534e;
+    }
+    .comment-tile .tile-header-title { color: #fde047; }
+    .comment-tile { border-color: rgba(250, 204, 21, 0.35) !important; }
+    .comment-tile .tile-body .comment-item { margin: 0; }
     .empty-state { color: #64748b; }
     @media (max-width: 1100px) {
       #documentContent, body[data-grid-cols="2"] #documentContent, body[data-grid-cols="3"] #documentContent {
@@ -1598,8 +1666,116 @@
       docId: "",
       elements: [],
       editingIndex: null,
-      availableDocs: []
+      availableDocs: [],
+      comments: []
     };
+
+    // ▼▼▼ コメント表示用 ▼▼▼
+    function formatCommentDate(value) {
+      if (!value) return "";
+      const d = new Date(value);
+      if (isNaN(d.getTime())) return "";
+      return (d.getMonth() + 1) + "/" + d.getDate() + " " +
+        String(d.getHours()).padStart(2, "0") + ":" +
+        String(d.getMinutes()).padStart(2, "0");
+    }
+
+    function createCommentItem(comment, showQuote) {
+      const item = document.createElement("div");
+      item.className = "comment-item";
+
+      if (showQuote && comment.quote) {
+        const quote = document.createElement("div");
+        quote.className = "comment-quote";
+        quote.textContent = comment.quote;
+        item.appendChild(quote);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "comment-meta";
+      const author = document.createElement("span");
+      author.textContent = "💬 " + (comment.author || "不明");
+      const date = document.createElement("span");
+      date.className = "comment-date";
+      date.textContent = formatCommentDate(comment.createdTime);
+      meta.appendChild(author);
+      meta.appendChild(date);
+      item.appendChild(meta);
+
+      const body = document.createElement("div");
+      body.className = "comment-body";
+      body.textContent = comment.content || "";
+      item.appendChild(body);
+
+      const replies = Array.isArray(comment.replies) ? comment.replies : [];
+      if (replies.length) {
+        const wrap = document.createElement("div");
+        wrap.className = "comment-replies";
+        replies.forEach((reply) => {
+          const r = createCommentItem({
+            author: reply.author,
+            content: reply.content,
+            createdTime: reply.createdTime,
+            replies: []
+          }, false);
+          r.style.borderLeftColor = "#a8a29e";
+          r.style.background = "rgba(255,255,255,0.03)";
+          r.querySelector(".comment-meta span").textContent =
+            "↳ " + (reply.author || "不明");
+          wrap.appendChild(r);
+        });
+        item.appendChild(wrap);
+      }
+      return item;
+    }
+
+    // 段落の下にコメントを付ける
+    function appendCommentsToRow(row, element) {
+      const list = state.comments.filter(
+        (c) => c.elementIndex !== null && c.elementIndex !== undefined &&
+               Number(c.elementIndex) === Number(element.elementIndex)
+      );
+      if (!list.length) return;
+
+      row.classList.add("has-comment");
+      const badge = document.createElement("span");
+      badge.className = "comment-badge";
+      badge.textContent = "💬 " + list.length;
+      row.appendChild(badge);
+
+      const wrap = document.createElement("div");
+      wrap.className = "comment-list";
+      list.forEach((c) => wrap.appendChild(createCommentItem(c, false)));
+      row.appendChild(wrap);
+    }
+
+    // どの段落か判断できなかったコメントのまとめタイル
+    // shownIndexes: 画面に段落として表示できた elementIndex
+    // （タイル見出しに付いたコメントなどは、ここに入らないのでまとめタイルへ回る）
+    function createUnmatchedCommentTile(shownIndexes) {
+      const list = state.comments.filter(
+        (c) => c.elementIndex === null || c.elementIndex === undefined ||
+               !shownIndexes.has(Number(c.elementIndex))
+      );
+      if (!list.length) return null;
+
+      const card = document.createElement("article");
+      card.className = "tile-card comment-tile";
+      const header = document.createElement("div");
+      header.className = "tile-header";
+      const title = document.createElement("h2");
+      title.className = "tile-header-title";
+      title.textContent = "💬 コメント（場所を特定できなかったもの）";
+      header.appendChild(title);
+
+      const body = document.createElement("div");
+      body.className = "tile-body";
+      list.forEach((c) => body.appendChild(createCommentItem(c, true)));
+
+      card.appendChild(header);
+      card.appendChild(body);
+      return card;
+    }
 
     const elements = {
       docSearch: document.getElementById("docSearch"),
@@ -2704,6 +2880,7 @@
       }
 
       const hasHeading = groups.some((group) => group.headingElement);
+      const shownIndexes = new Set();
 
       if (hasHeading) {
         groups.forEach((group) => {
@@ -2722,7 +2899,10 @@
           const body = document.createElement("div");
           body.className = "tile-body";
           group.elements.forEach((element) => {
-            body.appendChild(createParagraphRow(element));
+            const row = createParagraphRow(element);
+            appendCommentsToRow(row, element);
+            shownIndexes.add(Number(element.elementIndex));
+            body.appendChild(row);
           });
 
           card.appendChild(header);
@@ -2742,12 +2922,18 @@
         const body = document.createElement("div");
         body.className = "tile-body";
         state.elements.forEach((element) => {
-          body.appendChild(createParagraphRow(element));
+          const row = createParagraphRow(element);
+          appendCommentsToRow(row, element);
+          shownIndexes.add(Number(element.elementIndex));
+          body.appendChild(row);
         });
         card.appendChild(header);
         card.appendChild(body);
         fragment.appendChild(card);
       }
+
+      const commentTile = createUnmatchedCommentTile(shownIndexes);
+      if (commentTile) fragment.appendChild(commentTile);
 
       elements.documentContent.appendChild(fragment);
     }
@@ -3232,17 +3418,25 @@
             };
           });
 
+        state.comments = Array.isArray(documentData.comments) ? documentData.comments : [];
+
         elements.docIdInput.value = normalizedDocId;
         elements.documentTitle.textContent = documentData.title || "議事録";
         elements.documentTitleWrap.hidden = false;
 
         updateDirectDocumentLink(normalizedDocId);
         renderDocument();
-        setStatus(state.elements.length + "件の段落を読み込みました");
+        let statusText = state.elements.length + "件の段落を読み込みました";
+        if (state.comments.length) statusText += "（コメント " + state.comments.length + "件）";
+        if (documentData.commentsError) {
+          statusText += "　※コメントは取得できませんでした：" + documentData.commentsError;
+        }
+        setStatus(statusText);
       } catch (error) {
         console.error(error);
         state.docId = "";
         state.elements = [];
+        state.comments = [];
         elements.documentTitleWrap.hidden = true;
         elements.documentContent.innerHTML =
           '<div class="error-state">ドキュメントを読み込めませんでした</div>';
