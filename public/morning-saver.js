@@ -4,6 +4,8 @@
    連絡くんの最新の共有ノート3件（横に3列・全文）を全画面で表示する。表示は読むだけ（タスクのレ点は checklist.html で付ける）。
    スクロールしないで1画面に収める：朝礼は入りきらないとき列を増やし（最大3列）、次に文字を少し小さくし、
    それでも入らない行は「ほかN行」にまとめる。Docの箇条書きの階層（・◦▪▫と字下げ）もそのまま出す。
+   朝礼の左上には、ごみの日・ダンボール回収を小さく出す。収集日の決まりは checklist.html の
+   GARBAGE_SCHEDULE などをそのまま読んで使う（収集日を直すのは checklist.html だけでよい）。
 
    ・タップ／クリック／キー入力（バーコードスキャナ含む）／マウスを動かす → すぐ消える
    ・消すときに入力を止めないので、スキャンした1回目はそのまま元の画面の入力になる
@@ -26,7 +28,7 @@
     idleMs: 60000, canShow: () => true,
     date: '', data: null, loadedAt: 0, loading: null,
     timer: null, shown: false, root: null, body: null, clock: null, clockTimer: null,
-    lastMove: null, notes: []
+    lastMove: null, notes: [], garbage: null, garbageDate: '', garbageLoading: null
   };
 
   const todayJST = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
@@ -182,6 +184,78 @@
     return S.loading;
   }
 
+  /* ---------- ごみの日・ダンボール回収（checklist.html の決まりを読む） ---------- */
+  const DOW = ['日', '月', '火', '水', '木', '金', '土'];
+  function loadGarbage() {
+    const date = todayJST();
+    if (S.garbage && S.garbageDate === date) return Promise.resolve(S.garbage);
+    if (S.garbageLoading) return S.garbageLoading;
+    S.garbageLoading = (async () => {
+      try {
+        const res = await fetch('checklist.html', { cache: 'no-cache' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const src = await res.text();
+        const pick = re => { const m = src.match(re); if (!m) throw new Error('ごみの日の決まりが見つかりません'); return m[0]; };
+        const code = [
+          pick(/const GARBAGE_SCHEDULE = \{[\s\S]*?\n\};/),
+          pick(/const BIWEEKLY_BASE = \{[\s\S]*?\n\};/),
+          pick(/const GARBAGE_OVERRIDES = \{[\s\S]*?\n\};/),
+          "function parseDate(s) { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); }",
+          "function fmtD(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }",
+          pick(/function isBiweeklyDate\(date, baseDate\) \{[\s\S]*?\n\}/),
+          pick(/function garbageItems\(date\) \{[\s\S]*?\n\}/),
+          pick(/function cardboardCollection\(date\) \{[\s\S]*?\n\}/),
+          'return { garbageItems, cardboardCollection };'
+        ].join('\n');
+        S.garbage = new Function(code)();
+      } catch (e) {
+        console.warn('morning-saver garbage', e);
+        S.garbage = null;
+      } finally {
+        S.garbageDate = date; S.garbageLoading = null;
+      }
+      return S.garbage;
+    })();
+    return S.garbageLoading;
+  }
+  function addDay(ymd, n) {
+    const [y, m, d] = ymd.split('-').map(Number);
+    const x = new Date(y, m - 1, d + n);
+    return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0');
+  }
+  function md(ymd) {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return m + '/' + d + '(' + DOW[new Date(y, m - 1, d).getDay()] + ')';
+  }
+  function dutyNode() {
+    const g = S.garbage;
+    if (!g) return null;
+    const today = todayJST();
+    let items;
+    try {
+      const t1 = addDay(today, 1), t2 = addDay(today, 2);
+      const i1 = g.garbageItems(t1), i2 = g.garbageItems(t2);
+      let cb = '';
+      for (let n = 0; n < 7; n++) {
+        const d = addDay(today, n);
+        if (g.cardboardCollection(d)) { cb = n === 0 ? '今日 ' + md(d) : n === 1 ? '明日 ' + md(d) : md(d); break; }
+      }
+      items = [
+        ['明日の収集', md(t1), i1.length ? i1.join('・') : 'なし', i1.length > 0],
+        ['明後日の収集', md(t2), i2.length ? i2.join('・') : 'なし', false]
+      ];
+      if (cb) items.push(['ダンボール回収', '', cb, /^(今日|明日)/.test(cb)]);
+    } catch (e) { console.warn('morning-saver garbage', e); return null; }
+    const box = h('div', 'ms-duty');
+    box.append(h('div', 'ms-duty-title', '🗑 ごみの日・ダンボール回収'));
+    items.forEach(([label, when, what, strong]) => {
+      const row = h('div', 'ms-duty-row' + (strong ? ' is-on' : ''));
+      row.append(h('span', 'ms-duty-label', label + (when ? ' ' + when : '')), h('span', 'ms-duty-what', what));
+      box.append(row);
+    });
+    return box;
+  }
+
   /* ---------- 表示を組み立てる（読むだけ） ---------- */
   function tableNode(t) {
     const table = h('table', 'ms-table');
@@ -293,6 +367,13 @@
 #morningSaver .ms-table{border-collapse:collapse;font-size:calc(17px*var(--s));margin:4px 0 8px;min-width:60%;max-width:100%;break-inside:avoid}
 #morningSaver .ms-table th,#morningSaver .ms-table td{border:1px solid rgba(255,255,255,.25);padding:calc(4px*var(--s)) 10px;text-align:left;vertical-align:top}
 #morningSaver .ms-table th{background:rgba(255,255,255,.08)}
+#morningSaver .ms-duty{break-inside:avoid;max-width:calc(380px*var(--s));border:2px solid #6fb98f;border-radius:10px;background:rgba(111,185,143,.10);
+  padding:calc(6px*var(--s)) 12px;margin:0 0 calc(10px*var(--s))}
+#morningSaver .ms-duty-title{font-size:calc(15px*var(--s));font-weight:800;color:#9fdcb7;margin-bottom:2px}
+#morningSaver .ms-duty-row{display:flex;flex-wrap:wrap;gap:0 8px;font-size:calc(16px*var(--s));line-height:1.45}
+#morningSaver .ms-duty-label{color:#b8c8d4;flex:none}
+#morningSaver .ms-duty-what{font-weight:700;min-width:0}
+#morningSaver .ms-duty-row.is-on .ms-duty-what{color:#ffe08a}
 #morningSaver .ms-more{font-size:calc(16px*var(--s));color:#f4c842;margin-top:6px}
 #morningSaver .ms-empty{font-size:20px;color:#a9bccb}
 #morningSaver .ms-notes{--ns:1;flex:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;max-height:48%;overflow:hidden}
@@ -383,7 +464,8 @@
     const maxCols = phone ? 1 : (body.clientWidth >= 900 ? 3 : 2);
     const over = () => body.scrollHeight > body.clientHeight + 1 || body.scrollWidth > body.clientWidth + 1;
     const setCols = n => { body.style.columnCount = String(n); };
-    body.replaceChildren(...items);
+    const duty = dutyNode();
+    body.replaceChildren(...(duty ? [duty] : []), ...items);
     if (!items.length) { body.append(h('div', 'ms-empty', '今日の朝礼データはまだありません')); setCols(1); root.style.setProperty('--s', String(base)); return; }
     // ① 文字はそのままで列を増やす → ② 一番多い列数のまま文字を少し小さく
     const tries = [];
@@ -399,8 +481,9 @@
     let hidden = 0;
     const note = () => { more.textContent = '…ほか ' + hidden + ' 行（続きは出荷チェックリストの朝礼で）'; };
     body.append(more);
-    while (body.children.length > 1 && over()) { body.children[body.children.length - 2].remove(); hidden++; note(); }
-    while (body.children.length > 1 && body.children[body.children.length - 2].classList.contains('ms-h')) {
+    const keep = duty ? 2 : 1;   // ごみの日の枠と「ほかN行」は残す
+    while (body.children.length > keep && over()) { body.children[body.children.length - 2].remove(); hidden++; note(); }
+    while (body.children.length > keep && body.children[body.children.length - 2].classList.contains('ms-h')) {
       body.children[body.children.length - 2].remove(); hidden++; note();
     }
   }
@@ -411,7 +494,7 @@
 
   async function tryShow() {
     if (S.shown || document.hidden || !safeCanShow()) return arm();
-    const data = await load(false);
+    const [data] = await Promise.all([load(false), loadGarbage()]);
     if (S.shown || document.hidden || !safeCanShow() || Date.now() - lastActivity < S.idleMs - 50) return arm();
     const nodes = data ? build(data) : [];
     if (!nodes.length && !S.notes.length) return arm();   // 朝礼もノートもなければ出さない
@@ -462,6 +545,7 @@
     }, { passive: true });
     document.addEventListener('visibilitychange', () => { if (document.hidden) hide(); else activity(); });
     load(true);   // 開いたときに1回読んでおく
+    loadGarbage();
     arm();
   }
 
