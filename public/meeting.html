@@ -1586,6 +1586,8 @@
   <script>
     const GAS_WEBAPP_URL =
       "https://script.google.com/macros/s/AKfycbxXxDrV4R23w3WQ0fYp0FitQtKGGnVWSJlVoQKj2ScBnvxgEekGdpQ0AjtKPvrvqCTcCg/exec";
+    // 議事録を読み込む対象フォルダ（このフォルダ内のドキュメントだけを一覧に出す）
+    const MEETING_FOLDER_ID = "1QD1WPr8gViFB1lECnqRlLrlL90flRLpj";
     const templateAppUrl = "<?= webAppUrl ?>";
     window.APP_URL = templateAppUrl &&
       !templateAppUrl.includes("<?=")
@@ -3259,38 +3261,27 @@
       elements.docSelect.innerHTML =
         '<option value="">文書一覧を読み込み中...</option>';
 
-      let normalDocs = [];
-      let morningDocs = [];
+      let folderDocs = [];
 
       try {
-        try {
-          const resNormal = await fetch(window.APP_URL + "?action=list");
-          if (resNormal.ok) {
-            const dataNormal = await resNormal.json();
-            if (dataNormal && dataNormal.ok) {
-              normalDocs = Array.isArray(dataNormal.data) ? dataNormal.data :
-                           Array.isArray(dataNormal.docs) ? dataNormal.docs : [];
-            }
-          }
-        } catch (errNormal) {
-          console.warn("通常文書の取得をスキップしました:", errNormal);
+        // ▼ 指定フォルダ（MEETING_FOLDER_ID）の中のドキュメントだけを取得
+        const resFolder = await fetch(
+          window.APP_URL + "?action=list&folderId=" + encodeURIComponent(MEETING_FOLDER_ID)
+        );
+        if (!resFolder.ok) {
+          throw new Error("サーバーエラー: " + resFolder.status);
         }
-
-        try {
-          const resMorning = await fetch(window.APP_URL + "?action=list&type=morning");
-          if (resMorning.ok) {
-            const dataMorning = await resMorning.json();
-            if (dataMorning && dataMorning.ok) {
-              morningDocs = Array.isArray(dataMorning.data) ? dataMorning.data :
-                            Array.isArray(dataMorning.docs) ? dataMorning.docs : [];
-            }
-          }
-        } catch (errMorning) {
-          console.warn("朝礼文書の取得をスキップしました:", errMorning);
+        const dataFolder = await resFolder.json();
+        if (!dataFolder || dataFolder.ok !== true) {
+          throw new Error(dataFolder && dataFolder.error
+            ? dataFolder.error
+            : "フォルダ内の文書一覧を取得できませんでした");
         }
+        folderDocs = Array.isArray(dataFolder.data) ? dataFolder.data :
+                     Array.isArray(dataFolder.docs) ? dataFolder.docs : [];
 
         const ids = new Set();
-        state.availableDocs = [...normalDocs, ...morningDocs].filter(
+        state.availableDocs = folderDocs.filter(
           (doc) => doc && doc.id && !ids.has(doc.id) && ids.add(doc.id)
         );
 
@@ -3306,13 +3297,14 @@
           new URL(window.location.href).searchParams.get("doc") ||
           new URL(window.location.href).searchParams.get("docId");
 
-        if (requestedDocId) {
-          if (!state.availableDocs.some((doc) => doc.id === requestedDocId)) {
-            const option = document.createElement("option");
-            option.value = requestedDocId;
-            option.textContent = "指定されたGoogle Doc";
-            elements.docSelect.appendChild(option);
-          }
+        const requestedInFolder = requestedDocId &&
+          state.availableDocs.some((doc) => doc.id === requestedDocId);
+
+        if (requestedDocId && !requestedInFolder) {
+          showToast("指定された文書は議事録フォルダ内にないため、表示しません", "error");
+        }
+
+        if (requestedInFolder) {
           elements.docSelect.value = requestedDocId;
           elements.docIdInput.value = requestedDocId;
           await loadDocument(requestedDocId);
