@@ -1,11 +1,11 @@
 /**
- * Chatwork 未読バーストコックピット用 Cloud Functions（GASからの移行版）
+ * Chatwork 未読バーストコックピット用 Cloud Functions
  *
- *   api                     … 画面から呼ぶ入口（GASの doPost と同じ使い方・同じ返し方）
- *   syncChatworkToFirestore … 1分ごとの Chatwork → Firestore 同期（GASの時間トリガーの代わり）
+ *   api                     … 画面から呼ぶ入口
+ *   syncChatworkToFirestore … 1分ごとの Chatwork → Firestore 同期
  *
  * ▼ 秘密の値（firebase functions:secrets:set で登録）
- *   APP_SECRET          … 画面で入力する合言葉（GASと同じものにすると、スタッフは入力し直し不要）
+ *   APP_SECRET          … 画面で入力する合言葉
  *   OPENAI_API_KEY      … OpenAI（ChatGPT）APIキー
  *   CW_TOKEN_STAFF      … ラクロジスタッフアカウントのChatwork APIトークン
  *   CW_TOKEN_MATSUSHITA … 松下アカウントのChatwork APIトークン
@@ -27,7 +27,7 @@
  *   LEARN_ACCOUNT_IDS … Chatworkで直接送った返信をAI添削ログに入れる対象のアカウントID（渡辺さんの個人アカウントなど）。
  *                       ラクロジスタッフ・松下のアカウントは自動で対象になる
  *
- * ▼ GASのスクリプトプロパティに入っていたデータの保存先（Firestore）
+ * ▼ サーバー用データの保存先（Firestore）
  *   cw_server/later_{アカウント}   … 「後で対応」リスト
  *   cw_server/option_overrides   … オプション加入状況の手動修正
  *   cw_server/sync_{アカウント}    … 同期の進み具合
@@ -89,7 +89,7 @@ const OPENAI_MODEL = "gpt-6-luna";   // 文章がいまいちなら "gpt-6-sol" 
 // 小さな道具
 // ==============================
 
-// 1つのサーバーの中だけで使う一時保存（GASの CacheService の代わり）
+// 1つのサーバーの中だけで使う一時保存
 const memCache = new Map();
 function cacheGet(key) {
   const hit = memCache.get(key);
@@ -434,7 +434,7 @@ function onlyIds(ids) {
   return (Array.isArray(ids) ? ids : []).map(String).filter(id => /^\d+$/.test(id));
 }
 
-// 並べて少しずつ実行（GASの UrlFetchApp.fetchAll の代わり）
+// 並べて少しずつ実行
 async function inChunks(list, size, fn) {
   const out = [];
   for (let s = 0; s < list.length; s += size) {
@@ -443,7 +443,7 @@ async function inChunks(list, size, fn) {
   return out;
 }
 
-// JSONで保存するサーバー用データ（GASのスクリプトプロパティの代わり）
+// JSONで保存するサーバー用データ
 async function loadJsonDoc(id, fallback) {
   const snap = await db.collection("cw_server").doc(id).get();
   if (!snap.exists) return fallback;
@@ -2112,7 +2112,7 @@ const SYNC_FETCH_BUDGET = 25;
 const SYNC_RECENT_DAYS = 14;
 const SYNC_MSG_KEEP = 20;
 
-// メッセージ本文を置くコレクション名（合言葉から作る推測できない名前。GASと同じ計算）
+// メッセージ本文を置くコレクション名（合言葉から作る推測できない名前。画面側と同じ計算）
 function msgCollection() {
   const hex = crypto.createHash("sha256").update((APP_SECRET.value() || "") + ":cwm", "utf8").digest("hex");
   return "cwm_" + hex.slice(0, 32);

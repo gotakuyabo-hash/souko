@@ -313,7 +313,7 @@
                 <div id="suggestRulesResult" class="space-y-3"></div>
                 <div id="qaCandidatesArea" class="space-y-3"></div>
             </div>
-            <div class="text-xs text-slate-500">空欄の項目は、GASに書いてある初期値が使われます。保存すると1分以内に反映されます。</div>
+            <div class="text-xs text-slate-500">空欄の項目は、サーバーに設定してある初期値が使われます。保存すると1分以内に反映されます。</div>
             <button id="aiRulesSaveBtn" onclick="saveAiRules(this)" class="btn btn-main w-full">💾 保存する</button>
             <button onclick="closeAllModals()" class="btn btn-sub w-full">閉じる</button>
         </div>
@@ -438,7 +438,7 @@
             return d;
         }
 
-        // Firestore（合言葉ログイン付き）。最初の1回だけGASから通行証をもらい、以降は自動ログイン
+        // Firestore（合言葉ログイン付き）。最初の1回だけサーバーから通行証をもらい、以降は自動ログイン
         function loadFirestore() {
             if (!_fsPromise) {
                 _fsPromise = (async () => {
@@ -800,7 +800,7 @@
     
     const data = await res.json();
 
-    // --- ここからGAS側のレスポンス仕様（successプロパティ）に合わせる ---
+    // --- ここからサーバーのレスポンス仕様（successプロパティ）に合わせる ---
     if (data.success === false) {
         throw new Error(data.error || "エラーが発生しました");
     }
@@ -2241,16 +2241,16 @@
 
         // ===== 撮影オプションの手動修正（Firestore：option_overrides） =====
         //   元のシートは保護されていて直せないため、修正はFirestoreに保存し、
-        //   一覧・🎥マーク・セラー情報の表示でシートより優先する（GASの変更は不要）
+        //   一覧・🎥マーク・セラー情報の表示でシートより優先する（サーバー側の変更は不要）
         const OPTION_LABEL = "動画撮影オプション";
-        let optionRaw = null;      // GASから届いた一覧（シートの内容）
+        let optionRaw = null;      // サーバーから届いた一覧（シートの内容）
         let optionOv = {};         // 正規化した管理番号 → { v:"◯"/"×", kanriNo, note }
         let optionOvUnsub = null;
 
         // 全角英数字を半角に
         function toHalf(s) { return String(s).replace(/[Ａ-Ｚａ-ｚ０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)); }
         function normKanri(v) { return toHalf(String(v || '')).trim().toLowerCase(); }
-        // 管理番号が「単独の番号として」ルーム名に含まれているか（GAS側と同じ判定）
+        // 管理番号が「単独の番号として」ルーム名に含まれているか（サーバー側と同じ判定）
         function containsKanriJs(text, k) {
             let from = 0;
             while (true) {
@@ -2566,7 +2566,7 @@
             fetchNormalRooms(false);
         };
 
-        // opts.fresh=true の時は、Firestoreの同期を待たずにGASから最新を取る（送信直後・🔄）
+        // opts.fresh=true の時は、Firestoreの同期を待たずにサーバーから最新を取る（送信直後・🔄）
         async function openRoom(roomId, opts = {}) {
             currentRoomId = safeId(roomId);
             document.getElementById('roomListView').style.display = 'none';
@@ -2977,10 +2977,10 @@
             try { localStorage.setItem(BUNDLE_CACHE_KEY + getAccount(), JSON.stringify(c)); } catch (e) {}
         }
 
-        // ===== Firestore同期モード（GASが1分ごとに cw_rooms を更新 → 画面は見るだけ） =====
+        // ===== Firestore同期モード（サーバーが1分ごとに cw_rooms を更新 → 画面は見るだけ） =====
         //   cw_rooms/{アカウント}_{ルームID} : name, unread, lastUpdate, msgUpdate, lastMsgId, lastMsgTime, lastMine, custTimes
         //   cw_sync_status/{アカウント}      : lastRunAt, pending
-        //   ※ メッセージ本文はFirestoreに置かず、表示する分だけGASから取得
+        //   ※ メッセージ本文はFirestoreに置かず、表示する分だけサーバーから取得
         const MSG_CACHE_KEY = "cw_msg_cache_v1_";
         let roomsMeta = {};
         let syncStatus = null;
@@ -3069,7 +3069,7 @@
             return fsActive();
         }
 
-        // 本文のコレクション名（GASと同じ計算：合言葉から作る推測できない名前）
+        // 本文のコレクション名（サーバーと同じ計算：合言葉から作る推測できない名前）
         let _msgColPromise = null;
         function msgColName() {
             if (!_msgColPromise) {
@@ -4179,7 +4179,7 @@
             return out;
         }
 
-        // 本文は、表示するルームの分だけまとめてGASから取得
+        // 本文は、表示するルームの分だけまとめてサーバーから取得
         function queueBodies() { clearTimeout(bodyTimer); bodyTimer = setTimeout(loadBodies, 50); }
         async function loadBodies() {
             if (bodyLoading || !needBodies.size) return;
@@ -4196,7 +4196,7 @@
                     if (fromFs[i]) msgCache[rid] = { forMsgId: forIds[rid], messages: fromFs[i].messages.slice(-5), point: fromFs[i].point, pointFor: fromFs[i].pointFor };
                     else gasIds.push(rid);
                 });
-                // ② 足りない分だけGASから
+                // ② 足りない分だけサーバーから
                 const data = gasIds.length ? await callApi("get_latest_messages", { room_ids: gasIds }) : { latest: {} };
                 const latest = data.latest || {};
                 gasIds.forEach(rid => {
@@ -4637,7 +4637,7 @@
             }
         };
 
-        // ===== AI文章ルール（Firestore の cw_config/ai_prompt。読み書きはGAS経由） =====
+        // ===== AI文章ルール（Firestore の cw_config/ai_prompt。読み書きはサーバー経由） =====
         const AI_RULE_FIELDS = ['internalRoomIds', 'questionRoomId', 'questionToId', 'quickLinks'];
         let aiRuleDefaults = null;
 
