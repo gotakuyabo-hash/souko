@@ -1055,18 +1055,120 @@ async function getAiConfig(ttlSec) {
 // 各ルールの末尾に空行をそろえる
 const block = s => String(s || "").replace(/\s+$/, "") + "\n\n";
 
-function extractPromptRulesFromManual(text) {
-  const source = String(text || "").replace(/\r/g, "");
-  const getSection = name => {
-    const re = new RegExp("(?:^|\\n)[#【［\\[]*\\s*" + name + "\\s*[】］\\]]*[#：:]?\\s*\\n([\\s\\S]*?)(?=\\n[#【［\\[]*\\s*(?:共通ルール|社外ルール|社内ルール)\\s*[】］\\]]*[#：:]?\\s*(?:\\n|$)|$)", "i");
-    const match = source.match(re);
-    return match ? match[1].replace(/^\s+|\s+$/g, "") : "";
+// ==============================
+// 問い合わせ資料シート（Q&Aマスタ・返信フォーマット規定）
+//   Q&Aマスタの「AI仕分けカテゴリ」列で、今回の仕分けに合うQ&Aだけを返信作成に渡す
+//   ※ 以前はシート内の「共通ルール／社外ルール／社内ルール」の見出しを探していたが、
+//     シートを表形式に整理したため見出しはなくなった。文章ルールは ⚙️（Firestore）のものを使う
+// ==============================
+const QA_MASTER_TITLE = "Q&Aマスタ";
+const REPLY_FORMAT_TITLE = "返信フォーマット規定";
+const QA_PROMPT_MAX_CHARS = 12000;   // AIに渡すQ&Aの文字数の上限（多すぎると文章が雑になり、料金も上がる）
+
+// シートの「AI仕分けカテゴリ」の書き方 → 仕分けのキー（表記ゆれもここで吸収する）
+const QA_TAG_KEYS = {
+  "共通ルール": "common", "共通": "common",
+  "返信不要": "none", "すぐ返せる": "easy", "要確認": "check",
+  "依頼": "order", "トラブル": "trouble",
+  "出荷・追跡": "ship", "出荷追跡": "ship", "追跡情報": "ship", "追跡": "ship", "出荷状況": "ship",
+  "請求・料金": "bill", "請求": "bill", "料金": "bill",
+  "システム": "system", "shopee連携": "shopee", "shopee": "shopee",
+  "medicarry": "medicarry", "メディキャリー": "medicarry",
+  "その他": "other"
+};
+const qaTagKey = label => QA_TAG_KEYS[String(label || "").replace(/\s+/g, "").toLowerCase()] || "";
+
+async function getReplyKnowledge(spreadsheetId) {
+  const id = String(spreadsheetId || REPLY_SPREADSHEET_ID).replace(/[^a-zA-Z0-9_-]/g, "");
+  const cacheKey = "reply_knowledge:" + id;
+  const cached = cacheGet(cacheKey);
+  if (cached) return cached;
+
+  const ranges = [QA_MASTER_TITLE, REPLY_FORMAT_TITLE]
+    .map(t => "ranges=" + encodeURIComponent("'" + t.replace(/'/g, "''") + "'")).join("&");
+  const data = await googleApiGet(
+    "https://sheets.googleapis.com/v4/spreadsheets/" + encodeURIComponent(id)
+      + "/values:batchGet?" + ranges + "&majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE",
+    [GOOGLE_SHEETS_SCOPE]
+  );
+  const tabs = Array.isArray(data.valueRanges) ? data.valueRanges : [];
+  const cell = v => String(v == null ? "" : v).trim();
+  // 見出し行（指定の列名がある行）を探して、列名→列番号の対応を作る
+  const table = (rows, mustHave) => {
+    rows = Array.isArray(rows) ? rows : [];
+    const h = rows.findIndex(r => (r || []).some(c => cell(c) === mustHave));
+    if (h === -1) return { col: {}, rows: [] };
+    const col = {};
+    rows[h].forEach((c, i) => { if (cell(c)) col[cell(c)] = i; });
+    return { col, rows: rows.slice(h + 1) };
   };
-  return {
-    common: getSection("共通ルール"),
-    external: getSection("社外ルール"),
-    internal: getSection("社内ルール")
+
+  // Q&Aマスタ
+  const qt = table(tabs[0] && tabs[0].values, "想定される質問");
+  const g = (r, name) => qt.col[name] === undefined ? "" : cell(r[qt.col[name]]);
+  const qa = qt.rows.map(r => ({
+    id: g(r, "ID"),
+    cat: g(r, "カテゴリ"),
+    sub: g(r, "サブカテゴリ"),
+    q: g(r, "想定される質問"),
+    a: g(r, "社内対応方針・回答詳細"),
+    url: g(r, "案内URL・補足"),
+    status: g(r, "ステータス"),
+    tags: g(r, "AI仕分けカテゴリ").split(/[,、，\n]+/).map(qaTagKey).filter(Boolean)
+  })).filter(x => x.q && x.a && x.status !== "下書き");
+
+  // 返信フォーマット規定
+  const ft = table(tabs[1] && tabs[1].values, "ルール詳細");
+  const format = ft.rows
+    .map(r => {
+      const name = ft.col["項目名"] === undefined ? "" : cell(r[ft.col["項目名"]]);
+      const detail = cell(r[ft.col["ルール詳細"]]);
+      return detail ? "・" + (name ? name + "：" : "") + detail : "";
+    })
+    .filter(Boolean).join("\n");
+
+  const out = { qa, format };
+  cachePut(cacheKey, out, 1800);   // 30分キャッシュ（シートを直したら最大30分で反映）
+  return out;
+}
+
+// 仕分け（facts.cat / facts.sub）に合うQ&Aを選ぶ
+//   ・2次仕分け（依頼・トラブル…）に合うもの → 1次仕分け（すぐ返せる…）に合うもの → 「共通ルール」の順
+//   ・ステータスが「要確認」のQ&Aは、内容が確定していないので使わない
+//   ・仕分けがない（新規発信・仕分け前）か、合うQ&Aが1件もない時は、確定のQ&Aを全件使う（仕分けの判定ミスで資料が漏れないように）
+function selectQaForPrompt(list, facts) {
+  const usable = (list || []).filter(x => x.status !== "要確認");
+  if (!usable.length) return { text: "", label: "", matched: 0 };
+  const keys = [facts && facts.sub, facts && facts.cat].filter(Boolean);
+  const rank = x => {
+    for (let i = 0; i < keys.length; i++) if (x.tags.indexOf(keys[i]) !== -1) return i;
+    return x.tags.indexOf("common") !== -1 ? keys.length : -1;
   };
+  let picked = [];
+  let matched = 0;
+  if (keys.length) {
+    const scored = usable.map(x => ({ x, r: rank(x) })).filter(o => o.r !== -1);
+    matched = scored.filter(o => o.r < keys.length).length;
+    picked = scored.sort((a, b) => a.r - b.r).map(o => o.x);
+  }
+  let label = "分類「" + keys.map(k => TRIAGE_JA[k] || k).join("・") + "」に関係するもの";
+  if (!matched) {
+    // 返信不要（お礼・了解だけ）の時は、資料はほぼいらないので「共通ルール」だけ
+    const onlyCommon = facts && facts.cat === "none";
+    picked = onlyCommon ? usable.filter(x => x.tags.indexOf("common") !== -1) : usable;
+    label = onlyCommon ? "共通ルール" : "全件";
+  }
+
+  let text = "";
+  for (const x of picked) {
+    const one = "[" + (x.id || "-") + "] " + [x.cat, x.sub].filter(Boolean).join("／") + "\n"
+      + "Q：" + x.q + "\n"
+      + "A：" + x.a + "\n"
+      + (x.url ? "補足・URL：" + x.url + "\n" : "");
+    if (text.length + one.length > QA_PROMPT_MAX_CHARS) break;
+    text += one + "\n";
+  }
+  return { text: text.trim(), label, matched };
 }
 
 function isInternalRoom(roomId, cfg) {
@@ -1163,16 +1265,20 @@ async function callAI(prompt, opt = {}) {
 
 // 文章の基本（画面の⚙️では変えられない固定部分）
 //   ルールを増やしすぎると、軽いモデルは文章が硬く・雑になりやすいので、最小限にしている
-const AI_BASE_NOTE = "【指示】は担当者の走り書きのメモです。そのまま写さず、意味をくみ取って、取引先に送る丁寧なビジネス敬語の文章に整えてください。\n\n";
+//   社内ルームでは「取引先向けの丁寧な敬語」にすると社内ルール（短く簡潔に）とぶつかるので分ける
+const aiBaseNote = internal => internal
+  ? "【指示】は担当者の走り書きのメモです。そのまま写さず、意味をくみ取って、社内メンバー向けの短く分かりやすい文章に整えてください。\n\n"
+  : "【指示】は担当者の走り書きのメモです。そのまま写さず、意味をくみ取って、取引先に送る丁寧なビジネス敬語の文章に整えてください。\n\n";
 
 // 指示なしで返信を作る時の、仕分けごとの書き方
+//   ※ 問い合わせQ&Aマスタや渡辺さんの回答に当てはまるものがない時だけ使う（資料で答えられる時は資料を優先）
 const NO_PROMPT_HINTS = {
   none: "お礼・了承などの短い返事で十分です。",
   easy: "会話の内容だけで答えられる返信にしてください。",
   order: "ご依頼（出荷・作業）を承った旨を伝えてください。出荷日・対応日や完了は約束しないでください。",
   trouble: "ご迷惑へのお詫びと、すぐに状況を確認してご連絡する旨を伝えてください。原因や補償には触れないでください。",
   ship: "出荷状況を確認してご連絡する旨を伝えてください。",
-  bill: "請求・料金について確認してご連絡する旨を伝えてください。金額は書かないでください。",
+  bill: "請求・料金について確認してご連絡する旨を伝えてください。資料にない金額は書かないでください。",
   system: "確認してご連絡する旨を伝えてください。",
   shopee: "Shopee連携の件を確認してご連絡する旨を伝えてください。",
   medicarry: "確認してご連絡する旨を伝えてください。",
@@ -1219,44 +1325,64 @@ async function generateAiReply(params) {
   const cfg = await getAiConfig();
   const internal = isInternalRoom(params.room_id, cfg)
     || (await getAutoInternal(params.account)).indexOf(String(params.room_id || "").replace(/[^0-9]/g, "")) !== -1;
-  let commonRule = String(cfg.common || "").trim();
-  let externalRule = String(cfg.external || "").trim();
-  let internalRule = String(cfg.internal || "").trim();
-  if (params.sheet_id) {
-    try {
-      const sheet = await getManualSpreadsheetText(params.sheet_id, params.sheet_gid);
-      const sheetRules = extractPromptRulesFromManual(sheet);
-      commonRule = sheetRules.common || commonRule;
-      externalRule = sheetRules.external || externalRule;
-      internalRule = sheetRules.internal || internalRule;
-    } catch (e) {
-      console.error("参照スプレッドシートの基本ルールを取得できませんでした: " + e.message);
-    }
-  }
+  const commonRule = String(cfg.common || "").trim();
+  const externalRule = String(cfg.external || "").trim();
+  const internalRule = String(cfg.internal || "").trim();
   const rules = block(commonRule + "\n" + String(internal ? internalRule : externalRule).trim());
-  const note = params.room_id ? (await getRoomNote(params.room_id)).summary : "";
-  const qa = await qaForPrompt(params.room_id);
-  const facts = params.mode === "compose" ? null : await roomFacts(params.account, params.room_id);
+  const [noteData, qa, facts] = await Promise.all([
+    params.room_id ? getRoomNote(params.room_id) : Promise.resolve({ summary: "" }),
+    qaForPrompt(params.room_id),
+    params.mode === "compose" ? Promise.resolve(null) : roomFacts(params.account, params.room_id)
+  ]);
+  const note = noteData.summary || "";
+  const isLine = String(params.account || "") === LINE_ACC;
+  const audience = internal ? "社内メンバー向け" : "取引先向け";
+
+  // 問い合わせ資料シート（Q&Aマスタ）を、仕分けカテゴリで絞って渡す
+  let sheetQa = { text: "", label: "", matched: 0 };
+  let formatRules = "";
+  try {
+    const kn = await getReplyKnowledge(params.sheet_id || REPLY_SPREADSHEET_ID);
+    sheetQa = selectQaForPrompt(kn.qa, facts);
+    formatRules = kn.format;
+  } catch (e) {
+    console.error("問い合わせ資料シートを読めませんでした: " + e.message);
+  }
+
   const answerBlock = facts && facts.answers.length
     ? "【このルームの件で、渡辺さん（責任者）が答えた内容】\n" + facts.answers.slice(-3).join("\n\n") + "\n"
-      + "返信は、この回答の内容に沿って書いてください（回答の文をそのまま写さず、取引先向けに整える）。\n\n"
+      + "返信は、この回答の内容に沿って書いてください（回答の文をそのまま写さず、" + audience + "に整える）。\n\n"
     : "";
   const noteBlock = note
     ? "【このルームの状況（担当者が整理したもの）】\n" + note.trim() + "\n\n"
       + "この状況をふまえ、内容と食い違わない文章にしてください。状況の文をそのまま書き写したり、相手が聞いていないことまで持ち出したりはしないでください。\n\n"
     : "";
+  const sheetQaBlock = sheetQa.text
+    ? "【問い合わせQ&Aマスタ（" + sheetQa.label + "）】\n" + sheetQa.text + "\n"
+      + "今回の問い合わせに当てはまるQ&Aがあれば、その回答（金額・手順・URLなど）を事実として使ってください。案内URLは省略せずそのまま書きます。当てはまらないQ&Aは使わず、相手が聞いていないことまで書かないでください。\n\n"
+    : "";
+  // 返信フォーマット規定（挨拶・空行・漢字表記など）は取引先あての時だけ使う（社内ルールの「挨拶なし・短く」とぶつかるため）
+  const formatBlock = !internal && formatRules
+    ? "【返信フォーマット規定】\n" + formatRules + "\n\n"
+    : "";
 
   // 役割と文章ルールは system（土台）、今回の指示と会話は user に分けて渡す
   //   → ルールをそのまま書き写したような文章になりにくい
-  const system = "あなたは物流倉庫のカスタマーサポート担当です。取引先とのチャットで送るメッセージを作成します。宛名・自己紹介は不要です。丁寧かつ簡潔にしてください。\n\n"
+  const system = "あなたは株式会社LOGEX・ラクロジのCS・倉庫管理担当者です。"
+    + (internal ? "社内メンバーとの" : "取引先との") + (isLine ? "LINE" : "Chatwork") + "で送るメッセージを作成します。"
+    + (internal ? "" : "自然で丁寧、簡潔な日本語にしてください。") + "\n"
+    + "宛名・自己紹介、宛先や返信マーク（[To]・[rp]・↩）は書かないでください（宛先はアプリ側で付けます）。\n\n"
+    + "【情報の優先順位】内容が食い違うときは、上にあるものを優先する\n"
+    + "1. 担当者の指示\n2. このルームで渡辺さんが答えた内容\n3. このルームの状況メモ\n4. 問い合わせQ&Aマスタ\n5. 過去に渡辺さんが答えたQ&A（別のルームの分を含む）\n\n"
     + rules
+    + formatBlock
     + noteBlock
     + answerBlock
+    + sheetQaBlock
     + (qa ? "【参考：過去に渡辺さん（責任者）が答えたQ&A】\n" + qa + "\n"
       + "今回の内容に関係するQ&Aがあれば、その答えに沿って書いてください。関係しないQ&Aは使わないでください。\n\n" : "")
-    + "ロールは株式会社LOGEX・ラクロジのCS・倉庫管理担当者です。自然で丁寧、簡潔な日本語を使い、Chatwork記法（宛先や返信の↩）を文脈に合わせて維持してください。\n"
-    + "金額、日付、Order ID、個数など、文脈にない数値を捏造しないでください。不明点は「確認いたします」「ご教示いただけますでしょうか」として扱ってください。\n"
-    + "出力には前置きや解説を含めず、Chatworkにそのまま送信できる返信本文のみを出してください。記号（*や#）は使わないでください。";
+    + "金額・日付・Order ID・個数・追跡番号などは、会話・指示・上の資料に書かれているものだけを使い、推測で書かないでください。わからないことは「確認致します」「ご教示頂けますでしょうか」とします。\n"
+    + "出力には前置きや解説を含めず、そのまま送信できる本文のみを出してください。記号（*や#）は使わないでください。";
 
   let prompt;
   if (params.mode === "compose") {
@@ -1265,23 +1391,28 @@ async function generateAiReply(params) {
       + "【指示】\n" + customPrompt + "\n\n"
       + "トーン調整：" + tone + "\n\n"
       + (fewShot ? "【参考にする過去の返信事例（Few-Shot）】\n" + fewShot + "\n\n" : "")
-      + AI_BASE_NOTE
+      + aiBaseNote(internal)
       + "【参考：このルームの最近のやり取り】\n" + (contextText || "なし");
   } else {
     prompt = "以下のチャットで、相手の最後のメッセージに対する返信文を作成してください。\n\n";
     prompt += "トーン調整：" + tone + "\n\n";
     if (fewShot) prompt += "【参考にする過去の返信事例（Few-Shot）】\n" + fewShot + "\n\n";
     if (customPrompt) {
-      prompt += "【指示（返信で伝える内容）】\n" + customPrompt + "\n\n" + AI_BASE_NOTE;
+      prompt += "【指示（返信で伝える内容）】\n" + customPrompt + "\n\n" + aiBaseNote(internal);
     } else {
       // 指示なし：仕分けの結果と、わかっている事実だけで書く
       const key = facts && (facts.sub || facts.cat);
+      const hint = key && NO_PROMPT_HINTS[key] && !(facts.answers.length) ? NO_PROMPT_HINTS[key] : "";
       prompt += "【担当者からの指示はありません】\n"
         + (key ? "この連絡の分類：" + (TRIAGE_JA[facts.cat] || "") + (facts.sub ? "・" + (TRIAGE_JA[facts.sub] || "") : "") + "\n" : "")
         + (facts && facts.point ? "確認が必要なこと：" + facts.point + "\n" : "")
-        + (key && NO_PROMPT_HINTS[key] && !(facts.answers.length) ? "書き方：" + NO_PROMPT_HINTS[key] + "\n" : "")
-        + "出荷日・追跡番号・在庫数・金額・対応の可否などの事実は、会話・状況メモ・渡辺さんの回答に書かれているものだけを使い、推測で書かないでください。"
-        + "事実がわからず答えられないときは、受け取った旨と「確認してご連絡いたします」の一次返信にしてください。\n\n";
+        + (hint
+          ? (sheetQa.matched
+            ? "書き方：問い合わせQ&Aマスタに当てはまるものがあれば、その内容で答えてください。当てはまらないときは次のとおり → " + hint + "\n"
+            : "書き方：" + hint + "\n")
+          : "")
+        + "出荷日・追跡番号・在庫数・金額・対応の可否などの事実は、会話・状況メモ・渡辺さんの回答・問い合わせQ&Aマスタに書かれているものだけを使い、推測で書かないでください。"
+        + "事実がわからず答えられないときは、受け取った旨と「確認してご連絡致します」の一次返信にしてください。\n\n";
     }
     prompt += "【これまでのメッセージ】\n" + contextText;
   }
