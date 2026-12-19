@@ -654,10 +654,30 @@
       border-color: #e2e8f0;
     }
 
-    .tile-body .paragraph-row.heading-1,
-    .tile-body .paragraph-row.heading-2,
-    .tile-body .paragraph-row.heading-3 {
-      display: none;
+    /* ▼▼▼ タイル内の小見出し（見出し2・3） ▼▼▼ */
+    .tile-body .paragraph-row.sub-heading {
+      margin: 10px 0 0;
+      padding: 4px 4px 4px 12px !important;
+      background: transparent !important;
+      border: 0 !important;
+      border-left: 4px solid #6366f1 !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      counter-reset: meeting-number;
+    }
+    .tile-body .paragraph-row.sub-heading:first-child { margin-top: 0; }
+    .tile-body .paragraph-row.sub-heading .paragraph-text {
+      color: #e0e7ff !important;
+      font-size: calc(var(--base-font-size) + 1px);
+      font-weight: 700;
+      line-height: 1.5;
+    }
+    .tile-body .paragraph-row.sub-heading.sub-heading-3 {
+      border-left-color: #64748b !important;
+    }
+    .tile-body .paragraph-row.sub-heading.sub-heading-3 .paragraph-text {
+      font-size: var(--base-font-size);
+      color: #cbd5e1 !important;
     }
 
     .tile-footer {
@@ -1813,14 +1833,58 @@
       return Boolean(text);
     }
 
+    // 見出しの階層（0=タイトル, 1=見出し1, 2=見出し2, 3=見出し3）
+    function getHeadingLevel(element) {
+      if (!isHeadingElement(element)) return null;
+      const heading = String(
+        element.heading || element.styleType ||
+        element.namedStyleType || element.paragraphStyle || ""
+      ).toUpperCase();
+      if (heading === "TITLE") return 0;
+      const cls = getHeadingClass(element);
+      if (cls === "heading-1") return 1;
+      if (cls === "heading-2") return 2;
+      if (cls === "heading-3") return 3;
+
+      const text = getElementText(element).trim();
+      const md = text.match(/^(#{1,6})\s+/);
+      if (md) return Math.min(md[1].length, 3);
+      return 1; // 【○○】形式はタイル見出し扱い
+    }
+
+    function cleanHeadingText(text) {
+      return String(text || "").trim().replace(/^#{1,6}\s+/, "").trim();
+    }
+
     function groupElementsByHeading(elements) {
+      const list = Array.isArray(elements) ? elements : [];
       const groups = [];
       let current = null;
 
-      (Array.isArray(elements) ? elements : []).forEach((element) => {
-        if (isHeadingElement(element)) {
+      // 文書内でいちばん上の見出しレベル（タイトル除く）でタイルを分ける
+      const levels = list
+        .map((el) => getHeadingLevel(el))
+        .filter((lv) => lv !== null && lv > 0);
+      const tileLevel = levels.length ? Math.min(...levels) : 1;
+
+      list.forEach((element) => {
+        const level = getHeadingLevel(element);
+        const isTileHeading = level !== null && level <= tileLevel;
+
+        if (level !== null && !isTileHeading) {
+          // 下位の見出しはタイル内の小見出しとして残す
+          element._subHeadingLevel = level;
+          if (!current) {
+            current = { heading: "議事録本文", elements: [], headingElement: null };
+            groups.push(current);
+          }
+          current.elements.push(element);
+          return;
+        }
+
+        if (isTileHeading) {
           current = {
-            heading: String(element.text || "").trim() || "セクション",
+            heading: cleanHeadingText(element.text) || "セクション",
             elements: [],
             headingElement: element
           };
@@ -2537,6 +2601,18 @@
 
       const rawText = getElementText(element);
       const elementType = String(element.type || "").toUpperCase();
+
+      // タイル内の小見出し
+      if (element._subHeadingLevel) {
+        row.classList.add("sub-heading");
+        if (element._subHeadingLevel >= 3) row.classList.add("sub-heading-3");
+        row.dataset.nestingLevel = "0";
+        const h = document.createElement("p");
+        h.className = "paragraph-text";
+        h.textContent = cleanHeadingText(rawText);
+        row.appendChild(h);
+        return row;
+      }
 
       // テーブル
       if (elementType === "TABLE" && Array.isArray(element.tableData) && element.tableData.length > 0) {
