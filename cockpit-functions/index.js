@@ -1,11 +1,11 @@
 /**
- * Chatwork 未読バーストコックピット用 Cloud Functions（GASからの移行版）
+ * Chatwork 未読バーストコックピット用 Cloud Functions
  *
- *   api                     … 画面から呼ぶ入口（GASの doPost と同じ使い方・同じ返し方）
- *   syncChatworkToFirestore … 1分ごとの Chatwork → Firestore 同期（GASの時間トリガーの代わり）
+ *   api                     … 画面から呼ぶ入口
+ *   syncChatworkToFirestore … 1分ごとの Chatwork → Firestore 同期
  *
  * ▼ 秘密の値（firebase functions:secrets:set で登録）
- *   APP_SECRET          … 画面で入力する合言葉（GASと同じものにすると、スタッフは入力し直し不要）
+ *   APP_SECRET          … 画面で入力する合言葉
  *   OPENAI_API_KEY      … OpenAI（ChatGPT）APIキー
  *   CW_TOKEN_STAFF      … ラクロジスタッフアカウントのChatwork APIトークン
  *   CW_TOKEN_MATSUSHITA … 松下アカウントのChatwork APIトークン
@@ -27,7 +27,7 @@
  *   LEARN_ACCOUNT_IDS … Chatworkで直接送った返信をAI添削ログに入れる対象のアカウントID（渡辺さんの個人アカウントなど）。
  *                       ラクロジスタッフ・松下のアカウントは自動で対象になる
  *
- * ▼ GASのスクリプトプロパティに入っていたデータの保存先（Firestore）
+ * ▼ サーバー用データの保存先（Firestore）
  *   cw_server/later_{アカウント}   … 「後で対応」リスト
  *   cw_server/option_overrides   … オプション加入状況の手動修正
  *   cw_server/sync_{アカウント}    … 同期の進み具合
@@ -89,7 +89,7 @@ const OPENAI_MODEL = "gpt-6-luna";   // 文章がいまいちなら "gpt-6-sol" 
 // 小さな道具
 // ==============================
 
-// 1つのサーバーの中だけで使う一時保存（GASの CacheService の代わり）
+// 1つのサーバーの中だけで使う一時保存
 const memCache = new Map();
 function cacheGet(key) {
   const hit = memCache.get(key);
@@ -434,7 +434,7 @@ function onlyIds(ids) {
   return (Array.isArray(ids) ? ids : []).map(String).filter(id => /^\d+$/.test(id));
 }
 
-// 並べて少しずつ実行（GASの UrlFetchApp.fetchAll の代わり）
+// 並べて少しずつ実行
 async function inChunks(list, size, fn) {
   const out = [];
   for (let s = 0; s < list.length; s += size) {
@@ -443,7 +443,7 @@ async function inChunks(list, size, fn) {
   return out;
 }
 
-// JSONで保存するサーバー用データ（GASのスクリプトプロパティの代わり）
+// JSONで保存するサーバー用データ
 async function loadJsonDoc(id, fallback) {
   const snap = await db.collection("cw_server").doc(id).get();
   if (!snap.exists) return fallback;
@@ -1132,32 +1132,90 @@ async function getReplyKnowledge(spreadsheetId) {
   return out;
 }
 
+// 1つの仕分けで渡すQ&Aの上限。これを超えたら、問い合わせの内容に近いものから選ぶ
+//   （「共通ルール」のQ&Aは別枠で、常に渡す）
+const QA_PER_CATEGORY_MAX = 15;
+
+// 問い合わせ文とQ&Aの近さを測るための「2文字ずつの組」（日本語は単語の区切りがないため）
+function qaBigrams(text) {
+  const s = String(text || "")
+    .replace(/https?:\/\/\S+/g, " ")                 // URLは比べない
+    .replace(/\[[^\]]*\]/g, " ")                       // Chatworkの [To:..] [rp ..] など
+    .toLowerCase()
+    .replace(/[\s、。，．,.・：:；;！!？?「」『』（）()【】［］\[\]＜＞<>／\/〜~ー―－\-＋+＊*＃#＠@"'“”‘’…→↩📎]+/g, " ");
+  const set = new Set();
+  s.split(" ").forEach(w => {
+    if (w.length === 1) { if (/[a-z0-9]/.test(w)) return; set.add(w); return; }
+    for (let i = 0; i < w.length - 1; i++) set.add(w.slice(i, i + 2));
+  });
+  return set;
+}
+
+// Q&Aを、問い合わせ文（query）に近い順に並べ替える
+//   ・Q&Aの多くに出てくる言葉（「確認」「ご案内」など）は軽く、そのQ&Aにしか出てこない言葉（「ライセンスキー」など）は重く数える
+//   ・質問・カテゴリ・サブカテゴリの一致は、回答本文の一致の2倍に数える
+function rankQaByQuery(items, query) {
+  const qGrams = qaBigrams(query);
+  if (!qGrams.size || items.length < 2) return items.map(x => ({ x, score: 0 }));
+  const docs = items.map(x => ({
+    x,
+    head: qaBigrams([x.cat, x.sub, x.q].join(" ")),
+    body: qaBigrams([x.a, x.url].join(" "))
+  }));
+  const df = {};
+  docs.forEach(d => new Set([...d.head, ...d.body]).forEach(g => { df[g] = (df[g] || 0) + 1; }));
+  const n = docs.length;
+  const idf = g => Math.log(1 + n / (df[g] || n));
+  return docs.map(d => {
+    let score = 0;
+    qGrams.forEach(g => {
+      if (d.head.has(g)) score += 2 * idf(g);
+      else if (d.body.has(g)) score += idf(g);
+    });
+    // 回答が長いQ&Aほど一致しやすいので、長さで割って公平にする
+    return { x: d.x, score: score / Math.sqrt(d.head.size + d.body.size + 10) };
+  });
+}
+
 // 仕分け（facts.cat / facts.sub）に合うQ&Aを選ぶ
 //   ・2次仕分け（依頼・トラブル…）に合うもの → 1次仕分け（すぐ返せる…）に合うもの → 「共通ルール」の順
 //   ・ステータスが「要確認」のQ&Aは、内容が確定していないので使わない
-//   ・仕分けがない（新規発信・仕分け前）か、合うQ&Aが1件もない時は、確定のQ&Aを全件使う（仕分けの判定ミスで資料が漏れないように）
-function selectQaForPrompt(list, facts) {
+//   ・仕分けがない（新規発信・仕分け前）か、合うQ&Aが1件もない時は、確定のQ&A全体から選ぶ（仕分けの判定ミスで資料が漏れないように）
+//   ・選んだQ&Aが QA_PER_CATEGORY_MAX 件を超える時は、問い合わせ文（query）に近いものから QA_PER_CATEGORY_MAX 件にしぼる
+function selectQaForPrompt(list, facts, query) {
   const usable = (list || []).filter(x => x.status !== "要確認");
   if (!usable.length) return { text: "", label: "", matched: 0 };
+  const isCommon = x => x.tags.indexOf("common") !== -1;
   const keys = [facts && facts.sub, facts && facts.cat].filter(Boolean);
   const rank = x => {
     for (let i = 0; i < keys.length; i++) if (x.tags.indexOf(keys[i]) !== -1) return i;
-    return x.tags.indexOf("common") !== -1 ? keys.length : -1;
+    return -1;
   };
-  let picked = [];
-  let matched = 0;
-  if (keys.length) {
-    const scored = usable.map(x => ({ x, r: rank(x) })).filter(o => o.r !== -1);
-    matched = scored.filter(o => o.r < keys.length).length;
-    picked = scored.sort((a, b) => a.r - b.r).map(o => o.x);
-  }
+
   let label = "分類「" + keys.map(k => TRIAGE_JA[k] || k).join("・") + "」に関係するもの";
+  let main = keys.length ? usable.filter(x => rank(x) !== -1) : [];
+  const matched = main.length;
   if (!matched) {
     // 返信不要（お礼・了解だけ）の時は、資料はほぼいらないので「共通ルール」だけ
-    const onlyCommon = facts && facts.cat === "none";
-    picked = onlyCommon ? usable.filter(x => x.tags.indexOf("common") !== -1) : usable;
-    label = onlyCommon ? "共通ルール" : "全件";
+    if (facts && facts.cat === "none") { main = []; label = "共通ルール"; }
+    else { main = usable.filter(x => !isCommon(x)); label = "全件"; }
   }
+
+  // 多すぎる時は、問い合わせ文に近いものから選ぶ
+  let narrowed = false;
+  if (main.length > QA_PER_CATEGORY_MAX) {
+    const scored = rankQaByQuery(main, query);
+    // 近さが同じ時は、2次仕分けに合うもの → 1次仕分けに合うもの → シートの順
+    const order = new Map(main.map((x, i) => [x, i]));
+    scored.sort((a, b) => (b.score - a.score) || ((rank(a.x) === -1 ? 9 : rank(a.x)) - (rank(b.x) === -1 ? 9 : rank(b.x))) || (order.get(a.x) - order.get(b.x)));
+    main = scored.slice(0, QA_PER_CATEGORY_MAX).map(o => o.x);
+    narrowed = true;
+    label += "から、問い合わせ内容に近い" + QA_PER_CATEGORY_MAX + "件";
+  } else if (matched) {
+    main.sort((a, b) => rank(a) - rank(b));
+  }
+  // 共通ルールは別枠で、いつも最後に付ける（上で選んだものと重複させない）
+  const picked = main.concat(usable.filter(x => isCommon(x) && main.indexOf(x) === -1));
 
   let text = "";
   for (const x of picked) {
@@ -1168,7 +1226,7 @@ function selectQaForPrompt(list, facts) {
     if (text.length + one.length > QA_PROMPT_MAX_CHARS) break;
     text += one + "\n";
   }
-  return { text: text.trim(), label, matched };
+  return { text: text.trim(), label, matched, narrowed };
 }
 
 function isInternalRoom(roomId, cfg) {
@@ -1343,7 +1401,10 @@ async function generateAiReply(params) {
   let formatRules = "";
   try {
     const kn = await getReplyKnowledge(params.sheet_id || REPLY_SPREADSHEET_ID);
-    sheetQa = selectQaForPrompt(kn.qa, facts);
+    // 近さを測る文：担当者の指示＋仕分けの「確認が必要なこと」＋会話の最後の方（新しい発言ほど後ろにある）
+    const query = [customPrompt, customPrompt, facts && facts.point, facts && facts.point, String(contextText).slice(-1500)]
+      .filter(Boolean).join("\n");
+    sheetQa = selectQaForPrompt(kn.qa, facts, query);
     formatRules = kn.format;
   } catch (e) {
     console.error("問い合わせ資料シートを読めませんでした: " + e.message);
@@ -2051,7 +2112,7 @@ const SYNC_FETCH_BUDGET = 25;
 const SYNC_RECENT_DAYS = 14;
 const SYNC_MSG_KEEP = 20;
 
-// メッセージ本文を置くコレクション名（合言葉から作る推測できない名前。GASと同じ計算）
+// メッセージ本文を置くコレクション名（合言葉から作る推測できない名前。画面側と同じ計算）
 function msgCollection() {
   const hex = crypto.createHash("sha256").update((APP_SECRET.value() || "") + ":cwm", "utf8").digest("hex");
   return "cwm_" + hex.slice(0, 32);
