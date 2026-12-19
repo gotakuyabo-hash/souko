@@ -1,7 +1,9 @@
 /* =============================================================
    朝礼スクリーンセーバー（共通部品）morning-saver.js
-   しばらく操作がないとき、今日の朝礼・共有事項（checklist.html と同じGASのデータ）を全画面で表示する。
-   表示は読むだけ（タスクのレ点は checklist.html で付ける）。
+   しばらく操作がないとき、今日の朝礼・共有事項（checklist.html と同じGASのデータ）と
+   連絡くんの最新の共有ノート3件（横に3列・全文）を全画面で表示する。表示は読むだけ（タスクのレ点は checklist.html で付ける）。
+   スクロールしないで1画面に収める：朝礼は入りきらないとき列を増やし（最大3列）、次に文字を少し小さくし、
+   それでも入らない行は「ほかN行」にまとめる。Docの箇条書きの階層（・◦▪▫と字下げ）もそのまま出す。
 
    ・タップ／クリック／キー入力（バーコードスキャナ含む）／マウスを動かす → すぐ消える
    ・消すときに入力を止めないので、スキャンした1回目はそのまま元の画面の入力になる
@@ -10,6 +12,7 @@
    使い方
      <script src="morning-saver.js"></script>
      MorningSaver.init({ idleMs: 60000, canShow: () => true });
+     MorningSaver.setNotes([{ title, content, category, author, createdAtMs, pinned }, …])   // 新しい順に最大3件
    ※ 朝礼データの読み方は checklist.html の renderMorning() と合わせている。
      checklist.html 側の読み方を変えたときは、こちらも合わせて直す。
    ============================================================= */
@@ -23,7 +26,7 @@
     idleMs: 60000, canShow: () => true,
     date: '', data: null, loadedAt: 0, loading: null,
     timer: null, shown: false, root: null, body: null, clock: null, clockTimer: null,
-    scrollRaf: 0, lastMove: null
+    lastMove: null, notes: []
   };
 
   const todayJST = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
@@ -192,16 +195,22 @@
     table.append(tb);
     return table;
   }
+  const MARKS = ['•', '◦', '▪', '▫'];
   function lineNode(text, level, kind, item) {
+    level = Math.max(0, Math.min(level, 3));
     const el = h('div', 'ms-line ms-' + kind);
-    el.dataset.level = String(Math.max(0, Math.min(level, 3)));
-    el.append(h('span', 'ms-txt', text));
+    el.dataset.level = String(level);
+    const mark = kind === 'task' ? '▶' : kind === 'done' ? '✓' : kind === 'li' ? MARKS[level] : '';
+    if (mark) el.append(h('span', 'ms-mark', mark));
+    const body = h('span', 'ms-body-txt');
+    body.append(h('span', 'ms-txt', text));
     if (item && typeof item === 'object' && (item.assignee || item.limit)) {
       const b = h('span', 'ms-badges');
       if (item.assignee) b.append(h('span', 'ms-badge', '担当：' + item.assignee));
       if (item.limit) b.append(h('span', 'ms-badge', '期限：' + item.limit));
-      el.append(b);
+      body.append(b);
     }
+    el.append(body);
     return el;
   }
   function build(data) {
@@ -224,13 +233,15 @@
         const level = numbered ? (depth ?? 0) : isList ? (depth ?? 0) + 1 : (depth ?? 0);
         const task = text.match(/^\[([ xX])\]\s*(.*)$/);
         if (task) nodes.push(lineNode(task[2], level, task[1].trim() ? 'done' : 'task'));
-        else nodes.push(lineNode(text, level, isList ? 'li' : 'p'));
+        else if (isList && !numbered) nodes.push(lineNode(text.replace(/^[-*•‣◦●○◆◇・]\s*/, ''), depth ?? 0, 'li'));   // ・◦▪▫ で階層を出す
+        else nodes.push(lineNode(text, level, 'p'));
       });
       return nodes;
     }
     (Array.isArray(data.sections) ? data.sections : []).forEach(section => {
       const sec = [];
       if (section?.title) sec.push(h('div', 'ms-h ms-h1', section.title));
+      const before = nodes.length;
       (Array.isArray(section?.blocks) ? section.blocks : []).forEach(block => {
         if (block?.title && block.title !== block?.subtitle) sec.push(h('div', 'ms-h ms-h3', block.title));
         if (block?.subtitle) sec.push(h('div', 'ms-h ms-h3', block.subtitle));
@@ -244,49 +255,63 @@
       const st = tableData(section?.table ?? section?.rows);
       if (st) sec.push(tableNode(st));
       flatten(section?.tasks).forEach(({ item, text, level }) => sec.push(lineNode(text || '（内容なし）', level - 1, 'task', item)));
-      if (sec.length) { const box = h('section', 'ms-sec'); box.append(...sec); nodes.push(box); }
+      if (sec.length) { if (before) sec[0].classList.add('ms-gap'); nodes.push(...sec); }
     });
     return nodes;
   }
 
   /* ---------- 画面 ---------- */
   const CSS = `
-#morningSaver{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;background:#10202c;color:#f3f6f8;
+#morningSaver{--s:1;position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;background:#10202c;color:#f3f6f8;
   font-family:"BIZ UDPGothic","Hiragino Sans",sans-serif;opacity:0;pointer-events:none;transition:opacity .6s ease;cursor:default;
   padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 #morningSaver.on{opacity:1;pointer-events:auto}
-#morningSaver .ms-head{display:flex;align-items:baseline;gap:14px;padding:18px 26px 12px;border-bottom:1px solid rgba(255,255,255,.15)}
+#morningSaver .ms-head{display:flex;align-items:baseline;gap:14px;padding:16px 26px 10px;border-bottom:1px solid rgba(255,255,255,.15);flex:none}
 #morningSaver .ms-title{font-size:24px;font-weight:800;flex:1}
 #morningSaver .ms-date{font-size:16px;color:#a9bccb}
 #morningSaver .ms-clock{font-size:34px;font-weight:800;letter-spacing:1px;font-variant-numeric:tabular-nums}
-#morningSaver .ms-scroll{flex:1;overflow:hidden;position:relative}
-#morningSaver .ms-body{padding:18px 26px 40px;max-width:1100px;margin:0 auto;will-change:transform}
-#morningSaver .ms-sec{margin:0 0 22px}
-#morningSaver .ms-h{font-weight:800;margin:18px 0 8px;line-height:1.4}
-#morningSaver .ms-h1{font-size:26px;padding-bottom:6px;border-bottom:3px solid #4fa3d1}
-#morningSaver .ms-h2{font-size:23px;padding-bottom:4px;border-bottom:2px solid #4fa3d1}
-#morningSaver .ms-h3{font-size:20px;padding-left:10px;border-left:5px solid #4fa3d1}
-#morningSaver .ms-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;font-size:21px;line-height:1.6;margin:5px 0}
-#morningSaver .ms-line[data-level="1"]{padding-left:28px}
-#morningSaver .ms-line[data-level="2"]{padding-left:56px}
-#morningSaver .ms-line[data-level="3"]{padding-left:84px}
-#morningSaver .ms-li .ms-txt::before{content:"・"}
-#morningSaver .ms-task .ms-txt::before{content:"▶ ";color:#f4c842}
-#morningSaver .ms-done{color:#8193a1;text-decoration:line-through}
-#morningSaver .ms-done .ms-txt::before{content:"✓ "}
-#morningSaver .ms-badge{display:inline-block;font-size:14px;padding:1px 10px;border-radius:999px;background:rgba(255,255,255,.12);color:#d5e1ea}
-#morningSaver .ms-table{border-collapse:collapse;font-size:18px;margin:8px 0 14px;min-width:60%}
-#morningSaver .ms-table th,#morningSaver .ms-table td{border:1px solid rgba(255,255,255,.25);padding:6px 10px;text-align:left;vertical-align:top}
+#morningSaver .ms-main{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:12px;padding:12px 26px;max-width:1150px;width:100%;margin:0 auto;box-sizing:border-box}
+#morningSaver .ms-body{flex:1;min-height:0;overflow:hidden;column-fill:auto;column-gap:36px;column-rule:1px solid rgba(255,255,255,.12)}
+#morningSaver .ms-h{font-weight:800;margin:calc(10px*var(--s)) 0 calc(6px*var(--s));line-height:1.35;break-after:avoid;break-inside:avoid}
+#morningSaver .ms-h:first-child{margin-top:0}
+#morningSaver .ms-gap{margin-top:calc(18px*var(--s))}
+#morningSaver .ms-h1{font-size:calc(25px*var(--s));padding-bottom:4px;border-bottom:3px solid #4fa3d1}
+#morningSaver .ms-h2{font-size:calc(22px*var(--s));padding-bottom:3px;border-bottom:2px solid #4fa3d1}
+#morningSaver .ms-h3{font-size:calc(19px*var(--s));padding-left:10px;border-left:5px solid #4fa3d1}
+#morningSaver .ms-line{display:flex;align-items:baseline;gap:0 6px;font-size:calc(20px*var(--s));line-height:1.45;margin:calc(3px*var(--s)) 0;break-inside:avoid}
+#morningSaver .ms-line[data-level="1"]{padding-left:calc(26px*var(--s))}
+#morningSaver .ms-line[data-level="2"]{padding-left:calc(52px*var(--s))}
+#morningSaver .ms-line[data-level="3"]{padding-left:calc(78px*var(--s))}
+#morningSaver .ms-mark{flex:none;width:1em;text-align:center;color:#7fc3e8}
+#morningSaver .ms-body-txt{min-width:0;flex:1}
+#morningSaver .ms-line[data-level="2"],#morningSaver .ms-line[data-level="3"]{color:#d9e3ea}
+#morningSaver .ms-task .ms-mark{color:#f4c842}
+#morningSaver .ms-done{color:#8193a1}
+#morningSaver .ms-done .ms-txt{text-decoration:line-through}
+#morningSaver .ms-badges{display:inline-flex;flex-wrap:wrap;gap:4px;margin-left:8px;vertical-align:baseline}
+#morningSaver .ms-badge{display:inline-block;font-size:calc(14px*var(--s));padding:0 10px;border-radius:999px;background:rgba(255,255,255,.12);color:#d5e1ea}
+#morningSaver .ms-table{border-collapse:collapse;font-size:calc(17px*var(--s));margin:4px 0 8px;min-width:60%;max-width:100%;break-inside:avoid}
+#morningSaver .ms-table th,#morningSaver .ms-table td{border:1px solid rgba(255,255,255,.25);padding:calc(4px*var(--s)) 10px;text-align:left;vertical-align:top}
 #morningSaver .ms-table th{background:rgba(255,255,255,.08)}
-#morningSaver .ms-foot{padding:10px 26px 14px;font-size:15px;color:#a9bccb;text-align:center;border-top:1px solid rgba(255,255,255,.15)}
+#morningSaver .ms-more{font-size:calc(16px*var(--s));color:#f4c842;margin-top:6px}
+#morningSaver .ms-empty{font-size:20px;color:#a9bccb}
+#morningSaver .ms-notes{--ns:1;flex:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;max-height:48%;overflow:hidden}
+#morningSaver .ms-notes.is-tall{max-height:65%}
+#morningSaver .ms-notes-label{grid-column:1/-1;font-size:15px;font-weight:800;color:#ffb3a6;margin-bottom:-6px}
+#morningSaver .ms-note{min-width:0;border:2px solid #e07b6a;border-radius:12px;background:rgba(224,123,106,.12);padding:calc(10px*var(--ns)) 14px}
+#morningSaver .ms-note.is-old{border-color:rgba(224,123,106,.5);background:rgba(224,123,106,.06)}
+#morningSaver .ms-note-title{font-size:calc(19px*var(--ns));font-weight:800;line-height:1.3;word-break:break-word}
+#morningSaver .ms-note-meta{font-size:calc(13px*var(--ns));color:#c7d3dc;margin-top:2px}
+#morningSaver .ms-note-text{font-size:calc(16px*var(--ns));line-height:1.4;margin-top:4px;white-space:pre-wrap;word-break:break-word}
+#morningSaver .ms-foot{flex:none;padding:8px 26px 12px;font-size:15px;color:#a9bccb;text-align:center;border-top:1px solid rgba(255,255,255,.15)}
 @media (max-width:600px){
-  #morningSaver .ms-head{padding:14px 16px 10px;flex-wrap:wrap}
+  #morningSaver .ms-head{padding:12px 16px 8px;flex-wrap:wrap}
   #morningSaver .ms-title{font-size:20px}
   #morningSaver .ms-clock{font-size:26px}
-  #morningSaver .ms-body{padding:14px 16px 30px}
-  #morningSaver .ms-line{font-size:17px}
-  #morningSaver .ms-h1{font-size:21px} #morningSaver .ms-h2{font-size:19px} #morningSaver .ms-h3{font-size:17px}
-  #morningSaver .ms-table{font-size:15px}
+  #morningSaver .ms-main{padding:10px 16px}
+  #morningSaver .ms-foot{font-size:13px;padding:6px 16px 10px}
+  #morningSaver .ms-notes{grid-template-columns:minmax(0,1fr);gap:6px}
+  #morningSaver .ms-note{padding:calc(6px*var(--ns)) 10px}
 }
 @media (prefers-reduced-motion:reduce){#morningSaver{transition:none}}`;
 
@@ -302,33 +327,82 @@
     head.append(h('div', 'ms-title', '📢 今日の朝礼・共有事項'));
     const date = h('div', 'ms-date'); head.append(date);
     S.clock = h('div', 'ms-clock'); head.append(S.clock);
-    const scroll = h('div', 'ms-scroll');
-    S.body = h('div', 'ms-body'); scroll.append(S.body);
-    root.append(head, scroll, h('div', 'ms-foot', 'タップするか、バーコードを読むと梱包の画面に戻ります（タスクのチェックは出荷チェックリストで）'));
+    const main = h('div', 'ms-main');
+    S.body = h('div', 'ms-body');
+    S.noteEl = h('div', 'ms-notes');
+    main.append(S.body, S.noteEl);
+    root.append(head, main, h('div', 'ms-foot', 'タップするか、バーコードを読むと梱包の画面に戻ります（タスクのチェックは出荷チェックリストで）'));
     root.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); hide(); });   // 下のボタンを押さないよう、消すだけにする
     S.root = root; S.dateEl = date;
     document.body.append(root);
+    window.addEventListener('resize', () => { if (S.shown) fit(); });
   }
 
-  function startScroll() {
-    cancelAnimationFrame(S.scrollRaf);
-    const box = S.body, wrap = box.parentNode;
-    box.style.transform = 'translateY(0)';
-    const PAUSE = 4000, SPEED = 22;   // 上下で4秒止まり、毎秒22pxで流す
-    let y = 0, dir = 1, wait = performance.now() + PAUSE, last = performance.now();
-    const step = now => {
-      if (!S.shown) return;
-      const max = box.scrollHeight - wrap.clientHeight;
-      const dt = Math.min(100, now - last); last = now;
-      if (max > 4 && now >= wait) {
-        y += dir * SPEED * dt / 1000;
-        if (y >= max) { y = max; dir = -1; wait = now + PAUSE; }
-        else if (y <= 0) { y = 0; dir = 1; wait = now + PAUSE; }
-        box.style.transform = 'translateY(' + (-y) + 'px)';
-      } else if (max <= 4 && y) { y = 0; box.style.transform = 'translateY(0)'; }
-      S.scrollRaf = requestAnimationFrame(step);
-    };
-    S.scrollRaf = requestAnimationFrame(step);
+  /* 最新の共有ノート（3件、横に並べる） */
+  function fillNote() {
+    const list = S.notes, el = S.noteEl;
+    el.hidden = !list.length;
+    if (!list.length) { el.replaceChildren(); return; }
+    const cards = list.map((n, i) => {
+      const d = n.createdAtMs ? new Date(n.createdAtMs) : null;
+      const when = d ? (d.getMonth() + 1) + '/' + d.getDate() : '';
+      const card = h('div', 'ms-note' + (i ? ' is-old' : ''));
+      card.append(h('div', 'ms-note-title', (n.pinned ? '📌 ' : '') + (n.title || '（無題）')),
+        h('div', 'ms-note-meta', [n.category, when, n.author].filter(Boolean).join('・')));
+      const text = String(n.content || '').replace(/\n{3,}/g, '\n\n').trim();
+      if (text) card.append(h('div', 'ms-note-text', text));
+      return card;
+    });
+    el.replaceChildren(h('div', 'ms-notes-label', '📓 共有ノート（新しい順）'), ...cards);
+  }
+
+  /* スクロールしないで1画面に収める */
+  let items = [];
+  /* 共有ノートは全文を出す：入りきらないときは文字を小さくする（それでも入らなければ枠を広げる） */
+  function fitNotes() {
+    const el = S.noteEl;
+    el.classList.remove('is-tall');
+    if (el.hidden) return;
+    const over = () => el.scrollHeight > el.clientHeight + 1;
+    const steps = [1, 0.9, 0.8, 0.7, 0.62, 0.55, 0.5];
+    for (const tall of [false, true]) {
+      el.classList.toggle('is-tall', tall);
+      for (const k of steps) {
+        el.style.setProperty('--ns', String(k));
+        if (!over()) return;
+      }
+    }
+    // ここまで来るのはとても長いノートのとき：一番小さい文字で、入る分だけ表示
+  }
+
+  function fit() {
+    fitNotes();
+    const root = S.root, body = S.body;
+    const phone = window.matchMedia('(max-width:600px)').matches;
+    const base = phone ? 0.85 : 1;
+    const maxCols = phone ? 1 : (body.clientWidth >= 900 ? 3 : 2);
+    const over = () => body.scrollHeight > body.clientHeight + 1 || body.scrollWidth > body.clientWidth + 1;
+    const setCols = n => { body.style.columnCount = String(n); };
+    body.replaceChildren(...items);
+    if (!items.length) { body.append(h('div', 'ms-empty', '今日の朝礼データはまだありません')); setCols(1); root.style.setProperty('--s', String(base)); return; }
+    // ① 文字はそのままで列を増やす → ② 一番多い列数のまま文字を少し小さく
+    const tries = [];
+    for (let c = 1; c <= maxCols; c++) tries.push([c, 1]);
+    for (const k of [0.9, 0.8, 0.72]) if (base * k >= 0.68) tries.push([maxCols, k]);   // 本文14px以上
+    for (const [c, k] of tries) {
+      setCols(c);
+      root.style.setProperty('--s', String(base * k));
+      if (!over()) return;
+    }
+    // ③ まだ入らない：後ろの行から「ほかN行」にまとめる
+    const more = h('div', 'ms-more');
+    let hidden = 0;
+    const note = () => { more.textContent = '…ほか ' + hidden + ' 行（続きは出荷チェックリストの朝礼で）'; };
+    body.append(more);
+    while (body.children.length > 1 && over()) { body.children[body.children.length - 2].remove(); hidden++; note(); }
+    while (body.children.length > 1 && body.children[body.children.length - 2].classList.contains('ms-h')) {
+      body.children[body.children.length - 2].remove(); hidden++; note();
+    }
   }
 
   function safeCanShow() {
@@ -338,11 +412,12 @@
   async function tryShow() {
     if (S.shown || document.hidden || !safeCanShow()) return arm();
     const data = await load(false);
-    if (!data || S.shown || document.hidden || !safeCanShow() || Date.now() - lastActivity < S.idleMs - 50) return arm();
-    const nodes = build(data);
-    if (!nodes.length) return arm();
+    if (S.shown || document.hidden || !safeCanShow() || Date.now() - lastActivity < S.idleMs - 50) return arm();
+    const nodes = data ? build(data) : [];
+    if (!nodes.length && !S.notes.length) return arm();   // 朝礼もノートもなければ出さない
     mount();
-    S.body.replaceChildren(...nodes);
+    items = nodes;
+    fillNote();
     const [, m, d] = todayJST().split('-');
     S.dateEl.textContent = Number(m) + '月' + Number(d) + '日';
     S.clock.textContent = hhmm();
@@ -350,13 +425,12 @@
     S.clockTimer = setInterval(() => { S.clock.textContent = hhmm(); if (!safeCanShow()) hide(); }, 5000);
     S.shown = true;
     S.root.classList.add('on');
-    startScroll();
+    fit();
   }
 
   function hide() {
     if (!S.shown) return;
     S.shown = false;
-    cancelAnimationFrame(S.scrollRaf);
     clearInterval(S.clockTimer);
     S.root.classList.remove('on');
     arm();
@@ -391,5 +465,10 @@
     arm();
   }
 
-  global.MorningSaver = { init, show: () => { lastActivity = 0; tryShow(); }, hide, reload: () => load(true) };
+  function setNotes(list) {
+    S.notes = (Array.isArray(list) ? list : []).filter(n => n && typeof n === 'object').slice(0, 3);
+    if (S.shown) { fillNote(); fit(); }
+  }
+
+  global.MorningSaver = { init, setNotes, show: () => { lastActivity = 0; tryShow(); }, hide, reload: () => load(true) };
 })(window);
