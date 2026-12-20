@@ -1,7 +1,7 @@
 /* =============================================================
    朝礼スクリーンセーバー（共通部品）morning-saver.js
    しばらく操作がないとき、今日の朝礼・共有事項（checklist.html と同じGASのデータ）と
-   連絡くんの最新の共有ノート3件（横に3列・全文）を全画面で表示する。表示は読むだけ（タスクのレ点は checklist.html で付ける）。
+   連絡くんの最新の共有ノート3件（横に3列・全文）、依頼くんの未対応件数を全画面で表示する。表示は読むだけ（タスクのレ点は checklist.html で付ける）。
    スクロールしないで1画面に収める：朝礼は入りきらないとき列を増やし（最大3列）、次に文字を少し小さくし、
    それでも入らない行は「ほかN行」にまとめる。Docの箇条書きの階層（・◦▪▫と字下げ）もそのまま出す。
    朝礼の左上には、ごみの日・ダンボール回収を小さく出す。収集日の決まりは checklist.html の
@@ -15,6 +15,8 @@
      <script src="morning-saver.js"></script>
      MorningSaver.init({ idleMs: 60000, canShow: () => true });
      MorningSaver.setNotes([{ title, content, category, author, createdAtMs, pinned }, …])   // 新しい順に最大3件
+     MorningSaver.setRequests([{ label, pending, today }, …], atMs)   // 依頼くんの未対応件数（atMs＝集計した時刻、なければ今）
+     MorningSaver.show()   // 今すぐ出す（開いた直後など）。canShow() が false なら出さない
    ※ 朝礼データの読み方は checklist.html の renderMorning() と合わせている。
      checklist.html 側の読み方を変えたときは、こちらも合わせて直す。
    ============================================================= */
@@ -28,7 +30,8 @@
     idleMs: 60000, canShow: () => true,
     date: '', data: null, loadedAt: 0, loading: null,
     timer: null, shown: false, root: null, body: null, clock: null, clockTimer: null,
-    lastMove: null, notes: [], garbage: null, garbageDate: '', garbageLoading: null
+    lastMove: null, notes: [], garbage: null, garbageDate: '', garbageLoading: null,
+    reqs: null, reqsAt: 0, reqEl: null
   };
 
   const todayJST = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
@@ -344,6 +347,15 @@
 #morningSaver .ms-title{font-size:24px;font-weight:800;flex:1}
 #morningSaver .ms-date{font-size:16px;color:#a9bccb}
 #morningSaver .ms-clock{font-size:34px;font-weight:800;letter-spacing:1px;font-variant-numeric:tabular-nums}
+#morningSaver .ms-reqs{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 26px;border-bottom:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.04)}
+#morningSaver .ms-reqs-label{font-size:16px;font-weight:800;color:#a9d4f0}
+#morningSaver .ms-req{display:inline-flex;align-items:baseline;gap:6px;padding:4px 14px;border-radius:999px;border:2px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);font-size:17px}
+#morningSaver .ms-req b{font-size:26px;font-weight:800;font-variant-numeric:tabular-nums}
+#morningSaver .ms-req.is-pending{border-color:#f4c842;background:rgba(244,200,66,.14)}
+#morningSaver .ms-req.is-pending b{color:#ffe08a}
+#morningSaver .ms-req.is-clear{color:#b8d9c6}
+#morningSaver .ms-req small{font-size:14px;color:#c7d3dc}
+#morningSaver .ms-reqs-when{font-size:13px;color:#a9bccb}
 #morningSaver .ms-main{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:12px;padding:12px 26px;max-width:1150px;width:100%;margin:0 auto;box-sizing:border-box}
 #morningSaver .ms-body{flex:1;min-height:0;overflow:hidden;column-fill:auto;column-gap:36px;column-rule:1px solid rgba(255,255,255,.12)}
 #morningSaver .ms-h{font-weight:800;margin:calc(10px*var(--s)) 0 calc(6px*var(--s));line-height:1.35;break-after:avoid;break-inside:avoid}
@@ -390,6 +402,9 @@
   #morningSaver .ms-title{font-size:20px}
   #morningSaver .ms-clock{font-size:26px}
   #morningSaver .ms-main{padding:10px 16px}
+  #morningSaver .ms-reqs{padding:8px 16px;gap:6px 8px}
+  #morningSaver .ms-req{font-size:15px;padding:3px 10px}
+  #morningSaver .ms-req b{font-size:21px}
   #morningSaver .ms-foot{font-size:13px;padding:6px 16px 10px}
   #morningSaver .ms-notes{grid-template-columns:minmax(0,1fr);gap:6px}
   #morningSaver .ms-note{padding:calc(6px*var(--ns)) 10px}
@@ -408,15 +423,44 @@
     head.append(h('div', 'ms-title', '📢 今日の朝礼・共有事項'));
     const date = h('div', 'ms-date'); head.append(date);
     S.clock = h('div', 'ms-clock'); head.append(S.clock);
+    S.reqEl = h('div', 'ms-reqs');
     const main = h('div', 'ms-main');
     S.body = h('div', 'ms-body');
     S.noteEl = h('div', 'ms-notes');
     main.append(S.body, S.noteEl);
-    root.append(head, main, h('div', 'ms-foot', 'タップするか、バーコードを読むと梱包の画面に戻ります（タスクのチェックは出荷チェックリストで）'));
+    root.append(head, S.reqEl, main,h('div', 'ms-foot', 'タップするか、バーコードを読むと梱包の画面に戻ります（タスクのチェックは出荷チェックリストで）'));
     root.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); hide(); });   // 下のボタンを押さないよう、消すだけにする
     S.root = root; S.dateEl = date;
     document.body.append(root);
     window.addEventListener('resize', () => { if (S.shown) fit(); });
+  }
+
+  /* 依頼くんの未対応件数（checklist.html の依頼バッジと同じ見せ方） */
+  function fillReqs() {
+    const el = S.reqEl;
+    if (!el) return;
+    const list = Array.isArray(S.reqs) ? S.reqs : null;
+    el.hidden = !list || !list.length;
+    if (el.hidden) { el.replaceChildren(); return; }
+    const at = S.reqsAt ? new Date(S.reqsAt) : null;
+    const sameDay = !at || at.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' }) === todayJST();
+    const chips = list.map(r => {
+      const pending = Number(r.pending) || 0, today = sameDay ? (Number(r.today) || 0) : 0;
+      const chip = h('span', 'ms-req ' + (pending ? 'is-pending' : 'is-clear'));
+      chip.append(h('span', '', r.label || ''));
+      if (pending) {
+        const b = h('b', '', pending); chip.append(document.createTextNode('未対応'), b, document.createTextNode('件'));
+        if (today) chip.append(h('small', '', '（今日 ' + today + '件）'));
+      } else {
+        chip.append(h('span', '', today ? '✓ 完了（今日 ' + today + '件）' : '✓ 依頼なし'));
+      }
+      return chip;
+    });
+    const parts = [h('span', 'ms-reqs-label', '📮 依頼'), ...chips];
+    if (at && Date.now() - at.getTime() > 60 * 60 * 1000) {
+      parts.push(h('span', 'ms-reqs-when', at.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + '時点'));
+    }
+    el.replaceChildren(...parts);
   }
 
   /* 最新の共有ノート（3件、横に並べる） */
@@ -492,14 +536,19 @@
     try { return !!S.canShow(); } catch (e) { return false; }
   }
 
-  async function tryShow() {
+  // now=true：開いた直後など、1分待たずに今すぐ出す（読み込み中に操作があったときはやめる）
+  async function tryShow(now) {
     if (S.shown || document.hidden || !safeCanShow()) return arm();
+    const t0 = lastActivity;
     const [data] = await Promise.all([load(false), loadGarbage()]);
-    if (S.shown || document.hidden || !safeCanShow() || Date.now() - lastActivity < S.idleMs - 50) return arm();
+    const idleOk = now ? lastActivity === t0 : Date.now() - lastActivity >= S.idleMs - 50;
+    if (S.shown || document.hidden || !safeCanShow() || !idleOk) return arm();
     const nodes = data ? build(data) : [];
-    if (!nodes.length && !S.notes.length) return arm();   // 朝礼もノートもなければ出さない
+    const hasReqs = Array.isArray(S.reqs) && S.reqs.length;
+    if (!nodes.length && !S.notes.length && !hasReqs) return arm();   // 朝礼もノートも依頼件数もなければ出さない
     mount();
     items = nodes;
+    fillReqs();
     fillNote();
     const [, m, d] = todayJST().split('-');
     S.dateEl.textContent = Number(m) + '月' + Number(d) + '日';
@@ -554,5 +603,11 @@
     if (S.shown) { fillNote(); fit(); }
   }
 
-  global.MorningSaver = { init, setNotes, show: () => { lastActivity = 0; tryShow(); }, hide, reload: () => load(true) };
+  function setRequests(list, atMs) {
+    S.reqs = (Array.isArray(list) ? list : []).filter(r => r && typeof r === 'object');
+    S.reqsAt = Number(atMs) || Date.now();
+    if (S.shown) { fillReqs(); fit(); }
+  }
+
+  global.MorningSaver = { init, setNotes, setRequests, show: () => tryShow(true), hide, reload: () => load(true) };
 })(window);
