@@ -107,6 +107,7 @@ main{ padding:12px 12px 140px; }
   <div class="row">
     <button class="btn" id="scanBtn">バーコードスキャン欄へ</button>
     <button class="btn ghost" id="resetBtn">やり直し</button>
+    <button class="btn ghost" id="saverBtn" type="button" tabindex="-1" title="朝礼・共有事項・出荷件数の画面を出す" style="display:none">📢 朝礼</button>
   </div>
   <input id="manualInput" inputmode="text" autocomplete="off" placeholder="スキャナ・手入力はここ（Enterで照合）" autocapitalize="off" spellcheck="false">
 </div>
@@ -1673,7 +1674,8 @@ async function start() {
 start();
 
 /* ---------- 朝礼スクリーンセーバー（morning-saver.js） ----------
-   開いた直後と、1分間操作がないときに、今日の朝礼・共有事項・依頼くんの未対応件数を全画面で出す。タップ・スキャン・キー入力ですぐ消える。
+   開いた直後と、1分間操作がないときに、今日の朝礼・共有事項・依頼くんの未対応件数・今日の出荷件数を全画面で出す。
+   下の「📢 朝礼」ボタンで、いつでも手動で出せる（作業中でも出る。タップ・スキャンで戻る）。タップ・スキャン・キー入力ですぐ消える。
    梱包の途中（商品がそろっていない注文・開いている箱）、入力欄に文字があるとき、
    赤／緑の表示・ログイン・商品選びなどの画面が出ているときは出さない */
 const SAVER_IDLE_MS = 60 * 1000;
@@ -1694,6 +1696,11 @@ function packSaverCanShow() {
 }
 if (window.MorningSaver) {
   MorningSaver.init({ idleMs: SAVER_IDLE_MS, canShow: packSaverCanShow });
+  // 手動で出すボタン（押してもスキャン欄からカーソルが外れないようにする）
+  const saverBtn = $('saverBtn');
+  saverBtn.style.display = '';
+  saverBtn.addEventListener('mousedown', e => e.preventDefault());
+  saverBtn.addEventListener('click', () => MorningSaver.open());
   // 連絡くんの共有ノートの新しい3件（新しいノートが書かれたときだけ読み直す）
   authReady.then(() => {
     if (!authUser) return;
@@ -1715,6 +1722,21 @@ if (window.MorningSaver) {
       MorningSaver.setRequests(keys.map(k => ({ label: REQ_LABELS[k] || k, pending: forms[k].pending, today: forms[k].today })),
         d && d.at && d.at.toMillis ? d.at.toMillis() : 0);
     }, e => console.warn('irai_summary', e));
+    // 今日の出荷件数（出荷チェックリストの shukka_records/{今日}。読むのはこの1件だけ。日付が変わったら読み直す）
+    const shipToday = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+    let shipDate = '', shipUnsub = null;
+    const watchShip = () => {
+      const d = shipToday();
+      if (d === shipDate) return;
+      if (shipUnsub) shipUnsub();
+      shipDate = d;
+      MorningSaver.setShipments(d, null);
+      shipUnsub = onSnapshot(doc(db, 'shukka_records', d),
+        snap => MorningSaver.setShipments(d, snap.exists() ? snap.data() : null),
+        e => console.warn('shukka_records', e));
+    };
+    watchShip();
+    setInterval(watchShip, 60 * 1000);
     // 開いた直後にも出す（ログイン画面や注文の途中なら出さない）
     MorningSaver.show();
   });
