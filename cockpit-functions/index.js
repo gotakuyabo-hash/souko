@@ -2716,7 +2716,7 @@ async function askQuestion(token, p) {
   const qRoom = questionRoomOf(cfg);
   if (!qRoom) throw new Error("質問を送る社内ルームが設定されていません（⚙️で設定できます）");
   const roomName = String(p.room_name || "").slice(0, 80) || (rid ? "" : "単独の質問");
-  const context = String(p.context || "").slice(0, 3000);
+  const context = String(p.context || "").slice(0, 8000);
   const by = String(p.by || "").slice(0, 40);
   let question = String(p.note || "").trim().slice(0, 1000);
 
@@ -2733,7 +2733,7 @@ async function askQuestion(token, p) {
 
   const no = await nextQuestionNo();
   const label = "Q-" + no;
-  // お客様の連絡（自社が最後に発言した後の、お客様の発言をまとめたもの。最大3件）
+  // お客様の連絡（自社が最後に発言した後の、お客様の発言をすべて。省略しない）
   //   カードの文は「名前: 本文」を空行でつないだ形。本文の中にも空行があるので、
   //   「名前: 」で始まらない段落は、前の発言の続きとしてつなげる
   //   （以前は空行で区切った最後の段落だけを使っていたため、「よろしくお願いいたします。」だけになることがあった）
@@ -2746,14 +2746,12 @@ async function askQuestion(token, p) {
   msgList.forEach((s, i) => { if (s.indexOf("【自社】") === 0) lastMineIdx = i; });
   let custMsgs = msgList.slice(lastMineIdx + 1);
   if (!custMsgs.length) custMsgs = msgList.filter(s => s.indexOf("【自社】") !== 0).slice(-1);
-  custMsgs = custMsgs.slice(-3);
   const lastCust = custMsgs.join("\n\n");
   // 「名前: 本文」を名前と本文に分ける（カードの文の形）
   const split = s => { const m = s.match(/^([^:\n]{1,40}):\s*([\s\S]*)$/); return m ? { name: m[1].trim(), text: m[2] } : { name: "", text: s }; };
   const parts = custMsgs.map(split);
   const custName = Array.from(new Set(parts.map(x => x.name).filter(Boolean))).join("・");
   const custText = parts.map(x => x.text.replace(/\n{2,}/g, "\n").trim()).filter(Boolean).join("\n―\n");
-  const cut = (s, n) => (s.length > n ? s.slice(0, n) + "…" : s);
 
   // 質問ルームのメンバーでないアカウント（松下アカウントなど）から聞いた時は、メンバーのアカウントで送る
   //   回答が届いたら、聞いたアカウント側のカードに戻す（p.account で記録）
@@ -2768,9 +2766,9 @@ async function askQuestion(token, p) {
   const body = toLine
     + "[info][title]❓ " + label + "　" + (roomName || "単独の質問") + "[/title]"
     + "■ 聞きたいこと\n" + question
-    + (custText ? "\n[hr]■ お客様の連絡" + (custName ? "（" + custName + "）" : "") + "\n" + cut(custText, 500) : "")
+    + (custText ? "\n[hr]■ お客様の連絡" + (custName ? "（" + custName + "）" : "") + "\n" + custText : "")
     + "\n[hr]" + (by ? "質問者：" + by + "\n" : "")
-    + "↩ このメッセージに「返信」で回答してください（タスクも自動で完了します）"
+    + "↩ このメッセージに「返信」で回答してください"
     + "[/info]";
 
   let posted = null, lastErr = null, postedBy = "";
@@ -2786,23 +2784,9 @@ async function askQuestion(token, p) {
   }
   if (!posted) throw new Error("質問ルームに送れませんでした（どのアカウントもそのルームのメンバーでない可能性があります）：" + (lastErr ? lastErr.message : ""));
 
-  // 渡辺さん担当のタスクを作る（失敗しても質問は送れているので止めない。作れなかった理由は画面に出す）
-  //   チャットに質問と同じ内容が2回並ばないよう、タスクの文は短くする
-  let taskId = "", taskError = "";
-  if (target.id) {
-    try {
-      const taskBody = "❓" + label + "（" + (roomName || "単独の質問") + "）：" + cut(question.replace(/\s+/g, " "), 60)
-        + "\n↑ 質問メッセージに返信すると自動で完了";
-      const t = await cw(tokenOf(postedBy), "post", "/rooms/" + qRoom + "/tasks", { body: taskBody, to_ids: target.id, limit_type: "none" });
-      taskId = String((t && Array.isArray(t.task_ids) && t.task_ids[0]) || "");
-      if (!taskId) taskError = "Chatworkからタスクの番号が返ってきませんでした";
-    } catch (e) {
-      taskError = e.message;
-      console.error("質問タスクを作れませんでした: " + e.message);
-    }
-  } else {
-    taskError = target.reason;
-  }
+  // タスクは作らない（タスクの追加・完了のお知らせでチャットが見づらくなるため。2026年12月）
+  //   回答待ちはコックピットの ❓質問リスト で確認する
+  const taskId = "", taskError = "";
 
   const now = nowSec();
   const data = {
