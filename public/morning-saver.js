@@ -539,9 +539,9 @@
   // now=true：開いた直後など、1分待たずに今すぐ出す（読み込み中に操作があったときはやめる）
   async function tryShow(now) {
     if (S.shown || document.hidden || !safeCanShow()) return arm();
-    const t0 = lastActivity;
+    const t0 = lastHard;   // 開いた直後は、マウスを動かしただけなら出す（タップ・キー・スキャンがあったらやめる）
     const [data] = await Promise.all([load(false), loadGarbage()]);
-    const idleOk = now ? lastActivity === t0 : Date.now() - lastActivity >= S.idleMs - 50;
+    const idleOk = now ? lastHard === t0 : Date.now() - lastActivity >= S.idleMs - 50;
     if (S.shown || document.hidden || !safeCanShow() || !idleOk) return arm();
     const nodes = data ? build(data) : [];
     const hasReqs = Array.isArray(S.reqs) && S.reqs.length;
@@ -569,13 +569,15 @@
   }
 
   let lastActivity = Date.now();
+  let lastHard = 0;   // マウス移動以外の操作（タップ・キー・スキャンなど）をした時刻
   function arm() {
     clearTimeout(S.timer);
     const wait = Math.max(1000, S.idleMs - (Date.now() - lastActivity));
     S.timer = setTimeout(tryShow, wait);
   }
-  function activity() {
+  function activity(e) {
     lastActivity = Date.now();
+    if (e !== 'move') lastHard = lastActivity;
     if (S.shown) hide(); else arm();
   }
 
@@ -590,7 +592,7 @@
     document.addEventListener('pointermove', e => {
       if (e.pointerType !== 'mouse') return;
       const p = S.lastMove; S.lastMove = { x: e.clientX, y: e.clientY };
-      if (p && Math.abs(p.x - e.clientX) + Math.abs(p.y - e.clientY) > 12) activity();
+      if (p && Math.abs(p.x - e.clientX) + Math.abs(p.y - e.clientY) > 12) activity('move');
     }, { passive: true });
     document.addEventListener('visibilitychange', () => { if (document.hidden) hide(); else activity(); });
     load(true);   // 開いたときに1回読んでおく
