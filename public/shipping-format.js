@@ -736,6 +736,8 @@ function compareShopOrder(a, b) {
     const ma = a.multiSku ? 1 : 0, mb = b.multiSku ? 1 : 0;
     if (ma !== mb) return ma - mb;
   }
+  const pa = a.pickRank ?? PICK_ORDER_DEFAULT, pb = b.pickRank ?? PICK_ORDER_DEFAULT;   // ストアのピック順
+  if (pa !== pb) return pa - pb;
   const sc = compareShelfLists(a.shelfKeys, b.shelfKeys);
   if (sc) return sc;
   const da = a.orderDateMs ?? Infinity, db = b.orderDateMs ?? Infinity;
@@ -772,7 +774,7 @@ function getOrderNosInSheetOrder() {
   return Array.from(shopMap.entries())
     .map(([no, shop], originalIndex) => {
       const rows = rowsByNo.get(no) || [];
-      rows.sort((ra, rb) => compareShelfLists(getShelfKeysForRow(ra, masterMap), getShelfKeysForRow(rb, masterMap)));
+      rows.sort((ra, rb) => compareRowsForPick(ra, rb, masterMap));
       let orderDateMs = null;
       rows.forEach(r => {
         const ms = getOrderDateMs(r);
@@ -788,6 +790,7 @@ function getOrderNosInSheetOrder() {
         shipType: shipTypeMap.get(no) || '',
         orderDateMs,
         shelfKeys,
+        pickRank: ordersPickRank(rows, masterMap),
         multiSku: hasMultipleSkus(rows),
         originalIndex
       };
@@ -886,10 +889,7 @@ function applyOrderSort() {
     });
     const dateIdx = findOrderDateHeaderIndex(file.header);
     const items = Array.from(groups.entries()).map(([no, rows], originalIndex) => {
-      rows.sort((ra, rb) => {
-        const ca = compareShelfLists(getShelfKeysForRow(ra, masterMap), getShelfKeysForRow(rb, masterMap));
-        return ca;
-      });
+      rows.sort((ra, rb) => compareRowsForPick(ra, rb, masterMap));
       let orderDateMs = null;
       if (dateIdx >= 0) {
         rows.forEach(r => {
@@ -913,6 +913,7 @@ function applyOrderSort() {
           shipType: shipTypeMap.get(no) || '',
           orderDateMs,
           shelfKeys,
+          pickRank: ordersPickRank(rows, masterMap),
           multiSku: hasMultipleSkus(rows),
           originalIndex
         }
@@ -1477,7 +1478,7 @@ function sortPickGroups() {
   pickGroups.sort((a, b) => {
     let va = pickSortValue(a, col), vb = pickSortValue(b, col);
     // ストアのピック順が先のものを上へ（並べ替えの向きに関係なく）。空欄の棚番は下で扱う
-    if (col === 'shelfNumber' && va !== '' && vb !== '') { const ra = shelfPickRank(va), rb = shelfPickRank(vb); if (ra !== rb) return ra - rb; }
+    if (col === 'shelfNumber' && va !== '' && vb !== '') { const ra = groupPickRank(a), rb = groupPickRank(b); if (ra !== rb) return ra - rb; }
     if (typeof va === 'number' && typeof vb === 'number') return asc ? va - vb : vb - va;
     // 空欄は常に下へ
     if (va === '' && vb !== '') return 1;
@@ -4169,9 +4170,10 @@ window.openPrintPreview = () => withActionLock('printBtn', '検品シート作�
   const groups = Array.from(orderGroupMap.values());
   groups.forEach((g, i) => {
     const no = cleanOrderNoNormalized(g.orderNo);
-    g.rows.sort((ra, rb) => compareShelfLists(getShelfKeysForRow(ra, masterMap), getShelfKeysForRow(rb, masterMap)));
+    g.rows.sort((ra, rb) => compareRowsForPick(ra, rb, masterMap));
     g.shelfKeys = [...new Set(g.rows.flatMap(r => getShelfKeysForRow(r, masterMap)))]
       .sort((a, b) => compareShelfText(a, b));
+    g.pickRank = ordersPickRank(g.rows, masterMap);
     g.kind = kindMap.get(no) || 'other';
     g.shipType = shipTypeMap.get(no) || '';
     g.memo = getOrderMemo(g.rows);
@@ -4339,6 +4341,35 @@ function shelfPickRank(shelf) {
   const s = shelfStores.find(x => x.code && v.startsWith(x.code + '-'));
   return s && s.pickOrder !== '' ? s.pickOrder : PICK_ORDER_DEFAULT;
 }
+// ストア名のピック順（設定にない・空欄なら 50）
+function storePickRank(name) {
+  const s = name ? shelfStores.find(x => x.name === name) : null;
+  return s && s.pickOrder !== '' ? s.pickOrder : PICK_ORDER_DEFAULT;
+}
+// 商品マスタ1件のピック順：ストアが選ばれていればそのストアの順番。なければ棚番のストア記号で判断
+function masterPickRank(m, shelf) {
+  if (m && m.store) return storePickRank(m.store);
+  return shelfPickRank(shelf != null ? shelf : (m && (m.shelfNumber || m.shelf_number)));
+}
+// 受注CSVの1行のピック順
+function rowPickRank(row, masterMap) {
+  const sku = row[COL.SKU] !== undefined ? String(row[COL.SKU]).trim() : '';
+  const m = sku ? masterMap.get(sku) : null;
+  if (m && m.store) return storePickRank(m.store);
+  const keys = getShelfKeysForRow(row, masterMap);
+  return keys.length ? Math.min(...keys.map(shelfPickRank)) : PICK_ORDER_DEFAULT;
+}
+const ordersPickRank = (rows, masterMap) => rows.length ? Math.min(...rows.map(r => rowPickRank(r, masterMap))) : PICK_ORDER_DEFAULT;
+// 1つの注文の中の行の並び：ピック順 → 棚番
+function compareRowsForPick(ra, rb, masterMap) {
+  return (rowPickRank(ra, masterMap) - rowPickRank(rb, masterMap)) || compareShelfLists(getShelfKeysForRow(ra, masterMap), getShelfKeysForRow(rb, masterMap));
+}
+// ピックリスト1行（同じバーコードのSKUのまとまり）のピック順
+function groupPickRank(g) {
+  const mm = masterMapCache || new Map(masterItemsCache.map(m => [String(m.skuCode || m.id), m]));
+  const ranks = (g.skus || []).map(sk => masterPickRank(sk.skuCode ? mm.get(String(sk.skuCode)) : null, sk.shelfNumber || g.shelfNumber));
+  return ranks.length ? Math.min(...ranks) : shelfPickRank(g.shelfNumber);
+}
 // 今使われている棚番（単品マスタ・セットの中身・まだ保存していない入力中のもの）
 function usedShelfNumbers() {
   const used = new Set();
@@ -4432,6 +4463,7 @@ window.saveShelfStores = async () => {
     shelfStores = list; shelfStoresLoaded = true;
     shelfStoreDraft = list.map(s => ({ ...s }));
     renderShelfStores();
+    renderBatchStore();
     renderZaicoInvTable();
     filterMasterTable();
     if (pickGroups.length) { syncInputs(); sortPickGroups(); renderPickSection(); }
@@ -4481,6 +4513,7 @@ window.loadMasterItems = async () => {
     renderSetList();
     renderSetMat();
     renderBatchMat();
+    renderBatchStore();
     renderShelfStores();
   } catch (err) {
     if (area) area.innerHTML = `<div class="notice warn">マスタを取得できませんでした：${escapeHtml(err.message)}</div>`;
@@ -4580,6 +4613,29 @@ window.applyBatchMaterial = () => {
   inputs.forEach(x => { x.value = val; });
   const noShelf = [...inputs].filter(x => { const i = x.id.replace('master_mat_', ''); const sh = document.getElementById('master_shelf_' + i); return sh && !sh.value.trim(); }).length;
   toast(`${inputs.length} 行に資材「${val || '指定なし'}」を入れました。「表示中のマスタをまとめて保存」で確定します` + (noShelf ? `（棚番が空の ${noShelf} 行は保存されません）` : ''));
+};
+function renderBatchStore() {
+  const w = document.getElementById('batchStoreWrap'); if (!w) return;
+  w.innerHTML = storeSelectHtml('batchStoreInput', '', 'style="width:100%"');
+}
+window.applyBatchStore = () => {
+  const sel = document.getElementById('batchStoreInput');
+  if (!sel) return;
+  const val = sel.value;
+  const inputs = document.querySelectorAll('#masterResultArea select[id^="master_store_"]');
+  if (!inputs.length) { alert('対象の行がありません。'); return; }
+  if (!val && !confirm('「（ストア）」を選んでいます。表示中の ' + inputs.length + ' 行のストアを外しますか？')) return;
+  inputs.forEach(x => { x.value = val; });
+  const noShelf = [...inputs].filter(x => { const i = x.id.replace('master_store_', ''); const sh = document.getElementById('master_shelf_' + i); return sh && !sh.value.trim(); }).length;
+  toast(`${inputs.length} 行にストア「${val || 'なし'}」を入れました。「表示中のマスタをまとめて保存」で確定します` + (noShelf ? `（棚番が空の ${noShelf} 行は保存されません）` : ''));
+};
+window.filterNoStore = () => {
+  const kw = document.getElementById('masterSearch').value.toLowerCase();
+  renderMasterTable(masterItemsCache.filter(it => {
+    if (it.store) return false;
+    const txt = [it.productName || it.product_name, it.skuCode || it.id, it.barcode, it.shelfNumber || it.shelf_number].join(' ').toLowerCase();
+    return !kw || txt.includes(kw);
+  }));
 };
 window.filterUnassignedShelf = () => { document.getElementById('shelfFilter').value = '空欄'; filterMasterTable(); };
 window.filterSharedBarcode = () => {
