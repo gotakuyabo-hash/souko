@@ -95,6 +95,7 @@
         .tri-trouble { background: #fee2e2; color: #b91c1c; }
         .tri-system { background: #ede9fe; color: #6d28d9; }
         .tri-other { background: #f1f5f9; color: #475569; }
+        .tri-kakunin { background: #fce7f3; color: #be185d; border: 1px solid #f9a8d4; }
         .sub-chip { height: 36px; border-radius: 10px; font-size: 12px; font-weight: 700; background: #fffbeb; color: #92400e; padding: 0 10px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
         .sub-chip.on { background: #b45309; color: #fff; }
         .tri-wait { background: #f1f5f9; color: #64748b; font-weight: 600; }
@@ -3123,6 +3124,12 @@
                 const reopen = !!(h && h.reopen);
                 const eff = h ? (Number(h.handledAt) || 0) : ((d.unread || 0) > 0 ? 0 : (baselineAt || 0));
                 const lu = d.lastUpdate || 0;
+                // 渡辺さんに質問中のルームは、セラー様に一次返信して自社の発言が最後でも「確認待ち」に出し続ける
+                const openQ = roomOpenQuestions(rid);
+                if (openQ.length && !reopen && (lu <= eff || d.lastMine || (d.lastMsgTime || 0) <= eff)) {
+                    out.push({ rid, d, reopen, eff, waitSince: openQ[0].askedAt || d.lastMsgTime || lu });
+                    return;
+                }
                 if (!reopen && lu <= eff) return;
                 if (!d.msgUpdate || d.msgUpdate < lu) {     // まだ同期待ち（1〜2分で反映）
                     if (reopen) out.push({ rid, d, reopen, eff, waitSince: lu });
@@ -3867,7 +3874,14 @@
                 closeAllModals();
                 showToast(`${d.label} を渡辺さんに送りました${d.taskId ? '（タスクも作成）' : ''}`);
                 if (d.taskError) alert(`質問は送りましたが、タスクは作れませんでした。\n${d.taskError}`);
-                if (currentMode === 'burst') removeCard(m.roomId);
+                // 要対応の「確認待ち」に移す（以前は「後で対応」へ移していた）
+                const rm = roomsMeta[safeId(m.roomId)];
+                if (rm) {
+                    rm.questions = Object.assign({}, rm.questions || {}, {
+                        [String(d.no)]: { no: d.no, label: d.label, question: d.question, status: 'open', askedAt: Math.floor(Date.now() / 1000) }
+                    });
+                }
+                if (currentMode === 'burst') updateTriageLine(m.roomId);
                 else if (currentMode === 'later') renderLaterRooms(true);
             } catch (e) {
                 alert('送信に失敗しました：' + e.message);
@@ -3937,17 +3951,40 @@
             system: { icon: '💻', label: 'システム' },
             shopee: { icon: '🛍️', label: 'Shopee連携' },
             medicarry: { icon: '🏥', label: 'Medicarry' },   // link-shop様（株式会社Medi carry）の件
-            other: { icon: '📝', label: 'その他' }
+            other: { icon: '📝', label: 'その他' },
+            // 確認待ち：AI返信文に「確認致します」が入った（AIが答えを持っていない）ルームと、渡辺さんに質問中のルーム
+            //   AIの仕分けではなく画面側で決める種類。手で直す仕分けの選択肢には出さない（AIのお手本にしない）
+            kakunin: { icon: '❓', label: '確認待ち' }
         };
-        const TRIAGE_SUB_ORDER = ['trouble', 'shopee', 'medicarry', 'order', 'ship', 'bill', 'system', 'other'];
+        const TRIAGE_SUB_ORDER = ['kakunin', 'trouble', 'shopee', 'medicarry', 'order', 'ship', 'bill', 'system', 'other'];
+        const TRIAGE_FIX_ORDER = TRIAGE_SUB_ORDER.filter(s => s !== 'kakunin');
+        // 下書き（返信欄の本文）に「確認致します」が入っているか
+        const KAKUNIN_RE = /確認(致|いた)します/;
+        function roomDraftNeedsCheck(rid) {
+            const prefix = `${getAccount()}_${safeId(rid)}_`;
+            const now = Date.now();
+            return Object.entries(loadDrafts()).some(([id, dr]) =>
+                String(id).startsWith(prefix) && dr && now - (dr.at || 0) <= DRAFT_KEEP_MS && KAKUNIN_RE.test(String(dr.text || '')));
+        }
+        // 「確認待ち」に入れるルームか（渡辺さんに質問中、または下書きに「確認致します」がある）
+        function isKakunin(rid) {
+            return roomOpenQuestions(rid).length > 0 || roomDraftNeedsCheck(rid);
+        }
         let triageFilter = 'check';
         let triagePicked = false;   // スタッフが分類ボタンを押したか（押すまでは、要確認があれば要確認を開く）
         let subFilter = 'all';
         function triageSub(rid) {
+            if (isKakunin(rid)) return 'kakunin';
             if (triageCat(rid) !== 'check') return '';
             let s = (roomsMeta[rid] || {}).triageSub;
             if (s === 'request') s = 'order';   // 作業依頼も「依頼」にまとめる
             return TRIAGE_SUBS[s] ? s : 'other';
+        }
+        // AIの仕分けの種類（確認待ちを除いた元の種類。仕分けを直す画面で使う）
+        function aiSub(rid) {
+            let s = (roomsMeta[rid] || {}).triageSub;
+            if (s === 'request') s = 'order';
+            return TRIAGE_SUBS[s] && s !== 'kakunin' ? s : 'other';
         }
         // 種類ごとに、よく使う操作へのボタン（カードの中に出す）
         function subActionsHtml(sub, cardKey) {
@@ -3967,10 +4004,19 @@
             else if (sub === 'shopee') html = b('👤 渡辺さんに聞く', `openAskForm('${cardKey}')`);
             else if (sub === 'medicarry') html = b('🧾 請求に記録', `openBillingForm('${cardKey}')`) + b('👤 渡辺さんに聞く', `openAskForm('${cardKey}')`);
             else if (sub === 'other') html = b('👤 渡辺さんに聞く', `openAskForm('${cardKey}')`);
+            else if (sub === 'kakunin') {
+                // まだ渡辺さんに聞いていない時だけ、聞くボタンを出す
+                const st = window.messageStore[cardKey] || {};
+                if (!roomOpenQuestions(st.roomId).length) html = b('👤 渡辺さんに聞く', `openAskForm('${cardKey}')`);
+            }
             // 幅が足りない時は2段に折り返す（横にはみ出さない）
             return html ? `<div class="flex flex-wrap gap-2 mt-2">${html}</div>` : '';
         }
         function triageCat(rid) {
+            if (isKakunin(rid)) return 'check';
+            return triageCatAi(rid);
+        }
+        function triageCatAi(rid) {
             const d = roomsMeta[rid];
             if (!d || !d.triage || !TRIAGE_LABELS[d.triage]) return '';
             if (d.lastMine) return d.triage;   // 最後が自社（一部だけ返信した時など）は、前回の仕分けをそのまま使う
@@ -4003,6 +4049,9 @@
             el.setAttribute('data-tri', triageCat(rid));
             el.setAttribute('data-sub', triageSub(rid));
             updateTriageBar();
+            // 仕分けが変わって隠れたカードは、選択を外す（一括送信で見えないルームに送らないように）
+            const cb = el.querySelector('.room-checkbox');
+            if (cb && cb.checked && el.style.display === 'none') { cb.checked = false; updateSelectionBar(); }
         }
         function updateTriageBar() {
             const bar = document.getElementById('triageBar');
@@ -4039,7 +4088,7 @@
         }
         // ===== 仕分けを手で直す（直した結果は、次からAIのお手本になる） =====
         window.openTriageFix = function(rid) {
-            const cur = triageCat(rid), curSub = triageSub(rid);
+            const cur = triageCatAi(rid), curSub = triageCatAi(rid) === 'check' ? aiSub(rid) : '';
             const opt = (cat, sub, label) => {
                 const on = cat === cur && (cat !== 'check' || sub === curSub);
                 return sheetBtn(on ? '✅' : '　', label, `fixTriage('${rid}', '${cat}', '${sub}')`);
@@ -4048,14 +4097,14 @@
             document.getElementById('sheetActionsBody').innerHTML =
                 `<div class="px-4 pt-3 pb-2 text-xs text-slate-500">正しい分類を選んでください。直した内容は、次からAIが仕分けるときのお手本になります。</div>` +
                 opt('none', '', '✓ 返信不要') + opt('easy', '', '💬 すぐ返せる') +
-                TRIAGE_SUB_ORDER.map(s => opt('check', s, `🔍 要確認・${TRIAGE_SUBS[s].icon} ${TRIAGE_SUBS[s].label}`)).join('');
+                TRIAGE_FIX_ORDER.map(s => opt('check', s, `🔍 要確認・${TRIAGE_SUBS[s].icon} ${TRIAGE_SUBS[s].label}`)).join('');
             openSheet('sheetActions');
         };
         window.fixTriage = async function(rid, cat, sub) {
             closeAllModals();
             const d = roomsMeta[rid];
             if (!d) return;
-            if (cat === triageCat(rid) && (cat !== 'check' || sub === triageSub(rid))) return;
+            if (cat === triageCatAi(rid) && (cat !== 'check' || sub === aiSub(rid))) return;
             const card = document.querySelector(`#burstModeContainer .burst-card[data-room-id="${safeId(rid)}"]`);
             const st = card ? (window.messageStore[card.getAttribute('data-card-key')] || {}) : {};
             const before = { triage: d.triage, triageSub: d.triageSub, triageFixed: d.triageFixed, triageConf: d.triageConf };
@@ -4119,7 +4168,7 @@
             todoRenderedFs = true;
             allRoomsCache = metaToRooms();
             const auto = [];
-            const sorted = computeTodoMeta(auto).filter(it => !isLater(it.rid));   // 「後で対応」に入れたルームは出さない
+            const sorted = computeTodoMeta(auto).filter(it => !isLater(it.rid) || roomOpenQuestions(it.rid).length);   // 「後で対応」に入れたルームは出さない（渡辺さんに質問中のルームは、確認待ちに出す）
             // 返信不要と判定されたものは下にまとめる（ほかは待たせている時間が長い順のまま）
             const items = sorted.filter(it => triageCat(it.rid) !== 'none').concat(sorted.filter(it => triageCat(it.rid) === 'none'));
             autoHandleRooms(auto);
@@ -5001,12 +5050,19 @@
             deleteDraftFromFirestore(id);
             const ta = document.getElementById(`reply_text_${key}`);
             if (ta) { ta.dataset.hadText = ''; ta.dataset.lastSaved = ''; ta.dataset.batchSendEligible = ''; }
+            refreshKakunin([(window.messageStore[key] || {}).roomId]);
+        }
+        // 下書きが変わったルームの仕分け（確認待ちかどうか）を表示に反映
+        function refreshKakunin(rids) {
+            if (currentMode !== 'burst' || typeof updateTriageLine !== 'function') return;
+            Array.from(new Set((rids || []).filter(Boolean).map(r => safeId(r)))).forEach(rid => updateTriageLine(rid));
         }
         // 入力中の内容をこまめに保存（AI作成・メンション挿入などで書き換わった時も拾えるよう、定期的に確認）
         function saveVisibleDrafts() {
             const areas = document.querySelectorAll('textarea[id^="reply_text_"]');
             if (!areas.length) return;
             let d = null;
+            const changed = [];
             areas.forEach(ta => {
                 const key = ta.id.slice('reply_text_'.length);
                 const id = draftId(key);
@@ -5028,8 +5084,10 @@
                     ta.dataset.hadText = '';
                 }
                 ta.dataset.lastSaved = sig;
+                changed.push(m.roomId);
             });
             if (d) saveDrafts(d);
+            if (changed.length) refreshKakunin(changed);
         }
         let draftSaveTimer = null;
         function queueVisibleDraftSave() {

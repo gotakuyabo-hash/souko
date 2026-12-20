@@ -2801,7 +2801,7 @@ async function askQuestion(token, p) {
   if (rid) {
     try { await logWho(p.account, rid, "watanabe", lastCust, "ask"); } catch (e) { console.error(e); }
     await putRoomQuestion(p.account, rid, data);
-    later = await setLater(p.account, [rid], true);
+    // 以前は「後で対応」へ移していたが、要対応の「確認待ち」に出す形に変更（2026年12月）
   }
   return { no, label, question, later, taskId, taskError };
 }
