@@ -7,7 +7,8 @@
    朝礼の左上には、ごみの日・ダンボール回収を小さく出す。収集日の決まりは checklist.html の
    GARBAGE_SCHEDULE などをそのまま読んで使う（収集日を直すのは checklist.html だけでよい）。
 
-   ・タップ／クリック／キー入力（バーコードスキャナ含む）／マウスを動かす → すぐ消える
+   ・タップ／クリック／キー入力（バーコードスキャナ含む） → すぐ消える
+   ・マウスを動かしただけでは消えない（表示していないときは、1分の数え直しになる）
    ・消すときに入力を止めないので、スキャンした1回目はそのまま元の画面の入力になる
    ・canShow() が false のあいだ（作業中など）は表示しない
 
@@ -578,6 +579,7 @@
   function activity(e) {
     lastActivity = Date.now();
     if (e !== 'move') lastHard = lastActivity;
+    if (S.shown && e === 'move') return;   // 表示中はマウスを動かしただけでは消さない（クリック・キー・スキャンで消す）
     if (S.shown) hide(); else arm();
   }
 
@@ -588,7 +590,7 @@
     // キー入力は止めずにそのまま通す（スキャナの1回目も元の入力欄に入る）
     ['keydown', 'pointerdown', 'wheel', 'touchstart', 'input'].forEach(t =>
       document.addEventListener(t, activity, { capture: true, passive: true }));
-    // マウスを少し動かしたときも戻す（机の振動などの小さな動きは無視）
+    // マウスを動かしたら1分を数え直す（机の振動などの小さな動きは無視）。表示中は消さない
     document.addEventListener('pointermove', e => {
       if (e.pointerType !== 'mouse') return;
       const p = S.lastMove; S.lastMove = { x: e.clientX, y: e.clientY };
