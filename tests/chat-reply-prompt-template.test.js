@@ -36,3 +36,12 @@ test('bulk sending collects reply drafts from every textarea in a selected card'
     assert.match(source, /if \(text \|\| files\.length\) targets\.push/);
     assert.match(source, /markReplied\(m\.replyTo\.mid\)/);
 });
+
+test('reply panel has a button that copies a Q&A doc for Claude proofreading', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../public/chat-reply.html'), 'utf8');
+
+    assert.match(source, /onclick="copyQaDocForClaude\('\$\{key\}', this\)"/);
+    assert.match(source, /window\.copyQaDocForClaude\s*= async function\(key, btn\)/);
+    assert.match(source, /const QA_DOC_GAS_URL = /);
+    assert.match(source, /function buildQaDocForClaude\(m, replyText, customPrompt\)/);
+});

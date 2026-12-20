@@ -1384,6 +1384,7 @@
                     <div class="flex gap-2">${promptTemplateControlHtml(key)}</div>
                     <button onclick="openRoomNote('${key}')" class="text-xs font-bold text-indigo-600 py-1 cursor-pointer">📋 このルームの状況の整理（AIに渡す）</button>
                     <textarea id="reply_text_${key}" rows="6" placeholder="返信文" class="inp"></textarea>
+                    <button type="button" onclick="copyQaDocForClaude('${key}', this)" class="btn btn-sub w-full">🧠 Claude推敲用QAドキュメントを作成</button>
                     <button type="button" onclick="registerManualAnswer('${key}', this)" class="btn btn-sub w-full">📝 回答をスプレッドシートに登録</button>
                     <button onclick="useLastSent('${key}')" class="btn btn-sub w-full">📋 直前の送信文を使う</button>
                     ${rp && rp.mid ? `<label class="flex items-center gap-2 text-sm text-slate-600 py-1 cursor-pointer">
@@ -4501,6 +4502,71 @@
             } finally {
                 btnEl.disabled = false;
                 btnEl.textContent = "✨ シート＋プロンプトで作成";
+            }
+        };
+
+        // ===== Claude推敲用QAドキュメント（問い合わせ＝Q、返信文＝A をまとめてコピー） =====
+        //   サーバーやFirestoreは使わない（読み取り回数を増やさない）
+        //   スマホでもコピーできるよう、awaitを挟まずボタンを押した流れのままコピーする
+        function buildQaDocForClaude(m, replyText, customPrompt) {
+            const q = String(m.context || m.body || '').trim();
+            const a = bodyForCompare(replyText);
+            const d = new Date();
+            const ymd = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+            return [
+                '以下は、発送代行サービス「ラクロジ」（株式会社LOGEX）のChatworkに届いたお客様（セラー様）からの問い合わせ（Q）と、こちらで作った返信案（A）です。',
+                '返信案を推敲してください。',
+                '',
+                '【推敲のお願い】',
+                '・やわらかく、押しつけがましくない表現に',
+                '・誰が読んでもすぐわかる、短めでシンプルな文章に',
+                '・問い合わせに答えきれていない点、誤解されそうな点があれば指摘',
+                '・事実（料金・日付・ルールなど）は返信案の内容を変えず、わからない点は「要確認」として挙げる',
+                '・最後に、そのままChatworkに貼れる完成版の返信文を1つ出す',
+                '',
+                `# ルーム：${m.roomName || ''}（${ymd}）`,
+                '',
+                '## Q：お客様からの問い合わせ（直近のやり取り）',
+                q || '（本文なし）',
+                '',
+                '## A：返信案',
+                a || '（まだ返信文がありません）',
+                customPrompt ? `\n## 返信を作るときの指示\n${customPrompt}` : ''
+            ].join('\n').trim();
+        }
+        // 推敲用QAを Googleドキュメント（gotakuyabo@gmail.com のドライブ）に作る GAS（qa-doc-gas/Code.gs）
+        //   空のときはコピーだけする
+        const QA_DOC_GAS_URL = "https://script.google.com/macros/s/AKfycbwnMMTA-t5EyqmzkZgIG1CnsE6VEQQsSDFfNixCoO-8lO0GrBWAXcjY7odlijm8bKzZ-g/exec";
+        window.copyQaDocForClaude = async function(key, btn) {
+            const m = window.messageStore[key] || {};
+            const textarea = document.getElementById(`reply_text_${key}`);
+            const promptInput = document.getElementById(`custom_prompt_${key}`);
+            const replyText = textarea ? textarea.value : '';
+            if (!bodyForCompare(replyText)) { showToast('先に返信文を作ってください'); return; }
+            const text = buildQaDocForClaude(m, replyText, promptInput ? promptInput.value.trim() : '');
+            // スマホでも使えるよう、待ち時間の前にコピーと新しいタブを開く
+            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => {});
+            if (!QA_DOC_GAS_URL) { showToast('推敲用QAをコピーしました（ドキュメント作成は未設定）'); return; }
+            const win = window.open('', '_blank');
+            if (win) win.document.write('<p style="font:16px sans-serif;padding:24px">Googleドキュメントを作成中…</p>');
+            const label = btn ? btn.textContent : '';
+            if (btn) { btn.disabled = true; btn.textContent = '作成中…'; }
+            try {
+                // text/plain で送る（GASは事前確認のリクエストに答えられないため）
+                const res = await fetch(QA_DOC_GAS_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({ secret: getSecret(), roomName: m.roomName || '', text: text })
+                });
+                const data = await res.json();
+                if (!data.ok || !data.url) throw new Error(data.error || '作成できませんでした');
+                if (win) win.location.href = data.url; else window.open(data.url, '_blank');
+                showToast('推敲用QAドキュメントを作成しました（本文はコピー済み）');
+            } catch (e) {
+                if (win) win.close();
+                alert('ドキュメント作成エラー: ' + e.message + '\n本文はコピー済みなので、そのまま貼り付けて使えます。');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = label; }
             }
         };
 
