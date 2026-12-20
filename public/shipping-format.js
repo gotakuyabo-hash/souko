@@ -1455,6 +1455,8 @@ function syncInputs() {
     const sh = document.getElementById(`shelf_${i}`);
     if (bc && bc.value.trim() !== g.barcode) { g.barcode = bc.value.trim(); g.skus.forEach(s => s.barcode = g.barcode); }
     if (sh && sh.value.trim() !== g.shelfNumber) { g.shelfNumber = sh.value.trim(); g.skus.forEach(s => s.shelfNumber = g.shelfNumber); }
+    const ps = document.getElementById(`pstore_${i}`);
+    if (ps) g.skus.forEach(s => { s.store = ps.value; });
     g.skus.forEach((s, j) => {
       const mi = document.getElementById(`mult_${i}_${j}`);
       if (mi) s.multiplier = Number(mi.value) || 1;
@@ -1569,7 +1571,7 @@ function renderPickSection() {
     html += `<tr id="row_${i}" class="${groupHasIssue(g) ? 'row-issue' : ''}" draggable="true"
         ondragstart="onDragStart(event, ${i})" ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="onDrop(event, ${i})" ondragend="onDragEnd(event)">
       <td class="drag-handle" title="ドラッグで並べ替え">≡</td>
-      <td style="width:110px"><input type="text" id="shelf_${i}" value="${escapeHtml(g.shelfNumber)}" placeholder="例: A-1-2" onkeydown="handleKeydown(event, ${i})"></td>
+      <td style="width:110px"><input type="text" id="shelf_${i}" value="${escapeHtml(g.shelfNumber)}" placeholder="例: A-1-2" onkeydown="handleKeydown(event, ${i})">${g.unregistered && g.skus.some(s => s.skuCode && !s.fromSet) ? `<div style="margin-top:4px">${storeSelectHtml(`pstore_${i}`, (g.skus.find(s => s.store) || {}).store || '', `style="width:100%" title="ストアを選ぶと棚番が自動で入ります" onchange="pickStoreChanged(${i})"`, '未設定')}</div>` : ''}</td>
       <td><div class="prod-name">${escapeHtml(g.productName)}</div>
         ${badges.length ? `<div class="badges">${badges.join('')}</div>` : ''}
         <div class="sku-lines">${skuLines}</div></td>
@@ -1584,6 +1586,27 @@ function renderPickSection() {
   html += `<p class="empty" style="margin:8px 0 0">保存すると、その行のSKUすべてに同じ棚番・バーコードが登録されます。入力欄で Enter キーを押しても保存できます。</p>`;
   area.innerHTML = html;
 }
+
+// ピックリスト（未登録の行）：ストアを選んだら棚番を振る。「未設定」なら棚番は入れたまま
+window.pickStoreChanged = (i) => {
+  const g = pickGroups[i];
+  const sel = document.getElementById(`pstore_${i}`);
+  if (!g || !sel) return;
+  const store = sel.value;
+  g.skus.forEach(s => { s.store = store; });
+  if (!store) return;
+  const shelfEl = document.getElementById(`shelf_${i}`);
+  let shelf = shelfOfSameBarcode(store, (document.getElementById(`barcode_${i}`) || {}).value || g.barcode);
+  if (!shelf) {
+    const reserved = [...document.querySelectorAll('#pickResultArea input[id^="shelf_"]')].filter(x => x !== shelfEl).map(x => x.value);
+    const r = nextShelfFor(store, reserved);
+    if (r.error) { alert(r.error); return; }
+    shelf = r.shelf;
+  }
+  if (shelfEl) shelfEl.value = shelf;
+  g.shelfNumber = shelf; g.skus.forEach(s => { s.shelfNumber = shelf; });
+  toast(`棚番 ${shelf} を入れました（「保存」で商品マスタに登録します）`);
+};
 
 window.recalcRow = (i) => {
   const g = pickGroups[i];
@@ -1624,10 +1647,14 @@ async function saveSkuMaster(s) {
     masterMapCache = null; invalidateStockAllocation(); await setDoc(doc(db, "product_masters", s.setCode), { components: comps, updatedAt: new Date() }, { merge: true });
     return;
   }
-  masterMapCache = null; invalidateStockAllocation(); await setDoc(doc(db, "product_masters", s.skuCode), {
+  const data = {
     skuCode: s.skuCode, barcode: s.barcode || '', productName: s.productName,
     multiplier: s.multiplier || 1, shelfNumber: s.shelfNumber, zaicoItemId: validZaicoId(s) || null, updatedAt: new Date()
-  }, { merge: true });
+  };
+  if (s.store) data.store = s.store;   // ピックリストでストアを選んだときだけ（「未設定」は書かない）
+  masterMapCache = null; invalidateStockAllocation(); await setDoc(doc(db, "product_masters", s.skuCode), data, { merge: true });
+  const cached = masterItemsCache.find(m => (m.skuCode || m.id) === s.skuCode);
+  if (cached) Object.assign(cached, data); else masterItemsCache.push({ id: s.skuCode, ...data });
 }
 
 /* zaicoでコード（バーコード欄）が変わった商品を、今のコードに直す（ピック数算出のときに呼ぶ）
@@ -4406,10 +4433,10 @@ function shelfOfSameBarcode(storeName, barcode) {
   const hit = [...masterItemsCache, ...zaicoInvMasters].find(m => !m.isSet && String(m.barcode || '').trim() === bc && String(m.shelfNumber || '').toUpperCase().startsWith(prefix));
   return hit ? String(hit.shelfNumber).trim() : '';
 }
-function storeSelectHtml(id, cur, attrs = '') {
+function storeSelectHtml(id, cur, attrs = '', blankLabel = '（ストア）') {
   const names = shelfStores.map(s => s.name).filter(Boolean);
   if (cur && !names.includes(cur)) names.push(cur);
-  return `<select id="${id}" ${attrs}><option value="">（ストア）</option>${names.map(n => `<option value="${escapeHtml(n)}"${n === cur ? ' selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select>`;
+  return `<select id="${id}" ${attrs}><option value="">${escapeHtml(blankLabel)}</option>${names.map(n => `<option value="${escapeHtml(n)}"${n === cur ? ' selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select>`;
 }
 
 // ストア設定の画面
@@ -4628,6 +4655,45 @@ window.applyBatchStore = () => {
   inputs.forEach(x => { x.value = val; });
   const noShelf = [...inputs].filter(x => { const i = x.id.replace('master_store_', ''); const sh = document.getElementById('master_shelf_' + i); return sh && !sh.value.trim(); }).length;
   toast(`${inputs.length} 行にストア「${val || 'なし'}」を入れました。「表示中のマスタをまとめて保存」で確定します` + (noShelf ? `（棚番が空の ${noShelf} 行は保存されません）` : ''));
+};
+// 表示中の行の棚番を、選んであるストアでまとめて振る（保存は「表示中のマスタをまとめて保存」）
+//  ・もうストア記号で始まっている棚番 → そのまま
+//  ・1F-07-T01-1 のような今の棚番 → 頭にストア記号をつける（US-1F-07-T01-1。段・並び順はそのまま）
+//  ・空欄や P・S など → そのストアの次の棚（US-1F-01 など）
+window.applyAutoShelfAll = () => {
+  const stores = document.querySelectorAll('#masterResultArea select[id^="master_store_"]');
+  if (!stores.length) { alert('対象の行がありません。'); return; }
+  const plan = [];
+  stores.forEach(sel => {
+    const i = sel.id.replace('master_store_', '');
+    const shelfEl = document.getElementById('master_shelf_' + i);
+    const st = shelfStores.find(x => x.name === sel.value);
+    if (!st || !st.code || !shelfEl) return;
+    const cur = toHalf(shelfEl.value).trim().toUpperCase();
+    if (cur.startsWith(st.code + '-')) return;
+    plan.push({ i, st, shelfEl, cur });
+  });
+  if (!plan.length) { alert('振り直す行はありません。\n（ストアが選ばれていない行と、もうストア記号の付いた棚番の行は変えません）'); return; }
+  const nPrefix = plan.filter(x => /^(1F|BF)-/.test(x.cur)).length;
+  if (!confirm(`表示中の ${plan.length} 行の棚番を、ストアに合わせて振り直します。
+・今の棚番の頭にストア記号を付ける：${nPrefix} 行（例：1F-07-T01-1 → ${plan[0].st.code}-1F-07-T01-1）
+・棚番が空欄・P/S などの行はストアの棚を入れる：${plan.length - nPrefix} 行
+
+画面に入れるだけなので、確認してから「表示中のマスタをまとめて保存」で確定してください。`)) return;
+  const reserved = [];
+  let done = 0, errs = [];
+  plan.forEach(({ st, shelfEl, cur }) => {
+    let v;
+    if (/^(1F|BF)-/.test(cur)) v = `${st.code}-${cur}`;
+    else {
+      const r = nextShelfFor(st.name, reserved);
+      if (r.error) { errs.push(r.error); return; }
+      v = r.shelf;
+    }
+    shelfEl.value = v; reserved.push(v); done++;
+  });
+  toast(`${done} 行の棚番を振りました。「表示中のマスタをまとめて保存」で確定します`);
+  if (errs.length) alert('振れなかった行があります：\n' + [...new Set(errs)].join('\n'));
 };
 window.filterNoStore = () => {
   const kw = document.getElementById('masterSearch').value.toLowerCase();
