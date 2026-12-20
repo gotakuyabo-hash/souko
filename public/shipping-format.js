@@ -684,6 +684,8 @@ function compareShelfText(a, b) {
   if (!sa && sb) return 1;
   if (sa && !sb) return -1;
   if (!sa && !sb) return 0;
+  const ra = shelfPickRank(sa), rb = shelfPickRank(sb);   // ストアのピック順が先のものを前へ
+  if (ra !== rb) return ra - rb;
   return -sa.localeCompare(sb, 'ja', { numeric: true, sensitivity: 'base' });
 }
 
@@ -1474,6 +1476,8 @@ function sortPickGroups() {
   const { col, asc } = pickSort;
   pickGroups.sort((a, b) => {
     let va = pickSortValue(a, col), vb = pickSortValue(b, col);
+    // ストアのピック順が先のものを上へ（並べ替えの向きに関係なく）。空欄の棚番は下で扱う
+    if (col === 'shelfNumber' && va !== '' && vb !== '') { const ra = shelfPickRank(va), rb = shelfPickRank(vb); if (ra !== rb) return ra - rb; }
     if (typeof va === 'number' && typeof vb === 'number') return asc ? va - vb : vb - va;
     // 空欄は常に下へ
     if (va === '' && vb !== '') return 1;
@@ -2543,7 +2547,7 @@ window.loadZaicoInvForMaster = async (force = false) => {
   area.innerHTML = '<p class="empty">zaicoの在庫一覧と商品マスタを読み込んでいます…</p>';
   zaicoInvProgress = n => { area.innerHTML = `<p class="empty">zaicoの在庫一覧を読み込んでいます…（${n.toLocaleString()}件）</p>`; };
   try {
-    const [, snap] = await Promise.all([loadZaicoInventories(force), getDocs(collection(db, 'product_masters'))]); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()])); masterMapCacheAt = Date.now();
+    const [, snap] = await Promise.all([loadZaicoInventories(force), getDocs(collection(db, 'product_masters')), loadShelfStores()]); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()])); masterMapCacheAt = Date.now();
     zaicoInvMasters = [];
     snap.forEach(d => zaicoInvMasters.push({ id: d.id, ...d.data() }));
     renderZaicoInvTable();
@@ -2583,12 +2587,13 @@ window.renderZaicoInvTable = () => {
       ${x.code ? `<div class="row">
         <input type="text" id="zi_sku_${k}" placeholder="SKUコード（受注CSVのSKU）" onkeydown="if(event.key==='Enter'){event.preventDefault();registerFromZaicoInv(${k})}">
         <input type="number" min="1" id="zi_mult_${k}" value="1" title="1注文あたりのピック数">
+        ${storeSelectHtml(`zi_store_${k}`, '', `onchange="autoShelfZaicoInv(${k})" title="ストアを選ぶと、そのストアの次の棚番が入ります"`)}
         <input type="text" id="zi_shelf_${k}" value="${escapeHtml(x.place)}" placeholder="棚番">
         <button class="btn btn-primary btn-sm" onclick="registerFromZaicoInv(${k})">${linked.length ? 'SKUを追加' : '登録'}</button>
       </div>` : '<span class="empty">zaicoでバーコードを登録すると使えます</span>'}
     </div>`;
   }).join('')}</div>
-  <p class="bulk-help">入力欄は左から「SKUコード」「倍率（1注文あたりのピック数）」「棚番」です。同じ商品を複数のSKUで売っている場合は、SKUごとに登録してください。</p>`;
+  <p class="bulk-help">入力欄は左から「SKUコード」「倍率（1注文あたりのピック数）」「ストア」「棚番」です。ストアを選ぶと、そのストアの次の棚番が自動で入ります（ストアは上の「ストアと棚の設定」で登録します）。同じ商品を複数のSKUで売っている場合は、SKUごとに登録してください。</p>`;
 };
 window.registerFromZaicoInv = async (k) => {
   const x = zaicoInvShown[k];
@@ -2596,6 +2601,8 @@ window.registerFromZaicoInv = async (k) => {
   const sku = toHalf(document.getElementById(`zi_sku_${k}`).value).trim();
   const mult = Number(document.getElementById(`zi_mult_${k}`).value) || 1;
   const shelf = toHalf(document.getElementById(`zi_shelf_${k}`).value).trim();
+  const storeEl = document.getElementById(`zi_store_${k}`);
+  const store = storeEl ? storeEl.value : '';
   if (!sku) { alert('SKUコードを入力してください。'); return; }
   if (!shelf) { alert('棚番を入力してください。'); return; }
   const exist = zaicoInvMasters.find(m => (m.skuCode || m.id) === sku);
@@ -2604,8 +2611,11 @@ window.registerFromZaicoInv = async (k) => {
       !confirm(`SKU「${sku}」はすでに別のバーコード（${exist.barcode}）で登録されています。\nzaicoのバーコード（${x.code}）に置き換えますか？`)) return;
   try {
     const data = { skuCode: sku, barcode: x.code, productName: (exist && (exist.productName || exist.product_name)) || x.title, multiplier: mult, shelfNumber: shelf, zaicoItemId: x.id, updatedAt: new Date() };
+    if (store) data.store = store;
     masterMapCache = null; await setDoc(doc(db, 'product_masters', sku), data, { merge: true });
-    zaicoInvMasters = [...zaicoInvMasters.filter(m => (m.skuCode || m.id) !== sku), { id: sku, ...data }];
+    zaicoInvMasters = [...zaicoInvMasters.filter(m => (m.skuCode || m.id) !== sku), { ...(exist || {}), id: sku, ...data }];
+    const cached = masterItemsCache.find(m => (m.skuCode || m.id) === sku);
+    if (cached) Object.assign(cached, data); else if (masterItemsCache.length) masterItemsCache.push({ id: sku, ...data });
     renderZaicoInvTable();
     onMasterChanged();
     toast(`SKU ${sku} を登録しました`);
@@ -4289,12 +4299,180 @@ function materialSelectHtml(id, cur) {
   return `<select id="${id}" style="width:100%"><option value="">（指定なし）</option>${list.map(n => `<option value="${escapeHtml(n)}"${n === cur ? ' selected' : ''}>${escapeHtml(n)}${(packMaterialsCache || []).includes(n) ? '' : '（資材マスタにない）'}</option>`).join('')}</select>`;
 }
 
+/* ---------- ストアと棚の設定（新商品の棚番を自動で振る） ----------
+   settings/shelf_stores に { stores: [{ name, code, floor, shelves, pickOrder }] } で保存。
+   自動で振るのは棚まで：ストア記号-地上(1F)/地下(BF)-棚(2桁)　例：RS-BF-03
+   段と並び順（-T02-5 など）は、あとで手で付け足す。
+   棚が複数あるときは、今そのストアの商品がいちばん後ろの棚に入っている棚（まだなければ1つ目の棚）。
+   pickOrder：ピックの順番（小さいほど先）。空欄は 50 として扱い、ストア記号のない棚番も 50。
+   同じ番号どうしは、これまでどおり棚番の順 */
+const PICK_ORDER_DEFAULT = 50;
+let shelfStores = [];
+let shelfStoresLoaded = false;
+async function loadShelfStores(force) {
+  if (shelfStoresLoaded && !force) return shelfStores;
+  try {
+    const d = await getDoc(doc(db, 'settings', 'shelf_stores'));
+    shelfStores = ((d.exists() && d.data().stores) || []).map(normShelfStore);
+    shelfStoresLoaded = true;
+  } catch (e) { console.warn('ストア設定を読めませんでした', e); }
+  return shelfStores;
+}
+function normShelfStore(s) {
+  return {
+    name: String(s.name || '').trim(),
+    code: toHalf(String(s.code || '')).trim().toUpperCase(),
+    floor: s.floor === '地下' ? '地下' : '地上',
+    shelves: toHalf(String(s.shelves || '')).trim(),
+    // 前の版の「ピック順を最後に」（pickLast）は 99 として読む
+    pickOrder: /^\d+$/.test(toHalf(String(s.pickOrder ?? '')).trim()) ? Number(toHalf(String(s.pickOrder)).trim()) : (s.pickLast ? 99 : '')
+  };
+}
+const floorMark = f => f === '地下' ? 'BF' : '1F';
+const pad2 = v => /^\d+$/.test(String(v)) ? String(Number(v)).padStart(2, '0') : String(v).toUpperCase();
+const shelfListOf = s => String(s.shelves || '').split(/[,、，\s]+/).map(x => x.trim()).filter(Boolean);
+const shelfPrefixOf = s => `${s.code}-${floorMark(s.floor)}-`;
+// 棚番のピック順（ストア記号で始まる棚番は、そのストアのピック順。それ以外は 50）
+function shelfPickRank(shelf) {
+  const v = toHalf(String(shelf || '')).trim().toUpperCase();
+  if (!v) return PICK_ORDER_DEFAULT;
+  const s = shelfStores.find(x => x.code && v.startsWith(x.code + '-'));
+  return s && s.pickOrder !== '' ? s.pickOrder : PICK_ORDER_DEFAULT;
+}
+// 今使われている棚番（単品マスタ・セットの中身・まだ保存していない入力中のもの）
+function usedShelfNumbers() {
+  const used = new Set();
+  const add = v => { const s = toHalf(String(v || '')).trim().toUpperCase(); if (s) used.add(s); };
+  [...masterItemsCache, ...zaicoInvMasters].forEach(m => {
+    add(m.shelfNumber || m.shelf_number);
+    (m.components || []).forEach(c => add(c.shelfNumber));
+  });
+  return used;
+}
+// ストア名から棚番（棚まで）を決める。reserved：同じ画面でもう振った（まだ保存していない）棚番
+function nextShelfFor(storeName, reserved) {
+  const s = shelfStores.find(x => x.name === storeName);
+  if (!s) return { error: `ストア「${storeName}」がストア設定にありません` };
+  const shelves = shelfListOf(s).map(pad2);
+  if (!s.code || !shelves.length) return { error: `ストア「${storeName}」の記号か棚が設定されていません` };
+  const prefix = shelfPrefixOf(s).toUpperCase();
+  let last = 0;
+  const used = usedShelfNumbers();
+  (reserved || []).forEach(v => used.add(toHalf(String(v || '')).trim().toUpperCase()));
+  used.forEach(v => {
+    if (!v.startsWith(prefix)) return;
+    const i = shelves.indexOf(pad2(v.slice(prefix.length).split('-')[0]));
+    if (i > last) last = i;
+  });
+  return { shelf: prefix + shelves[last] };
+}
+// 同じバーコードの商品が、もうそのストアの棚に置いてあればその棚番（同じ商品に2つ目の場所を作らない）
+function shelfOfSameBarcode(storeName, barcode) {
+  const s = shelfStores.find(x => x.name === storeName);
+  const bc = String(barcode || '').trim();
+  if (!s || !bc) return '';
+  const prefix = shelfPrefixOf(s).toUpperCase();
+  const hit = [...masterItemsCache, ...zaicoInvMasters].find(m => !m.isSet && String(m.barcode || '').trim() === bc && String(m.shelfNumber || '').toUpperCase().startsWith(prefix));
+  return hit ? String(hit.shelfNumber).trim() : '';
+}
+function storeSelectHtml(id, cur, attrs = '') {
+  const names = shelfStores.map(s => s.name).filter(Boolean);
+  if (cur && !names.includes(cur)) names.push(cur);
+  return `<select id="${id}" ${attrs}><option value="">（ストア）</option>${names.map(n => `<option value="${escapeHtml(n)}"${n === cur ? ' selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select>`;
+}
+
+// ストア設定の画面
+let shelfStoreDraft = null;
+function renderShelfStores() {
+  const area = document.getElementById('shelfStoreArea');
+  if (!area) return;
+  if (!shelfStoreDraft) shelfStoreDraft = shelfStores.map(s => ({ ...s }));
+  const rows = shelfStoreDraft.map((s, k) => {
+    const ns = normShelfStore(s);
+    const nx = ns.name && ns.code && shelfListOf(ns).length ? nextShelfFor(ns.name) : null;
+    const saved = shelfStores.some(x => x.name === ns.name);
+    return `<tr>
+      <td><input type="text" value="${escapeHtml(s.name)}" placeholder="例：RSショップ" onchange="editShelfStore(${k},'name',this.value)"></td>
+      <td style="width:80px"><input type="text" value="${escapeHtml(s.code)}" placeholder="例：RS" onchange="editShelfStore(${k},'code',this.value)"></td>
+      <td style="width:90px"><select onchange="editShelfStore(${k},'floor',this.value)"><option${s.floor !== '地下' ? ' selected' : ''}>地上</option><option${s.floor === '地下' ? ' selected' : ''}>地下</option></select></td>
+      <td style="width:120px"><input type="text" value="${escapeHtml(s.shelves)}" placeholder="例：3,4" onchange="editShelfStore(${k},'shelves',this.value)"></td>
+      <td style="width:90px"><input type="number" min="1" max="999" value="${escapeHtml(s.pickOrder ?? '')}" placeholder="50" onchange="editShelfStore(${k},'pickOrder',this.value)"></td>
+      <td style="white-space:nowrap">${!saved ? '<span class="empty">保存後に表示</span>' : nx ? (nx.error ? `<span style="color:var(--danger)">${escapeHtml(nx.error)}</span>` : `<code>${escapeHtml(nx.shelf)}</code>`) : ''}</td>
+      <td><button class="btn btn-danger btn-sm" onclick="removeShelfStore(${k})">削除</button></td>
+    </tr>`;
+  }).join('');
+  area.innerHTML = `<div class="table-wrap"><table><thead><tr><th>ストア名</th><th>記号</th><th>地上/地下</th><th>棚（カンマ区切り）</th><th>ピック順</th><th>次に振る棚番</th><th></th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="8" class="empty" style="text-align:center">まだストアがありません。「＋ ストアを追加」から登録してください。</td></tr>'}</tbody></table></div>`;
+}
+window.editShelfStore = (k, key, val) => { shelfStoreDraft[k][key] = val; };
+window.addShelfStore = () => { shelfStoreDraft.push({ name: '', code: '', floor: '地上', shelves: '', pickOrder: '' }); renderShelfStores(); };
+window.removeShelfStore = (k) => {
+  const s = shelfStoreDraft[k];
+  if (s.name && !confirm(`ストア「${s.name}」を設定から外しますか？（「ストア設定を保存」で確定します。登録済みの商品の棚番は変わりません）`)) return;
+  shelfStoreDraft.splice(k, 1); renderShelfStores();
+};
+window.saveShelfStores = async () => {
+  const list = shelfStoreDraft.map(normShelfStore).filter(s => s.name || s.code || s.shelves);
+  const errs = [];
+  list.forEach((s, i) => {
+    if (!s.name) errs.push(`${i + 1}行目：ストア名が空です`);
+    if (!s.code) errs.push(`${i + 1}行目：記号が空です`);
+    else if (!/^[A-Z0-9]+$/.test(s.code)) errs.push(`${i + 1}行目：記号は英数字で入れてください（例：RS）`);
+    if (!shelfListOf(s).length) errs.push(`${i + 1}行目：棚が空です`);
+    if (shelfListOf(s).some(x => x.includes('-'))) errs.push(`${i + 1}行目：棚に「-」は使えません`);
+  });
+  if (shelfStoreDraft.some(d => { const v = toHalf(String(d.pickOrder ?? '')).trim(); return v !== '' && !/^\d+$/.test(v); })) errs.push('ピック順は0以上の整数で入れてください（空欄なら50）');
+  const dupName = list.map(s => s.name).filter((n, i, a) => n && a.indexOf(n) !== i);
+  if (dupName.length) errs.push(`同じストア名が2つあります：${[...new Set(dupName)].join('、')}`);
+  const dupPlace = list.map(s => shelfPrefixOf(s)).filter((n, i, a) => a.indexOf(n) !== i);
+  if (dupPlace.length) errs.push(`記号と地上/地下が同じストアが2つあります：${[...new Set(dupPlace)].join('、')}（棚番がかぶるので記号を変えてください）`);
+  if (errs.length) { alert('保存できません。\n' + errs.join('\n')); return; }
+  try {
+    await setDoc(doc(db, 'settings', 'shelf_stores'), { stores: list, updatedAt: new Date() });
+    shelfStores = list; shelfStoresLoaded = true;
+    shelfStoreDraft = list.map(s => ({ ...s }));
+    renderShelfStores();
+    renderZaicoInvTable();
+    filterMasterTable();
+    if (pickGroups.length) { syncInputs(); sortPickGroups(); renderPickSection(); }
+    toast('ストア設定を保存しました');
+  } catch (e) { alert('保存できませんでした：' + e.message); }
+};
+
+// zaicoの在庫一覧：ストアを選んだら棚番を入れる
+window.autoShelfZaicoInv = (k) => {
+  const store = document.getElementById(`zi_store_${k}`).value;
+  const shelfEl = document.getElementById(`zi_shelf_${k}`);
+  if (!store) return;
+  const same = shelfOfSameBarcode(store, (zaicoInvShown[k] || {}).code);
+  if (same) { shelfEl.value = same; toast(`同じ商品が ${same} にあるので、その棚番を入れました`); return; }
+  const reserved = [...document.querySelectorAll('#zaicoInvArea input[id^="zi_shelf_"]')].filter(x => x !== shelfEl).map(x => x.value);
+  const r = nextShelfFor(store, reserved);
+  if (r.error) { alert(r.error); return; }
+  shelfEl.value = r.shelf;
+  toast(`棚番 ${r.shelf} を入れました（「登録」で確定します）`);
+};
+// 商品マスタの表：その行のストアで次の棚番を入れる
+window.autoShelfMaster = (i) => {
+  const store = document.getElementById(`master_store_${i}`).value;
+  if (!store) { alert('先にストアを選んでください。'); return; }
+  const shelfEl = document.getElementById(`master_shelf_${i}`);
+  if (shelfEl.value.trim() && !confirm(`棚番「${shelfEl.value.trim()}」を、新しい棚番に変えますか？`)) return;
+  const same = shelfOfSameBarcode(store, document.getElementById(`master_bc_${i}`).value);
+  if (same && same !== shelfEl.value.trim()) { shelfEl.value = same; toast(`同じ商品が ${same} にあるので、その棚番を入れました（「保存」で確定します）`); return; }
+  const reserved = [...document.querySelectorAll('#masterResultArea input[id^="master_shelf_"]')].filter(x => x !== shelfEl).map(x => x.value);
+  const r = nextShelfFor(store, reserved);
+  if (r.error) { alert(r.error); return; }
+  shelfEl.value = r.shelf;
+  toast(`棚番 ${r.shelf} を入れました（「保存」で確定します）`);
+};
+
 /* ---------- 商品マスタ ---------- */
 window.loadMasterItems = async () => {
   const area = document.getElementById('masterResultArea');
   if (area) area.innerHTML = '<p class="empty">マスタデータを取得しています…</p>';
   try {
-    const [snap] = await Promise.all([getDocs(collection(db, "product_masters")), loadPackMaterials(true)]); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()])); masterMapCacheAt = Date.now();
+    const [snap] = await Promise.all([getDocs(collection(db, "product_masters")), loadPackMaterials(true), loadShelfStores()]); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()])); masterMapCacheAt = Date.now();
     masterItemsCache = [];
     snap.forEach(d => masterItemsCache.push({ id: d.id, ...d.data() }));
     document.getElementById('masterSearch').value = '';
@@ -4303,6 +4481,7 @@ window.loadMasterItems = async () => {
     renderSetList();
     renderSetMat();
     renderBatchMat();
+    renderShelfStores();
   } catch (err) {
     if (area) area.innerHTML = `<div class="notice warn">マスタを取得できませんでした：${escapeHtml(err.message)}</div>`;
   }
@@ -4327,16 +4506,17 @@ function renderMasterTable(items) {
     barcode: it.barcode || '',
     shelf: it.shelfNumber || it.shelf_number || '',
     mult: it.multiplier || 1,
-    material: it.material || ''
+    material: it.material || '',
+    store: it.store || ''
   }));
   const counts = barcodeCounts();
 
   let html = `<p class="empty" style="margin:0 0 8px">${masterRendered.length} 件を表示中</p>
     <div class="table-wrap tall"><table><thead><tr>
-      <th>商品名</th><th>SKUコード</th><th>バーコード</th><th>倍率</th><th>棚番</th><th>資材</th><th></th>
+      <th>商品名</th><th>SKUコード</th><th>バーコード</th><th>倍率</th><th>ストア</th><th>棚番</th><th>資材</th><th></th>
     </tr></thead><tbody>`;
   if (!masterRendered.length) {
-    html += `<tr><td colspan="7" class="empty" style="text-align:center">該当するマスタはありません。</td></tr>`;
+    html += `<tr><td colspan="8" class="empty" style="text-align:center">該当するマスタはありません。</td></tr>`;
   } else {
     masterRendered.forEach((m, i) => {
       const shared = m.barcode && (counts.get(String(m.barcode).trim()) || 0) > 1;
@@ -4346,7 +4526,8 @@ function renderMasterTable(items) {
         <td style="width:170px"><input type="text" id="master_bc_${i}" value="${escapeHtml(m.barcode)}" placeholder="バーコード">
           ${shared ? `<div class="badges"><span class="badge badge-merge">同じバーコード ${counts.get(String(m.barcode).trim())}SKU</span></div>` : ''}</td>
         <td style="width:80px"><input type="number" min="1" id="master_mult_${i}" value="${m.mult}"></td>
-        <td style="width:120px"><input type="text" id="master_shelf_${i}" value="${escapeHtml(m.shelf)}" placeholder="棚番"></td>
+        <td style="width:120px">${storeSelectHtml('master_store_' + i, m.store, 'style="width:100%"')}</td>
+        <td style="width:170px;white-space:nowrap"><input type="text" id="master_shelf_${i}" value="${escapeHtml(m.shelf)}" placeholder="棚番" style="width:calc(100% - 44px)"> <button class="btn btn-ghost btn-sm" title="選んだストアの次の棚番を入れる" onclick="autoShelfMaster(${i})">振る</button></td>
         <td style="width:140px">${materialSelectHtml('master_mat_' + i, m.material)}</td>
         <td style="white-space:nowrap">
           <button class="btn btn-ghost btn-sm" onclick="updateMaster(${i})">保存</button>
@@ -4368,7 +4549,8 @@ window.filterMasterTable = () => {
     const bc = String(item.barcode || '').toLowerCase();
     const sh = String(item.shelfNumber || item.shelf_number || '').toLowerCase();
     const mat = String(item.material || '').toLowerCase();
-    const mKw = name.includes(kw) || sku.includes(kw) || bc.includes(kw) || sh.includes(kw) || mat.includes(kw);
+    const st = String(item.store || '').toLowerCase();
+    const mKw = name.includes(kw) || sku.includes(kw) || bc.includes(kw) || sh.includes(kw) || mat.includes(kw) || st.includes(kw);
     const mSh = (skw === '') ? true : (skw === '空欄' || skw === '未設定') ? sh === '' : sh.includes(skw);
     return mKw && mSh;
   });
@@ -4424,7 +4606,8 @@ function readMasterRow(i) {
     barcode: document.getElementById(`master_bc_${i}`).value.trim(),
     multiplier: Number(document.getElementById(`master_mult_${i}`).value) || 1,
     shelfNumber: document.getElementById(`master_shelf_${i}`).value.trim(),
-    material: document.getElementById(`master_mat_${i}`).value
+    material: document.getElementById(`master_mat_${i}`).value,
+    store: document.getElementById(`master_store_${i}`).value
   };
 }
 
@@ -4476,9 +4659,11 @@ const BULK_COLS = [
   { key: 'barcode', label: 'バーコード', alias: ['バーコード', 'jan', 'janコード', 'barcode', 'ean'] },
   { key: 'multiplier', label: '倍率', alias: ['倍率', '入数', 'セット数', 'multiplier'] },
   { key: 'shelfNumber', label: '棚番', alias: ['棚番', '棚番号', 'ロケ', 'ロケーション', 'shelf', 'shelfnumber', 'shelf_number'] },
-  { key: 'material', label: '資材', alias: ['資材', '梱包資材', '指定資材', '資材名', 'material'] }
+  { key: 'material', label: '資材', alias: ['資材', '梱包資材', '指定資材', '資材名', 'material'] },
+  { key: 'store', label: 'ストア', alias: ['ストア', 'ストア名', '店舗', '店舗名', 'ショップ', 'ショップ名', 'store'] }
 ];
 // 資材の欄で「なし」「-」と書くと、指定を外す（空欄は「空欄は今のまま」の設定に従う）
+const BULK_KEYS = ['productName', 'barcode', 'multiplier', 'shelfNumber', 'material', 'store'];
 const BULK_MAT_CLEAR = /^(なし|無し|-|ー|－|×|x)$/i;
 
 function initBulkDrop() {
@@ -4541,7 +4726,7 @@ function mapHeader(row) {
 
 window.previewBulk = async (keepScroll = false) => {
   const text = document.getElementById('bulkPaste').value;
-  await loadPackMaterials();   // 資材名が資材マスタにあるか確かめるため（読み込み済みなら読まない）
+  await Promise.all([loadPackMaterials(), loadShelfStores()]);   // 資材名・ストア名の確認用（読み込み済みなら読まない）
   const matSet = new Set(packMaterialsCache || []);
   const area = document.getElementById('bulkPreviewArea');
   if (!text.trim()) { area.innerHTML = '<div class="notice warn">CSVを選ぶか、データを貼り付けてください。</div>'; return; }
@@ -4551,7 +4736,7 @@ window.previewBulk = async (keepScroll = false) => {
   const rows = parseDelimited(text, delim);
   let idx = mapHeader(rows[0] || []);
   const hasHeader = !!idx;
-  if (!idx) idx = { skuCode: 0, productName: 1, barcode: 2, multiplier: 3, shelfNumber: 4, material: 5 };
+  if (!idx) idx = { skuCode: 0, productName: 1, barcode: 2, multiplier: 3, shelfNumber: 4, material: 5, store: 6 };
   const dataRows = hasHeader ? rows.slice(1) : rows;
   const keepBlank = document.getElementById('bulkKeepBlank').checked;
 
@@ -4567,7 +4752,8 @@ window.previewBulk = async (keepScroll = false) => {
       barcode: toHalf(get('barcode')).replace(/\s/g, ''),
       multiplier: toHalf(get('multiplier')),
       shelfNumber: toHalf(get('shelfNumber')).trim(),
-      material: get('material')
+      material: get('material'),
+      store: get('store')
     };
     const errors = [];
     const isSet = !!(current.get(inp.skuCode) && current.get(inp.skuCode).isSet);
@@ -4578,6 +4764,7 @@ window.previewBulk = async (keepScroll = false) => {
     if (!inp.skuCode) errors.push('SKUコードが空です');
     else if (isSet && !mat) errors.push('セット品のSKUです（資材だけはCSVで入れられます。そのほかは「セット品の登録」で編集してください）');
     else if (inp.skuCode.includes('/') || inp.skuCode === '.' || inp.skuCode === '..' || /^__.*__$/.test(inp.skuCode)) errors.push('SKUコードに「/」などの使えない文字があります');
+    if (inp.store && !shelfStores.some(x => x.name === inp.store)) errors.push(`ストア「${inp.store}」がストア設定にありません（「ストアと棚の設定」と同じ名前にしてください）`);
     if (/e\+/i.test(inp.barcode)) errors.push('バーコードが「4.9E+12」の形になっています（Excelで列を文字列にしてください）');
     let mult = null;
     if (inp.multiplier !== '') {
@@ -4591,7 +4778,8 @@ window.previewBulk = async (keepScroll = false) => {
       barcode: old.barcode || '',
       multiplier: old.multiplier || 1,
       shelfNumber: old.shelfNumber || old.shelf_number || '',
-      material: old.material || ''
+      material: old.material || '',
+      store: old.store || ''
     } : null;
     const pick = (k, v, emptyVal) => (v === '' || v === null) ? (keepBlank && before ? before[k] : emptyVal) : v;
     const after = {
@@ -4600,13 +4788,16 @@ window.previewBulk = async (keepScroll = false) => {
       barcode: pick('barcode', inp.barcode, ''),
       multiplier: pick('multiplier', mult, 1),
       shelfNumber: pick('shelfNumber', inp.shelfNumber, ''),
-      material: mat === '\u0000clear' ? '' : pick('material', mat, '')
+      material: mat === '\u0000clear' ? '' : pick('material', mat, ''),
+      store: pick('store', inp.store, '')
     };
     // セット品は資材だけ書き換える（中身・名前などはそのまま）
-    if (isSet && before) ['productName', 'barcode', 'multiplier', 'shelfNumber'].forEach(k => { after[k] = before[k]; });
-    const changed = before ? ['productName', 'barcode', 'multiplier', 'shelfNumber', 'material'].filter(k => String(before[k]) !== String(after[k])) : [];
+    if (isSet && before) ['productName', 'barcode', 'multiplier', 'shelfNumber', 'store'].forEach(k => { after[k] = before[k]; });
+    // ストアがあって棚番が空なら、あとで自動で振る
+    const needAuto = !isSet && !!after.store && !after.shelfNumber;
+    const changed = before ? BULK_KEYS.filter(k => String(before[k]) !== String(after[k])) : [];
     const status = errors.length ? 'error' : !before ? 'new' : changed.length ? 'update' : 'same';
-    return { lineNo, after, before, changed, status, errors, isSet };
+    return { lineNo, after, before, changed, status, errors, isSet, needAuto };
   });
 
   // 同じSKUが複数行ある場合は、下の行を使う
@@ -4614,6 +4805,23 @@ window.previewBulk = async (keepScroll = false) => {
   bulkRows.forEach((b, i) => { if (b.status !== 'error') lastIdx.set(b.after.skuCode, i); });
   bulkRows.forEach((b, i) => {
     if (b.status !== 'error' && lastIdx.get(b.after.skuCode) !== i) { b.status = 'dup'; }
+  });
+
+  // 棚番の自動振り分け（行の順番どおり。同じバーコードの商品は同じ棚番にする）
+  const reserved = [];
+  const autoByBc = new Map();
+  [...bulkRows].sort((a, b) => a.lineNo - b.lineNo).forEach(b => {
+    if (!b.needAuto || b.status === 'error' || b.status === 'dup') return;
+    const bcKey = b.after.store + '|' + b.after.barcode;
+    let shelf = (b.after.barcode && autoByBc.get(bcKey)) || shelfOfSameBarcode(b.after.store, b.after.barcode);
+    if (!shelf) {
+      const r = nextShelfFor(b.after.store, reserved);
+      if (r.error) { b.errors.push(r.error); b.status = 'error'; return; }
+      shelf = r.shelf; reserved.push(shelf);
+    }
+    if (b.after.barcode) autoByBc.set(bcKey, shelf);
+    b.after.shelfNumber = shelf; b.autoShelf = true;
+    if (b.before) { b.changed = BULK_KEYS.filter(k => String(b.before[k]) !== String(b.after[k])); b.status = b.changed.length ? 'update' : 'same'; }
   });
 
   renderBulkPreview(hasHeader, delim);
@@ -4626,6 +4834,7 @@ function renderBulkPreview(hasHeader, delim) {
   const nNew = cnt('new'), nUpd = cnt('update'), nSame = cnt('same'), nErr = cnt('error'), nDup = cnt('dup');
   const targets = nNew + nUpd;
   const noShelf = bulkRows.filter(b => (b.status === 'new' || b.status === 'update') && !b.isSet && !b.after.shelfNumber).length;
+  const nAuto = bulkRows.filter(b => (b.status === 'new' || b.status === 'update') && b.autoShelf).length;
   const nMat = bulkRows.filter(b => (b.status === 'new' || b.status === 'update') && b.changed.includes('material')).length;
 
   let html = `<div class="toolbar">
@@ -4639,7 +4848,7 @@ function renderBulkPreview(hasHeader, delim) {
     <span class="spacer"></span>
     <button class="btn btn-primary" ${targets ? '' : 'disabled'} onclick="commitBulk()">新規・更新の ${targets} 件を登録する</button>
   </div>
-  <p class="empty" style="margin:0 0 8px">${hasHeader ? '見出し行から列を読み取りました' : '見出し行がないため「SKUコード・商品名・バーコード・倍率・棚番・資材」の順で読み取りました'}（${delim === '\t' ? 'タブ区切り' : 'カンマ区切り'}）。${nErr ? 'エラーの行は登録されません。' : ''}${noShelf ? `棚番が空のまま登録される商品が ${noShelf} 件あります。` : ''}${nMat ? `資材が変わる商品 ${nMat} 件（セット品は資材だけ変わります）。` : ''}</p>`;
+  <p class="empty" style="margin:0 0 8px">${hasHeader ? '見出し行から列を読み取りました' : '見出し行がないため「SKUコード・商品名・バーコード・倍率・棚番・資材・ストア」の順で読み取りました'}（${delim === '\t' ? 'タブ区切り' : 'カンマ区切り'}）。${nErr ? 'エラーの行は登録されません。' : ''}${noShelf ? `棚番が空のまま登録される商品が ${noShelf} 件あります。` : ''}${nMat ? `資材が変わる商品 ${nMat} 件（セット品は資材だけ変わります）。` : ''}${nAuto ? `ストアから棚番を自動で振った商品 ${nAuto} 件（「自動」の印）。` : ''}</p>`;
 
   const label = { new: '<span class="badge badge-new">新規</span>', update: '<span class="badge badge-upd">更新</span>', same: '<span class="badge badge-same">変更なし</span>', error: '<span class="badge badge-err">エラー</span>', dup: '<span class="badge badge-warn">重複</span>' };
   const cell = (b, k) => {
@@ -4650,7 +4859,7 @@ function renderBulkPreview(hasHeader, delim) {
     return `<td>${escapeHtml(v)}</td>`;
   };
   html += `<div class="table-wrap"><table><thead><tr>
-    <th>行</th><th>判定</th><th>SKUコード</th><th>商品名</th><th>バーコード</th><th>倍率</th><th>棚番</th><th>資材</th>
+    <th>行</th><th>判定</th><th>SKUコード</th><th>商品名</th><th>バーコード</th><th>倍率</th><th>棚番</th><th>資材</th><th>ストア</th>
   </tr></thead><tbody>`;
   // エラー → 新規 → 更新 → その他 の順に表示
   const order = { error: 0, new: 1, update: 2, dup: 3, same: 4 };
@@ -4659,7 +4868,7 @@ function renderBulkPreview(hasHeader, delim) {
       <td class="num">${b.lineNo}</td>
       <td>${label[b.status]}${b.errors.length ? `<div style="color:var(--danger);font-size:11px;margin-top:2px">${b.errors.map(escapeHtml).join('<br>')}</div>` : ''}</td>
       <td><code>${escapeHtml(b.after.skuCode)}</code>${b.isSet ? ' <span class="badge badge-set">セット</span>' : ''}</td>
-      ${cell(b, 'productName')}${cell(b, 'barcode')}${cell(b, 'multiplier')}${cell(b, 'shelfNumber')}${cell(b, 'material')}
+      ${cell(b, 'productName')}${cell(b, 'barcode')}${cell(b, 'multiplier')}${cell(b, 'shelfNumber').replace(/<\/td>$/, b.autoShelf ? ' <span class="badge badge-new">自動</span></td>' : '</td>')}${cell(b, 'material')}${cell(b, 'store')}
     </tr>`;
   });
   html += `</tbody></table></div>`;
@@ -4710,8 +4919,9 @@ function downloadUtf8Csv(rows, filename) {
 window.downloadMasterTemplate = () => {
   downloadUtf8Csv([
     BULK_COLS.map(c => c.label),
-    ['ABC-001', 'サンプル商品A', '4901234567890', '1', 'A-1-1', 'k60'],
-    ['ABC-001-2P', 'サンプル商品A 2個セット', '4901234567890', '2', 'A-1-1', 'k80']
+    ['ABC-001', 'サンプル商品A', '4901234567890', '1', '', 'k60', 'RSショップ'],
+    ['ABC-001-2P', 'サンプル商品A 2個セット', '4901234567890', '2', '', 'k80', 'RSショップ'],
+    ['XYZ-010', 'サンプル商品B（棚番を自分で決める）', '4909876543210', '1', '1F-07-T01-1', 'k60', '']
   ], '商品マスタ_一括登録テンプレート.csv');
 };
 
@@ -4720,7 +4930,7 @@ window.exportMasterCsv = () => {
   // セット品も出す（取り込むときは資材だけが変わる）。資材の欄を埋めて取り込めば、まとめて資材を登録できる
   const rows = [...masterItemsCache]
     .sort((a, b) => String(a.skuCode || a.id).localeCompare(String(b.skuCode || b.id)))
-    .map(it => [it.skuCode || it.id, it.productName || it.product_name || '', it.isSet ? '' : (it.barcode || ''), it.isSet ? '' : (it.multiplier || 1), it.isSet ? '' : (it.shelfNumber || it.shelf_number || ''), it.material || '']);
+    .map(it => [it.skuCode || it.id, it.productName || it.product_name || '', it.isSet ? '' : (it.barcode || ''), it.isSet ? '' : (it.multiplier || 1), it.isSet ? '' : (it.shelfNumber || it.shelf_number || ''), it.material || '', it.isSet ? '' : (it.store || '')]);
   downloadUtf8Csv([BULK_COLS.map(c => c.label), ...rows], `商品マスタ_${getTodayString().replace(/\//g, '')}.csv`);
 };
 
