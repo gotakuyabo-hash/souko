@@ -1321,7 +1321,58 @@ function finalizeGroup(g, keepShelf) {
 }
 
 function groupHasIssue(g) {
-  return g.unregistered || !g.shelfNumber || !g.barcode || g.shelfConflict;
+  return g.unregistered || !g.shelfNumber || !g.barcode || g.shelfConflict || g.setCountIssue;
+}
+
+/* ---------- セット数の確認（商品名の「2個セット」と倍率の食い違い） ----------
+   例：商品名が「2個セット」なのに倍率1で登録 → 注文2で2個しか出ない（本来4個）。
+   商品名・SKUから「N個セット」「N本組」「Npcs」などを読み取り、倍率（セット品は中身の個数の合計）と比べる。
+   箱入りのセット商品を1個として出すなど、食い違っていて正しいときは setCountOk に N を保存して警告を出さない */
+function setCountFromText(text) {
+  const t = String(text || '').normalize('NFKC');
+  const m = t.match(/(?<!\d)(\d{1,2})\s*(?:個|本|袋|箱|点|枚|缶|足|個入り?|パック)?\s*(?:セット|組|set\b)/i)
+    || t.match(/(?<!\d)(\d{1,2})\s*pcs/i);
+  const n = m ? Number(m[1]) : 0;
+  return n >= 2 ? n : 0;
+}
+function expectedSetCount(...texts) {
+  for (const t of texts) { const n = setCountFromText(t); if (n) return n; }
+  return 0;
+}
+// 商品マスタ1件のチェック（商品マスタタブ用）。食い違いがあれば { expected, actual } を返す
+function masterSetCountMismatch(it) {
+  if (!it) return null;
+  const expected = expectedSetCount(it.productName || it.product_name, it.skuCode || it.id);
+  if (!expected) return null;
+  const actual = it.isSet
+    ? (it.components || []).reduce((a, c) => a + (Number(c.qty) || 1), 0)
+    : (Number(it.multiplier) || 1);
+  if (actual === expected || Number(it.setCountOk) === expected) return null;
+  return { expected, actual };
+}
+function setCountKey(s) { return s.fromSet ? 'set:' + s.setCode : 'sku:' + (s.skuCode || s.csvName); }
+// ピック表のチェック：受注CSVの商品名・マスタの商品名・SKUのセット数と、1注文あたりのピック数を比べる
+function findSetCountIssues(groups) {
+  const all = groups.flatMap(g => g.skus);
+  const out = [];
+  const seen = new Set();
+  all.forEach(s => {
+    const key = setCountKey(s);
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (!s.fromSet && s.status !== 'REGISTERED') return;   // 未登録は「マスタ未登録」で出る
+    const expected = expectedSetCount(s.csvName, s.fromSet ? s.setName : s.productName, s.fromSet ? s.setCode : s.skuCode);
+    if (!expected) return;
+    const actual = s.fromSet
+      ? all.filter(x => x.fromSet && x.setCode === s.setCode).reduce((a, x) => a + (Number(x.multiplier) || 1), 0)
+      : (Number(s.multiplier) || 1);
+    if (actual === expected || Number(s.setCountOk) === expected) return;
+    out.push({ key, isSet: !!s.fromSet, skuCode: s.fromSet ? s.setCode : s.skuCode, name: s.fromSet ? s.setName : (s.productName || s.csvName), csvName: s.csvName, expected, actual, orderQty: s.orderQty || 0 });
+  });
+  return out;
+}
+function setCountIssueLines(list) {
+  return list.map(x => `・${x.name}（${x.skuCode || 'SKUなし'}）：商品名は${x.expected}個セット／今の設定は1注文${x.actual}個（注文${x.orderQty} → 今のピック${x.orderQty * x.actual}個・本来${x.orderQty * x.expected}個）`).join('\n');
 }
 
 // ピック数は受注CSVを読み込んだとき（受注・マスタが変わったとき）に自動で算出する
@@ -1403,6 +1454,7 @@ window.processOrderPickCalculation = (opts = {}) => withActionLock('calcPickBtn'
             fromSet: true, setCode: s.skuCode, setName: m.productName || s.skuCode,
             setComponents: m.components, compIndex: ci,
             status: 'REGISTERED',
+            setCountOk: m.setCountOk,
             multiplier: Number(c.qty) || 1,
             shelfNumber: String(c.shelfNumber || '').trim() || shelfByBc.get(bc) || '',
             productName: c.productName || bc,
@@ -1420,6 +1472,7 @@ window.processOrderPickCalculation = (opts = {}) => withActionLock('calcPickBtn'
       const m = s.skuCode ? masterMap.get(s.skuCode) : null;
       s.status = m ? 'REGISTERED' : 'UNREGISTERED';
       s.multiplier = m ? (Number(m.multiplier) || 1) : 1;
+      s.setCountOk = m ? m.setCountOk : undefined;
       s.shelfNumber = m ? String(m.shelfNumber || m.shelf_number || '').trim() : '';
       s.productName = m ? (m.productName || m.product_name || s.csvName) : s.csvName;
       s.barcode = (m && m.barcode) ? String(m.barcode).trim() : s.extractedBarcode;
@@ -1509,6 +1562,9 @@ function renderPickSection() {
   section.classList.remove('hidden');
 
   const arrow = (c) => pickSort.col !== c ? '' : (pickSort.asc ? ' ▲' : ' ▼');
+  setCountIssuesShown = findSetCountIssues(pickGroups);
+  const scByKey = new Map(setCountIssuesShown.map(x => [x.key, x]));
+  pickGroups.forEach(g => { g.setCountIssue = g.skus.some(s => scByKey.has(setCountKey(s))); });
   const merged = pickGroups.filter(g => g.skus.length > 1).length;
   const unreg = pickGroups.filter(g => g.unregistered).length;
   const noShelf = pickGroups.filter(g => !g.shelfNumber).length;
@@ -1528,10 +1584,19 @@ function renderPickSection() {
       ${noShelf ? `<span class="stat warn">棚番なし <b>${noShelf}</b></span>` : ''}
       ${noBc ? `<span class="stat warn">バーコードなし <b>${noBc}</b></span>` : ''}
       ${conflict ? `<span class="stat alert">棚番が食い違い <b>${conflict}</b></span>` : ''}
+      ${setCountIssuesShown.length ? `<span class="stat alert">セット数の確認 <b>${setCountIssuesShown.length}</b></span>` : ''}
     </div><span class="spacer"></span>
     <button class="btn btn-ghost btn-sm ${pickFilterIssues ? 'on' : ''}" onclick="togglePickFilter()">要対応のみ表示（${issues}）</button>
     <button class="btn btn-primary btn-sm" onclick="saveAllOrderPickItems()">入力内容をまとめて保存</button>
   </div>`;
+  if (setCountIssuesShown.length) html += `<div class="zaico-next has-problem setcount-alert" style="margin:0 0 12px">
+    <b>⚠ 商品名のセット数と倍率が合わない商品が ${setCountIssuesShown.length} 件あります。</b>このままだと数量の誤出荷になるおそれがあります。倍率（セット品は中身の個数）を確認してください。
+    <ul class="setcount-list">${setCountIssuesShown.map((x, k) => `<li><b>${escapeHtml(x.name)}</b> <code>${escapeHtml(x.skuCode || 'SKUなし')}</code><br>
+      商品名は<b>${x.expected}個セット</b>ですが、今の設定は1注文<b>${x.actual}個</b>です（注文${x.orderQty} → 今のピック${x.orderQty * x.actual}個／本来${x.orderQty * x.expected}個）
+      <div class="toolbar" style="margin:4px 0 0">
+        ${x.isSet ? `<span class="empty">セット品です。商品マスタタブの「セット品の登録」で中身の個数を直してください。</span>` : `<button class="btn btn-primary btn-sm" onclick="fixSetCount(${k})">倍率を${x.expected}にして保存</button>`}
+        <button class="btn btn-ghost btn-sm" onclick="confirmSetCountOk(${k})">今の設定で正しい（警告を出さない）</button>
+      </div></li>`).join('')}</ul></div>`;
   if (unreg) html += `<div class="zaico-next has-problem" style="margin:0 0 12px">
     <b>マスタ未登録が ${unreg} 件あります。</b>ここからzaicoの商品を選んで登録できます。<br>
     <div class="toolbar" style="margin:8px 0 0">
@@ -1557,6 +1622,7 @@ function renderPickSection() {
     if (isMerged) badges.push(`<span class="badge badge-merge">${g.skus.length}SKU合算</span>`);
     if (g.unregistered) badges.push(`<span class="badge badge-warn">マスタ未登録</span>`);
     if (g.shelfConflict) badges.push(`<span class="badge badge-okinawa">棚番が食い違い</span>`);
+    g.skus.forEach(s => { const x = scByKey.get(setCountKey(s)); if (x && !badges.some(b => b.includes(x.key))) badges.push(`<span class="badge badge-setcount" data-k="${escapeHtml(x.key)}">セット数の確認：名前は${x.expected}個・設定は${x.actual}個</span>`); });
 
     if (g.skus.some(s => s.fromSet)) badges.push(`<span class="badge badge-set">セットの中身</span>`);
     const skuLines = g.skus.map(s => s.fromSet
@@ -1615,6 +1681,39 @@ window.recalcRow = (i) => {
   finalizeGroup(g, true);
   const cell = document.getElementById(`pick_cell_${i}`);
   if (cell) cell.textContent = g.pickCount;
+};
+
+// セット数の警告：倍率を商品名のセット数に直して保存（ふつうの商品だけ）
+let setCountIssuesShown = [];
+window.fixSetCount = async (k) => {
+  const x = setCountIssuesShown[k];
+  if (!x || x.isSet) return;
+  syncInputs();
+  const targets = pickGroups.flatMap(g => g.skus).filter(s => !s.fromSet && setCountKey(s) === x.key);
+  if (!targets.length) return;
+  if (!confirm(`「${x.name}」（${x.skuCode}）の倍率を ${x.actual} → ${x.expected} にして商品マスタに保存しますか？`)) return;
+  try {
+    for (const s of targets) { s.multiplier = x.expected; await saveSkuMaster(s); }
+    pickGroups.forEach(g => finalizeGroup(g, true));
+    renderPickSection();
+    updateButtons();
+    toast(`倍率を ${x.expected} にしました`);
+  } catch (err) { console.error(err); alert('保存できませんでした：' + err.message); }
+};
+// セット数の警告：今の設定で正しい（箱入りのセットを1個で出す など）→ 商品マスタに覚えて、次から警告を出さない
+window.confirmSetCountOk = async (k) => {
+  const x = setCountIssuesShown[k];
+  if (!x || !x.skuCode) return;
+  if (!confirm(`「${x.name}」（${x.skuCode}）は、商品名は${x.expected}個セットですが、1注文${x.actual}個で出すのが正しいですか？\n（OKすると、この商品では次から警告を出しません）`)) return;
+  try {
+    masterMapCache = null;
+    await setDoc(doc(db, 'product_masters', x.skuCode), { setCountOk: x.expected, updatedAt: new Date() }, { merge: true });
+    pickGroups.flatMap(g => g.skus).filter(s => setCountKey(s) === x.key).forEach(s => { s.setCountOk = x.expected; });
+    const cached = masterItemsCache.find(m => (m.skuCode || m.id) === x.skuCode);
+    if (cached) cached.setCountOk = x.expected;
+    renderPickSection();
+    toast('今の設定で正しいとして記録しました');
+  } catch (err) { console.error(err); alert('保存できませんでした：' + err.message); }
 };
 
 /* ドラッグ並べ替え */
@@ -1787,6 +1886,9 @@ window.sendToZaico = () => withActionLock('zaicoBtn', '送信中…', async () =
   const customerName = (inputEl ? inputEl.value.trim() : '') || '自己配';
 
   syncInputs();
+  pickGroups.forEach(g => finalizeGroup(g, true));
+  const scIssues = findSetCountIssues(pickGroups);
+  if (scIssues.length && !confirm(`商品名のセット数と倍率が合わない商品が ${scIssues.length} 件あります。数量の誤出荷になるおそれがあります。\n\n${setCountIssueLines(scIssues)}\n\nこのまま zaico に出庫登録しますか？\n（キャンセルして、ピック表の警告から倍率を確認できます）`)) { renderPickSection(); document.querySelector('.setcount-alert')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   const validItems = [];
   const notSent = [];
   const notSentItems = [];
@@ -2635,6 +2737,8 @@ window.registerFromZaicoInv = async (k) => {
   if (!shelf) { alert('棚番を入力してください。'); return; }
   const exist = zaicoInvMasters.find(m => (m.skuCode || m.id) === sku);
   if (exist && exist.isSet) { alert(`SKU「${sku}」はセット品として登録されています。\n「セット品の登録」で編集してください。`); return; }
+  const scZi = masterSetCountMismatch({ productName: (exist && (exist.productName || exist.product_name)) || x.title, skuCode: sku, multiplier: mult, setCountOk: exist && exist.setCountOk });
+  if (scZi && !confirmSetCountOnSave([{ name: (exist && (exist.productName || exist.product_name)) || x.title, skuCode: sku, ...scZi }])) return;
   if (exist && String(exist.barcode || '') && String(exist.barcode) !== x.code &&
       !confirm(`SKU「${sku}」はすでに別のバーコード（${exist.barcode}）で登録されています。\nzaicoのバーコード（${x.code}）に置き換えますか？`)) return;
   try {
@@ -2775,11 +2879,15 @@ window.saveSetMaster = async () => {
   if (exist && !exist.isSet && !confirm(`SKU「${sku}」はふつうの商品として登録されています。\nセット品に切り替えますか？（バーコード・棚番の設定はなくなります）`)) return;
   if (exist && exist.isSet && setEditingSku !== sku && !confirm(`セット「${sku}」はすでにあります。上書きしますか？`)) return;
 
+  const scSet = masterSetCountMismatch({ productName: name, skuCode: sku, isSet: true, components: setComps, setCountOk: exist && exist.setCountOk });
+  if (scSet && !confirmSetCountOnSave([{ name: name || sku, skuCode: sku, expected: scSet.expected, actual: `中身の合計${scSet.actual}個` }])) return;
   const data = {
     skuCode: sku, productName: name || sku, isSet: true,
     components: setComps.map(c => ({ barcode: c.barcode, productName: c.productName, qty: Number(c.qty) || 1, shelfNumber: c.shelfNumber, zaicoItemId: c.zaicoItemId ?? null })),
     barcode: '', shelfNumber: '', multiplier: 1, material: setMaterial, updatedAt: new Date()
   };
+  if (scSet) data.setCountOk = scSet.expected;
+  else if (exist && exist.setCountOk) data.setCountOk = exist.setCountOk;
   try {
     masterMapCache = null; invalidateStockAllocation(); await setDoc(doc(db, 'product_masters', sku), data);
     masterItemsCache = [...masterItemsCache.filter(it => (it.skuCode || it.id) !== sku), { id: sku, ...data }];
@@ -2828,8 +2936,9 @@ window.renderSetList = () => {
   if (!sets.length) { area.innerHTML = `<p class="empty">${q ? '見つかりません。' : 'まだセット品はありません。'}</p>`; return; }
   area.innerHTML = `<div class="set-list">${sets.map(m => {
     const sku = m.skuCode || m.id;
+    const sc = masterSetCountMismatch(m);
     return `<div class="set-card">
-      <div class="set-head"><span class="badge badge-set">セット</span><b>${escapeHtml(m.productName)}</b><code>${escapeHtml(sku)}</code>${m.material ? `<span class="badge" style="background:#fff3c4;color:#7a4d00;border:1px solid #d68910">📦 ${escapeHtml(m.material)}</span>` : ''}<span class="spacer" style="flex:1"></span>
+      <div class="set-head"><span class="badge badge-set">セット</span><b>${escapeHtml(m.productName)}</b><code>${escapeHtml(sku)}</code>${sc ? `<span class="badge badge-setcount">名前は${sc.expected}個セット・中身は合計${sc.actual}個</span>` : ''}${m.material ? `<span class="badge" style="background:#fff3c4;color:#7a4d00;border:1px solid #d68910">📦 ${escapeHtml(m.material)}</span>` : ''}<span class="spacer" style="flex:1"></span>
         <button class="btn btn-ghost btn-sm" onclick="editSetMaster('${escapeHtml(sku)}')">編集</button>
         <button class="btn btn-ghost btn-sm" onclick="deleteSetMaster('${escapeHtml(sku)}')">削除</button></div>
       <ul>${(m.components || []).map(c => `<li>${escapeHtml(c.productName)} ×${escapeHtml(c.qty)}　<span class="zaico-reg-ok">${escapeHtml(c.barcode)}・棚 ${escapeHtml(c.shelfNumber) || 'なし'}</span></li>`).join('')}</ul>
@@ -4580,12 +4689,13 @@ function renderMasterTable(items) {
   } else {
     masterRendered.forEach((m, i) => {
       const shared = m.barcode && (counts.get(String(m.barcode).trim()) || 0) > 1;
-      html += `<tr class="${m.shelf ? '' : 'row-issue'}">
+      const sc = masterSetCountMismatch(items[i]);
+      html += `<tr class="${m.shelf && !sc ? '' : 'row-issue'}">
         <td><input type="text" id="master_name_${i}" value="${escapeHtml(m.name)}"></td>
         <td><code>${escapeHtml(m.skuCode)}</code></td>
         <td style="width:170px"><input type="text" id="master_bc_${i}" value="${escapeHtml(m.barcode)}" placeholder="バーコード">
           ${shared ? `<div class="badges"><span class="badge badge-merge">同じバーコード ${counts.get(String(m.barcode).trim())}SKU</span></div>` : ''}</td>
-        <td style="width:80px"><input type="number" min="1" id="master_mult_${i}" value="${m.mult}"></td>
+        <td style="width:80px"><input type="number" min="1" id="master_mult_${i}" value="${m.mult}">${sc ? `<div class="badges"><span class="badge badge-setcount" title="商品名のセット数と倍率が合っていません">名前は${sc.expected}個セット</span></div>` : ''}</td>
         <td style="width:120px">${storeSelectHtml('master_store_' + i, m.store, 'style="width:100%"')}</td>
         <td style="width:170px;white-space:nowrap"><input type="text" id="master_shelf_${i}" value="${escapeHtml(m.shelf)}" placeholder="棚番" style="width:calc(100% - 44px)"> <button class="btn btn-ghost btn-sm" title="選んだストアの次の棚番を入れる" onclick="autoShelfMaster(${i})">振る</button></td>
         <td style="width:140px">${materialSelectHtml('master_mat_' + i, m.material)}</td>
@@ -4703,6 +4813,16 @@ window.filterNoStore = () => {
     return !kw || txt.includes(kw);
   }));
 };
+// 商品名のセット数と倍率（セット品は中身の個数）が合わない商品だけ表示する
+window.filterSetCountMismatch = () => {
+  if (!masterItemsCache.length) { alert('先に商品マスタを読み込んでください。'); return; }
+  const bad = masterItemsCache.filter(it => masterSetCountMismatch(it));
+  const sets = bad.filter(it => it.isSet);
+  renderMasterTable(bad);
+  if (!bad.length) { toast('セット数と倍率が合わない商品はありません'); return; }
+  if (sets.length) alert(`セット品にも ${sets.length} 件あります（「セット品の登録」で中身の個数を確認してください）：\n` + sets.map(it => { const r = masterSetCountMismatch(it); return `・${it.productName}（${it.skuCode || it.id}）：名前は${r.expected}個セット／中身は合計${r.actual}個`; }).join('\n'));
+  else toast(`${bad.length} 件あります。倍率を直して保存してください`);
+};
 window.filterUnassignedShelf = () => { document.getElementById('shelfFilter').value = '空欄'; filterMasterTable(); };
 window.filterSharedBarcode = () => {
   const counts = barcodeCounts();
@@ -4733,9 +4853,21 @@ function readMasterRow(i) {
   };
 }
 
+// 保存前のセット数チェック。OKなら setCountOk を付けて保存する（警告を出さない）
+function confirmSetCountOnSave(list) {
+  return confirm(`商品名のセット数と倍率が合っていません。\n\n${list.map(x => `・${x.name}（${x.skuCode}）：商品名は${x.expected}個セット／倍率は${x.actual}`).join('\n')}\n\n倍率を直すときは「キャンセル」してください。\nこのままで正しい（箱入りのセットを1個で出す など）ときは「OK」で保存します。次からこの商品では警告を出しません。`);
+}
+function masterRowSetCount(m) {
+  const cached = masterItemsCache.find(it => (it.skuCode || it.id) === m.skuCode);
+  const r = masterSetCountMismatch({ ...m, setCountOk: cached && cached.setCountOk });
+  return r ? { name: m.productName || m.skuCode, skuCode: m.skuCode, ...r } : null;
+}
+
 window.updateMaster = async (i) => {
   const m = readMasterRow(i);
   if (!m.shelfNumber) { alert('棚番を入力してください。'); return; }
+  const sc = masterRowSetCount(m);
+  if (sc) { if (!confirmSetCountOnSave([sc])) return; m.setCountOk = sc.expected; }
   try {
     masterMapCache = null; await setDoc(doc(db, "product_masters", m.skuCode), { ...m, updatedAt: new Date() }, { merge: true });
     const cached = masterItemsCache.find(it => (it.skuCode || it.id) === m.skuCode);
@@ -4760,9 +4892,14 @@ window.deleteMaster = async (i) => {
 window.saveAllMasters = async () => {
   if (!confirm('表示中のマスタのうち、棚番が入っているものをまとめて保存しますか？')) return;
   let count = 0;
+  const scList = [];
+  for (let i = 0; i < masterRendered.length; i++) { const m = readMasterRow(i); if (!m.shelfNumber) continue; const sc = masterRowSetCount(m); if (sc) scList.push(sc); }
+  if (scList.length && !confirmSetCountOnSave(scList)) return;
+  const scOk = new Map(scList.map(x => [x.skuCode, x.expected]));
   for (let i = 0; i < masterRendered.length; i++) {
     const m = readMasterRow(i);
     if (!m.shelfNumber) continue;
+    if (scOk.has(m.skuCode)) m.setCountOk = scOk.get(m.skuCode);
     try {
       masterMapCache = null; await setDoc(doc(db, "product_masters", m.skuCode), { ...m, updatedAt: new Date() }, { merge: true });
       count++;
