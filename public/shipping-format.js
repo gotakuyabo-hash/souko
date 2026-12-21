@@ -2445,8 +2445,11 @@ function scoreZaicoItem(x, t) {
 }
 
 let zp = null; // 今開いているダイアログの設定
-window.openZaicoPicker = async ({ title = '', hint = {}, needShelf = false, shelfFor = null, onPick, onSkip = null, multi = false, addedQty = null, basket = null, onClose = null }) => {
-  zp = { hint, tokens: hintTokens(hint), needShelf, shelfFor: shelfFor || (x => x.place || ''), onPick, onSkip, selected: null, multi, addedQty, basket, onClose };
+// 新商品の登録で最後に選んだストア（続けて登録するときに同じストアを初めから選んでおく）
+let zpLastStore = '';
+window.openZaicoPicker = async ({ title = '', hint = {}, needShelf = false, shelfFor = null, storeFor = null, onPick, onSkip = null, multi = false, addedQty = null, basket = null, onClose = null }) => {
+  zp = { hint, tokens: hintTokens(hint), needShelf, shelfFor: shelfFor || (x => x.place || ''), storeFor, onPick, onSkip, selected: null, multi, addedQty, basket, onClose };
+  if (needShelf) loadShelfStores().then(() => { if (zp && zp.selected) renderZaicoPicker(); });
   document.getElementById('zpSkip').classList.toggle('hidden', !onSkip);
   document.getElementById('zpTarget').textContent = title;
   document.getElementById('zpSearch').value = '';
@@ -2488,7 +2491,7 @@ window.renderZaicoPicker = () => {
       <div class="t">${escapeHtml(sel.title)}</div>
       <div class="m">バーコード <code>${escapeHtml(sel.code)}</code>${sel.place ? `・保管場所 ${escapeHtml(sel.place)}` : ''}</div>
       <div class="row">
-        ${zp.needShelf ? `<input type="text" id="zpShelf" value="${escapeHtml(zp.shelfFor(sel))}" placeholder="棚番を入力" onkeydown="if(event.key==='Enter'){event.preventDefault();confirmZaicoPick()}">` : ''}
+        ${zp.needShelf ? `${storeSelectHtml('zpStore', zp.store || '', 'class="zp-store" title="ストアを選ぶと棚番が自動で入ります" onchange="zpStoreChanged()"', 'ストアを選ぶ')}<input type="text" id="zpShelf" value="${escapeHtml(zp.shelf ?? zp.shelfFor(sel))}" placeholder="棚番（ストアを選ぶと自動で入ります）" oninput="if(zp) zp.shelf = this.value" onkeydown="if(event.key==='Enter'){event.preventDefault();confirmZaicoPick()}">` : ''}
         <button class="btn btn-primary" onclick="confirmZaicoPick()">この商品で登録</button>
         <button class="btn btn-ghost btn-sm" onclick="zpClearSel()">選び直す</button>
       </div></div>` : '';
@@ -2516,19 +2519,53 @@ window.zpSelect = async (k) => {
   if (!zp) return;
   const x = zpShown[k];
   if (zp.multi) { await zp.onPick(x, zp.shelfFor(x)); if (zp) renderZaicoPicker(); return; }
-  zp.selected = x; renderZaicoPicker();
+  zp.selected = x;
+  zp.shelf = undefined;
+  zp.store = '';
+  if (zp.needShelf) {
+    // 棚番がまだないときは、前に選んだストア（受注の行で選んであればそのストア）で棚番を振っておく
+    const cur = toHalf(String(zp.shelfFor(x) || '')).trim();
+    const store = (zp.storeFor && zp.storeFor()) || zpLastStore;
+    if (store && shelfStores.some(st => st.name === store)) {
+      zp.store = store;
+      if (!cur || !shelfStores.some(st => st.code && cur.toUpperCase().startsWith(st.code + '-'))) zpApplyStore(x, store, false);
+    }
+  }
+  renderZaicoPicker();
 };
-window.zpClearSel = () => { if (!zp) return; zp.selected = null; renderZaicoPicker(); };
+window.zpClearSel = () => { if (!zp) return; zp.selected = null; zp.shelf = undefined; renderZaicoPicker(); };
+// ストアから棚番を決めて入れる（同じバーコードの商品がもうそのストアにあればその棚番）
+function zpApplyStore(x, store, notify) {
+  const same = shelfOfSameBarcode(store, x && x.code);
+  if (same) { zp.shelf = same; if (notify) toast(`同じ商品が ${same} にあるので、その棚番を入れました`); return true; }
+  const reserved = [...document.querySelectorAll('#pickResultArea input[id^="shelf_"]')].map(el => el.value);
+  const r = nextShelfFor(store, reserved);
+  if (r.error) { alert(r.error); return false; }
+  zp.shelf = r.shelf;
+  if (notify) toast(`棚番 ${r.shelf} を入れました（「この商品で登録」で確定します）`);
+  return true;
+}
+window.zpStoreChanged = () => {
+  if (!zp || !zp.selected) return;
+  const store = (document.getElementById('zpStore') || {}).value || '';
+  zp.store = store;
+  const shelfEl = document.getElementById('zpShelf');
+  if (shelfEl) zp.shelf = shelfEl.value;
+  if (store) { zpLastStore = store; zpApplyStore(zp.selected, store, true); }
+  renderZaicoPicker();
+};
 window.confirmZaicoPick = async () => {
   if (!zp || !zp.selected) return;
   let shelf = '';
   if (zp.needShelf) {
     shelf = toHalf((document.getElementById('zpShelf') || {}).value || '').trim();
-    if (!shelf) { alert('棚番を入力してください。'); return; }
+    if (!shelf) { alert('ストアを選ぶか、棚番を入力してください。'); return; }
   }
   const x = zp.selected, cb = zp.onPick;
+  const store = zp.needShelf ? ((document.getElementById('zpStore') || {}).value || '') : '';
+  if (store) zpLastStore = store;
   closeZaicoPicker();
-  if (cb) await cb(x, shelf);
+  if (cb) await cb(x, shelf, store);
 };
 
 // ---- 出荷処理タブ：ピック表の行から ----
@@ -2541,16 +2578,17 @@ window.pickFromZaicoForRow = (i, extra = {}) => {
     hint: { name: g.productName, codes: [g.barcode, ...g.skus.map(s => s.skuCode)] },
     needShelf: true,
     shelfFor: x => g.shelfNumber || x.place || '',
+    storeFor: () => (g.skus.find(s => s.store) || {}).store || '',
     onSkip: extra.onSkip,
-    onPick: async (x, shelf) => {
-      await applyZaicoToGroup(g, x, shelf);
+    onPick: async (x, shelf, store) => {
+      await applyZaicoToGroup(g, x, shelf, store);
       if (extra.onDone) extra.onDone();
     }
   });
 };
 
 // zaicoの商品をピック行に当てはめて保存（棚番がなければ聞く）
-async function applyZaicoToGroup(g, x, shelf) {
+async function applyZaicoToGroup(g, x, shelf, store = '') {
   if (!shelf) { toast('棚番がないため保存していません。棚番を入れて「保存」を押してください'); return false; }
   const targets = g.skus.filter(s => s.skuCode);
   if (!targets.length) { alert('SKUコードがない商品はマスタに保存できません。'); return false; }
@@ -2560,6 +2598,7 @@ async function applyZaicoToGroup(g, x, shelf) {
     for (const s of targets) {
       s.barcode = x.code;
       s.shelfNumber = shelf;
+      if (store) s.store = store;
       s.zaicoItemId = String(x.id); s.zaicoItemIdBarcode = x.code;
       await saveSkuMaster(s);
       s.status = 'REGISTERED';
@@ -2641,7 +2680,7 @@ window.linkNotSentFromZaico = (logId, idx) => {
     hint: { name: it.productName, codes: [it.barcode, ...(it.skuCodes || [])] },
     needShelf: true,
     shelfFor: x => it.shelfNumber || x.place || '',
-    onPick: async (x, shelf) => {
+    onPick: async (x, shelf, store) => {
       try {
         // セット品かどうかは、その商品だけ読んで確かめる（商品マスタを全件読んでいた）
         const setSkus = [];
@@ -2653,7 +2692,8 @@ window.linkNotSentFromZaico = (logId, idx) => {
         for (const sku of it.skuCodes) {
           masterMapCache = null; await setDoc(doc(db, 'product_masters', sku), {
             skuCode: sku, barcode: x.code, shelfNumber: shelf,
-            productName: it.productName || x.title, zaicoItemId: x.id, updatedAt: new Date()
+            productName: it.productName || x.title, zaicoItemId: x.id, updatedAt: new Date(),
+            ...(store ? { store } : {})
           }, { merge: true });
         }
         const items = log.items.map((y, k) => k === idx ? { ...y, barcode: x.code, shelfNumber: shelf, reason: 'zaicoから商品マスタに登録済み。「未登録分だけzaicoに送る」で送れます' } : y);
