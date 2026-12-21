@@ -43,9 +43,10 @@ const yen = n => n.toLocaleString('ja-JP') + '円';
 const isSadamono = r => {
   const u = half(r.user || '').toUpperCase().replace(/[\s \-]/g, '');
   const n = String(r.name || '');
-  return u === 'IP191' || u === '191' || /定者/.test(n);
+  // 「191」だけの入力は WBC191 など別セラーと区別できないため、定者さん扱いにしない
+  return u === 'IP191' || /定者/.test(n);
 };
-const isTeishaText = t => /定者|(?<![0-9A-Za-z])(?:IP[\s\-]*)?191(?!\d)/i.test(String(t || ''));
+const isTeishaText = t => /定者|(?<![0-9A-Za-z])IP[\s\-]*191(?!\d)/i.test(String(t || ''));
 const isShopeeHokan = r => HOKAN_FORMS.includes(norm(r.form)) || /shopee/i.test(String(r.formLabel || ''));
 const isHokanIn  = r => !isSadamono(r) && isShopeeHokan(r) && /保管/.test(r.type || '') && !/出荷|発送|出庫/.test(r.type || '') && !/Amazon\s*返品|アマゾン\s*返品/i.test(r.type || '');
 const isHokanOut = r => !isSadamono(r) && isShopeeHokan(r) &&
