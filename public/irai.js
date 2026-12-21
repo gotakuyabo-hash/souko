@@ -744,7 +744,7 @@ function fillSheet(r, force) {
     <p class="hint">項目をタップするとコピーできます。</p>
     ${r.noteLabel ? `<div class="note"><label for="noteIn">${esc(r.noteLabel)}</label>
       <div class="note-row"><input id="noteIn" value="${esc(r.note || '')}"><button class="btn" id="saveNote">保存</button></div></div>` : ''}
-    ${r.canceled ? '' : hokanPanel(r)}
+    ${r.canceled ? '' : fixBar(r) + hokanPanel(r)}
     ${shipCancelPanel(r)}
     <div class="actions">
       <button class="primary ${r.done ? 'undo' : ''}" id="toggleDone">${r.canceled ? '取り消しをやめる（未対応に戻す）' : r.done ? '未対応に戻す' : '完了にする'}</button>
@@ -897,6 +897,11 @@ async function findProduct(row, btn) {
   }
 }
 
+function fixBar(r) {
+  return `<div class="fixbar"><span>管理番号 <b>${esc(sellerKey(r) || 'なし')}</b>${r.userOrig ? `（依頼時は ${esc(r.userOrig)}）` : ''} ${esc(r.name || '')}</span>
+    <button class="mini" id="hkFix">管理番号を直す</button></div>`;
+}
+
 function hokanPanel(r) {
   if (isLzHokanIn(r) || isLzHokanOut(r)) {
     const isOut = isLzHokanOut(r);
@@ -906,8 +911,7 @@ function hokanPanel(r) {
   }
   const body = hokanPanelBody(r);
   if (!body) return '';
-  return `<div class="fixbar"><span>管理番号 <b>${esc(sellerKey(r) || 'なし')}</b>${r.userOrig ? `（依頼時は ${esc(r.userOrig)}）` : ''} ${esc(r.name || '')}</span>
-    <button class="mini" id="hkFix">管理番号を直す</button></div>` + body;
+  return body;
 }
 
 async function fixSeller(r) {
@@ -917,6 +921,10 @@ async function fixSeller(r) {
   if (isHokanOut(r) && outsOf(r.id).length) { toast('すでに出庫済みです。先に「未対応に戻す」を押してから直してください'); return; }
   const guess = sellerInfo(k).name || (lotsOf(k)[0] || {}).sellerName || (k === orig ? (r.nameOrig || '') : '') || '';
   const name = (prompt('セラー名を確認してください', guess || r.name || '') ?? '').trim();
+  if (isSadamono({ user: k, name }) && lotsIn(r.id).some(l => l.reqId === r.id)) {
+    toast('この依頼はすでに保管在庫に入庫済みです。定者さん（ラザダ在庫）に直す前に、入庫した在庫を削除してください');
+    return;
+  }
   const back = k === (r.userOrig || '');
   try {
     await writeAction(r, back ? { userFix: '', nameFix: '' } : { userFix: k, nameFix: name });
