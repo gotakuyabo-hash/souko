@@ -1863,10 +1863,8 @@
       text-align: center;
     }
 
-    /* --- 本の移動（ドラッグ・メニュー） --- */
+    /* --- 本の移動（右クリック・⋯メニュー） --- */
     .lib-book { user-select: none; -webkit-user-select: none; }
-    .lib-book[draggable="true"] { cursor: grab; }
-    .lib-book.is-dragging { opacity: 0.35; transform: none; }
     .lib-book.is-saving { opacity: 0.55; cursor: progress; animation: lib-pulse 1s ease-in-out infinite; }
     @keyframes lib-pulse { 50% { opacity: 0.3; } }
     .lib-book-menu {
@@ -1889,34 +1887,6 @@
       .lib-book:focus-within .lib-book-menu { opacity: 1; }
     }
     .lib-shelf { transition: border-color 0.12s, box-shadow 0.12s; }
-    body.lib-dragging .lib-shelf { border-style: dashed; border-color: #57534e; }
-    .lib-shelf.is-drop-target {
-      border: 1px solid #fbbf24 !important;
-      box-shadow: inset 0 10px 18px rgba(0, 0, 0, 0.5), 0 0 0 3px rgba(251, 191, 36, 0.35);
-    }
-    .lib-dropbar {
-      position: fixed;
-      left: 50%;
-      bottom: 18px;
-      z-index: 40;
-      display: none;
-      gap: 12px;
-      transform: translateX(-50%);
-    }
-    body.lib-dragging .lib-dropbar { display: flex; }
-    .lib-drop-zone {
-      min-width: 200px;
-      padding: 14px 18px;
-      border: 2px dashed #64748b;
-      border-radius: 12px;
-      background: rgba(15, 23, 42, 0.95);
-      color: #e2e8f0;
-      font-size: 13px;
-      line-height: 1.5;
-      text-align: center;
-      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
-    }
-    .lib-drop-zone.is-drop-target { border-color: #fbbf24; color: #fde68a; background: rgba(69, 26, 3, 0.95); }
     .lib-menu {
       position: fixed;
       z-index: 50;
@@ -1992,8 +1962,6 @@
     .lib-menu-note { padding: 8px 10px; font-size: 12.5px; color: #94a3b8; }
 
     @media (max-width: 640px) {
-      .lib-dropbar { left: 12px; right: 12px; transform: none; }
-      .lib-drop-zone { min-width: 0; flex: 1; }
       .lib-cases { grid-template-columns: 1fr; }
       .lib-rule { margin-left: 0; width: 100%; }
     }
@@ -2054,12 +2022,6 @@
       <nav id="libIndex" class="lib-index" aria-label="50音の仕切り"></nav>
       <div id="libBody">
         <div class="lib-empty">本棚を準備しています...</div>
-      </div>
-
-      <!-- ドラッグ中だけ出る置き場所 -->
-      <div id="libDropBar" class="lib-dropbar" aria-hidden="true">
-        <div class="lib-drop-zone" data-drop="new">＋ ここに置くと<br>新しい棚を作って移す</div>
-        <div class="lib-drop-zone" data-drop="internal">🏢 ここに置くと<br>社内の棚へ戻す</div>
       </div>
 
       <!-- 右クリック／⋯ボタンのメニュー -->
@@ -4075,7 +4037,6 @@
       suppressPush: false,
       shelfList: [],         // 移動先の棚（セラー）一覧
       saving: new Set(),     // タイトル保存中の本
-      dragId: null,
       menuDocId: null,
       savedShelves: []       // Firestoreに保存した棚（本が無い棚も残すため）
     };
@@ -4331,7 +4292,6 @@
 
         sortedShelves.forEach((shelf) => {
           const shelfEl = libEl("div", "lib-shelf");
-          libAttachDropTarget(shelfEl, shelf);
           const plate = libEl("div", "lib-plate");
           plate.appendChild(libEl("span", "lib-plate-name", shelf.name));
           if (shelf.yomi && shelf.yomi !== shelf.name) {
@@ -4357,9 +4317,8 @@
               const spine = libEl("div", "lib-book");
               spine.tabIndex = 0;
               spine.setAttribute("role", "button");
-              spine.draggable = !libState.saving.has(book.id);
               spine.dataset.docId = book.id;
-              spine.title = book.title + "\n（ドラッグで別の棚へ／右クリックでメニュー）";
+              spine.title = book.title + "\n（右クリックまたは⋯でメニュー）";
               spine.setAttribute("aria-label", book.title);
               spine.style.setProperty("--book-hue", String(shelf.hue));
               spine.style.setProperty("--book-height", (156 + (libHash(book.id) % 24)) + "px");
@@ -4404,26 +4363,11 @@
                 const y = event.clientY || r.top;
                 openLibMenu(book.id, x, y);
               });
-              spine.addEventListener("dragstart", (event) => {
-                libCloseMenu();
-                libState.dragId = book.id;
-                event.dataTransfer.effectAllowed = "move";
-                event.dataTransfer.setData("text/plain", book.id);
-                spine.classList.add("is-dragging");
-                document.body.classList.add("lib-dragging");
-              });
-              spine.addEventListener("dragend", () => {
-                libState.dragId = null;
-                spine.classList.remove("is-dragging");
-                document.body.classList.remove("lib-dragging");
-                document.querySelectorAll(".is-drop-target")
-                  .forEach((el) => el.classList.remove("is-drop-target"));
-              });
               row.appendChild(spine);
             });
           if (shelf.books.length === 0) {
             row.appendChild(libEl("div", "lib-books-empty",
-              "まだ本がありません。ここに本をドラッグするか、本の「⋯」から移してください"));
+              "まだ本がありません。本の「⋯」または右クリックから移せます"));
           }
           shelfEl.appendChild(row);
           cases.appendChild(shelfEl);
@@ -4659,28 +4603,6 @@
       if (next && next !== doc.title) libSetTitle(docId, next, "タイトルを変更しました");
     }
 
-    function libAttachDropTarget(el, shelf) {
-      el.addEventListener("dragover", (event) => {
-        if (!libState.dragId) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        el.classList.add("is-drop-target");
-      });
-      el.addEventListener("dragleave", (event) => {
-        if (!el.contains(event.relatedTarget)) el.classList.remove("is-drop-target");
-      });
-      el.addEventListener("drop", (event) => {
-        event.preventDefault();
-        el.classList.remove("is-drop-target");
-        const docId = libState.dragId || event.dataTransfer.getData("text/plain");
-        libState.dragId = null;
-        document.body.classList.remove("lib-dragging");
-        if (!docId) return;
-        if (shelf === "new") libAskNewShelf(docId);
-        else moveBookTo(docId, shelf);
-      });
-    }
-
     // ---------- 右クリック／⋯ボタンのメニュー ----------
     const libMenuEl = document.getElementById("libMenu");
 
@@ -4779,10 +4701,6 @@
     window.addEventListener("scroll", () => {
       if (!libMenuEl.hidden && !libMenuEl.contains(document.activeElement)) libCloseMenu();
     }, { passive: true });
-
-    document.querySelectorAll("#libDropBar .lib-drop-zone").forEach((zone) => {
-      libAttachDropTarget(zone, zone.dataset.drop === "new" ? "new" : { internal: true });
-    });
 
     function showView(view) {
       libState.view = view;
