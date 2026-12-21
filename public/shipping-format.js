@@ -77,13 +77,33 @@ async function registerShukka(orderNos) {
   }
 }
 // 冷凍の件数をチェックリストに出す（settings/frozen_shipments に 日付 → 冷凍の受注番号 を貯める。同じ注文を何回出力しても1件）
-async function registerFrozen(orderNos) {
-  const d = new Date(), date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+async function registerFrozen(orderNos, date) {
+  const d = new Date();
+  date = date || `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const day = { at: new Date().toISOString() };
   const nos = [...new Set(orderNos)].filter(Boolean);
   if (nos.length) day.orders = arrayUnion(...nos);
-  try { await setDoc(doc(db, 'settings', 'frozen_shipments'), { [date]: day }, { merge: true }); }
-  catch (e) { console.warn(e); toast('チェックリストの冷凍件数を更新できませんでした'); }
+  try { await setDoc(doc(db, 'settings', 'frozen_shipments'), { [date]: day }, { merge: true }); return true; }
+  catch (e) { console.warn(e); toast('チェックリストの冷凍件数を更新できませんでした'); return false; }
+}
+// 発行済みCSV（B2・e飛伝）の冷凍の送り状を、チェックリストの冷凍件数に足す（あとから冷凍で作り直した送り状も入る）
+//   受注番号は、読み込んである受注CSVの番号に合わせる（送り状CSVを出したときの記録と二重に数えないため）
+async function registerFrozenFromIssued(rows) {
+  const frozen = rows.filter(r => r.frozen);
+  if (!frozen.length) return 0;
+  const orderNos = new Set();
+  try { getAllOrderRows().forEach(r => { const n = cleanOrderNoNormalized(r[COL.ORDER]); if (n) orderNos.add(n); }); } catch (e) { /* 受注CSVなし */ }
+  const byDate = new Map();
+  frozen.forEach(r => {
+    const cands = [r.orderNo, r.managementNo, ...(r.texts || []).map(t => ShipKeys.segOrderNo(t))].map(cleanOrderNoNormalized).filter(Boolean);
+    const no = cands.find(c => orderNos.has(c)) || cands[0] || ('TRK' + r.tracking);
+    const date = r.date || rbYmd();
+    if (!byDate.has(date)) byDate.set(date, []);
+    byDate.get(date).push(no);
+  });
+  let n = 0;
+  for (const [date, nos] of byDate) if (await registerFrozen(nos, date)) n += new Set(nos).size;
+  return n;
 }
 const URL_CREATE_SHIPMENT = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiCreateZaicoShipment";
 const URL_LIST_ZAICO_INVENTORIES = "https://asia-northeast1-souko-2de57.cloudfunctions.net/apiListZaicoInventories";
@@ -5626,10 +5646,12 @@ async function issuedSave(files){
     todo.forEach(x => { saved[x.id] = [shipSig(x.data), nowSec]; });
     cx.forEach(id => { saved['cx:' + id] = ['1', nowSec]; });
     shipSavedStore(saved);
+    const frozenN = await registerFrozenFromIssued(Object.values(all));
     const y = list.filter(x => x.data.carrier === 'yamato').length;
     box.innerHTML = (errors.length ? `<p style="color:#c0392b">${errors.map(escapeHtml).join('<br>')}</p>` : '')
       + `<p style="font-weight:700;color:#1e8e4f">✓ ${list.length}件（ヤマト ${y}・佐川 ${list.length - y}）を確認しました：新しく保存 ${todo.length}件${list.length - todo.length ? `・保存済みのためそのまま ${list.length - todo.length}件` : ''}</p>`
-      + (cx.length ? `<p style="font-weight:700;color:#b9770e">e飛伝で削除された送り状 ${cx.length}件を、取り消し済みにしました（出荷通知・紐づけに使いません）</p>` : '');
+      + (cx.length ? `<p style="font-weight:700;color:#b9770e">e飛伝で削除された送り状 ${cx.length}件を、取り消し済みにしました（出荷通知・紐づけに使いません）</p>` : '')
+      + (frozenN ? `<p style="font-weight:700;color:#2874a6">❄️ 冷凍の送り状 ${frozenN}件を、チェックリストの冷凍件数に反映しました</p>` : '');
     toast(`発行済みデータを保存しました（新しく ${todo.length}件）`);
   } catch (e) {
     box.innerHTML = `<p style="color:#c0392b;font-weight:700">保存できませんでした：${escapeHtml(e.message)}（Firestoreのルールで shipments の読み書きを許可してください）</p>`;
