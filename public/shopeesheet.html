@@ -809,8 +809,15 @@ function lookupCode(){
   return false;
 }
 
-// 配送業者名をそろえる（「佐川」「佐川急便株式会社」「sagawa」などは「佐川急便」で書き込む）
-const normCarrier = v => { const t = String(v || '').trim(); return /^(佐川|さがわ|サガワ|sagawa)/i.test(t) ? '佐川急便' : t; };
+// 配送業者名をそろえる
+//  「佐川」「佐川急便株式会社」「sagawa」など → 「佐川急便」
+//  「ヤマト」「ヤマト運輸株式会社」「クロネコ」「yamato」など → 「ヤマト運輸」
+const normCarrier = v => {
+  const t = String(v || '').trim();
+  if (/^(佐川|さがわ|サガワ|sagawa)/i.test(t)) return '佐川急便';
+  if (/^(ヤマト|やまと|ﾔﾏﾄ|yamato|クロネコ|くろねこ|黒猫)/i.test(t)) return 'ヤマト運輸';
+  return t;
+};
 
 function fillLists(){
   buildCodeMap();
@@ -818,7 +825,7 @@ function fillLists(){
   $('dlNames').innerHTML = [...names].map(n => '<option value="'+esc(n)+'">').join('');
   const staff = new Set(D.inbound.map(b => b.staff).filter(Boolean));
   $('dlStaff').innerHTML = [...staff].map(n => '<option value="'+esc(n)+'">').join('');
-  const car = new Set(['佐川急便', ...[...D.carriers, ...D.orders.map(o => o.carrier)].map(normCarrier)].filter(Boolean));
+  const car = new Set(['佐川急便', 'ヤマト運輸', ...[...D.carriers, ...D.orders.map(o => o.carrier)].map(normCarrier)].filter(Boolean));
   $('dlCarriers').innerHTML = [...car].map(n => '<option value="'+esc(n)+'">').join('');
   const dests = new Set(['Shopee', 'Lazada', 'Amazon', 'サンプル', '返品・破損', ...MAN.map(m => m.dest)].filter(Boolean));
   $('dlManDest').innerHTML = [...dests].map(n => '<option value="'+esc(n)+'">').join('');
@@ -1014,7 +1021,7 @@ async function printLabels(rows, kind = 'label'){
 }
 
 /* =========================================================
-   国内倉庫（モールの仕分けセンター）あての送り状データ（佐川・ヤマト）
+   国内倉庫（モールの仕分けセンター）あての送り状データ（佐川急便・ヤマト運輸）
    - 送り先はここに足していく。クーパンの宛先が分かったら zip などを入れれば使えるようになる
    - 依頼主（倉庫側）やお客様コードは Firestore の settings/domestic_ship_from に保存（どのPCでも同じ）
    ========================================================= */
@@ -1069,8 +1076,8 @@ async function openDomestic(rows){
       '<label><input type="radio" name="dest" value="'+k+'"'+(k === destKey && destReady(d) ? ' checked' : '')+(destReady(d) ? '' : ' disabled')+'>'+esc(d.label)+(destReady(d) ? '' : '（宛先未登録）')+'</label>').join('') + '</div>' +
     '<div class="dest" id="domDestView"></div>' +
     '<p class="gl">配送会社</p><div class="seg">' +
-      '<label><input type="radio" name="carrier" value="sagawa"'+(carrier === 'sagawa' ? ' checked' : '')+'>佐川（e飛伝）</label>' +
-      '<label><input type="radio" name="carrier" value="yamato"'+(carrier === 'yamato' ? ' checked' : '')+'>ヤマト（B2クラウド）</label></div>' +
+      '<label><input type="radio" name="carrier" value="sagawa"'+(carrier === 'sagawa' ? ' checked' : '')+'>佐川急便（e飛伝）</label>' +
+      '<label><input type="radio" name="carrier" value="yamato"'+(carrier === 'yamato' ? ' checked' : '')+'>ヤマト運輸（B2クラウド）</label></div>' +
     '<div class="two"><label>個口数<select name="boxes">' + Array.from({ length:30 }, (_, i) => '<option value="'+(i+1)+'">'+(i+1)+'個口</option>').join('') + '</select></label>' +
     '<label>出荷日<input name="shipDate" type="date" value="'+today()+'"></label></div>' +
     '<label>品名<input name="item" autocomplete="off" maxlength="16"></label>' +
@@ -1080,9 +1087,9 @@ async function openDomestic(rows){
       '<div class="two"><label>郵便番号<input name="zip" value="'+v('zip')+'" autocomplete="off" inputmode="numeric"></label>' +
       '<label>建物名など<input name="addr2" value="'+v('addr2')+'" autocomplete="off"></label></div>' +
       '<label>住所<input name="addr1" value="'+v('addr1')+'" autocomplete="off"></label>' +
-      '<div class="two"><label>佐川 お客様コード<input name="sagawaCode" value="'+v('sagawaCode')+'" autocomplete="off" inputmode="numeric"></label>' +
-      '<label>ヤマト 請求先顧客コード<input name="yamatoCode" value="'+v('yamatoCode')+'" autocomplete="off" inputmode="numeric"></label></div>' +
-      '<div class="two"><label>ヤマト 運賃管理番号<input name="yamatoFare" value="'+esc(from.yamatoFare || '01')+'" autocomplete="off" inputmode="numeric"></label><span></span></div>' +
+      '<div class="two"><label>佐川急便 お客様コード<input name="sagawaCode" value="'+v('sagawaCode')+'" autocomplete="off" inputmode="numeric"></label>' +
+      '<label>ヤマト運輸 請求先顧客コード<input name="yamatoCode" value="'+v('yamatoCode')+'" autocomplete="off" inputmode="numeric"></label></div>' +
+      '<div class="two"><label>ヤマト運輸 運賃管理番号<input name="yamatoFare" value="'+esc(from.yamatoFare || '01')+'" autocomplete="off" inputmode="numeric"></label><span></span></div>' +
       '<p class="hint" style="margin-top:0">ここは全員共通で保存されます。</p>' +
     '</details>' +
     '<div class="acts"><button type="button" class="btn ghost" data-close>やめる</button><button class="btn primary" type="submit">CSVをダウンロード</button></div></form>',
@@ -1110,7 +1117,7 @@ async function openDomestic(rows){
       const lines = [{ ref: dest.code + '-' + stamp, item2: '注文' + ids.length + '件', note: '注文' + ids.length + '件・' + boxes + '個口', pieces: boxes }];
       const table = carrierK === 'yamato' ? yamatoB2Rows(dest, f, lines, day, item) : sagawaRows(dest, f, lines, day, item);
       downloadSjisCsv(table, (carrierK === 'yamato' ? 'yamato_' : 'sagawa_') + dest.code.toLowerCase() + '_' + stamp + '.csv');
-      toast((carrierK === 'yamato' ? 'ヤマト' : '佐川') + 'の送り状データを作りました（' + boxes + '個口）');
+      toast((carrierK === 'yamato' ? 'ヤマト運輸' : '佐川急便') + 'の送り状データを作りました（' + boxes + '個口）');
     }
   );
   const form = $('dlgBody').querySelector('form');
@@ -1127,7 +1134,7 @@ async function openDomestic(rows){
   showDest();
 }
 
-// ヤマト B2クラウド（外部データ取込 基本レイアウト）
+// ヤマト運輸 B2クラウド（外部データ取込 基本レイアウト）
 function yamatoB2Rows(dest, f, lines, day, item){
   const H = ['お客様管理番号','送り状種類','クール区分','伝票番号','出荷予定日','お届け予定日','配達時間帯','お届け先コード','お届け先電話番号','お届け先電話番号枝番',
     'お届け先郵便番号','お届け先住所','お届け先アパートマンション名','お届け先会社・部門１','お届け先会社・部門２','お届け先名','お届け先名(ｶﾅ)','敬称','ご依頼主コード','ご依頼主電話番号',
