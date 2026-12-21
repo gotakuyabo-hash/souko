@@ -80,6 +80,10 @@ main{ padding:12px 12px 140px; }
 .us-qty b{ font-size:34px; line-height:1; }
 .us-qty.many{ background:var(--ng); color:#fff; }
 .us-qty small{ font-size:12px; font-weight:400; }
+.us-caution{ background:#fdeeee; border:2px solid var(--ng); border-radius:8px; padding:8px 10px; font-size:15px; font-weight:700; color:var(--ng); margin-top:6px; }
+.us-caution.info{ background:#e8f2fa; border-color:#1f5f8b; color:#1f5f8b; font-size:18px; }
+.us-tile .tcau.info{ background:#e8f2fa; color:#1f5f8b; border-color:#1f5f8b; }
+.us-tile .tcau{ font-size:12px; font-weight:700; background:#fdeeee; color:var(--ng); border:1px solid var(--ng); border-radius:4px; padding:2px 4px; }
 .us-memo{ background:#fff3c4; border:2px solid var(--warn); border-radius:8px; padding:8px 10px; font-size:15px; font-weight:700; white-space:pre-wrap; margin-top:6px; word-break:break-all; }
 .us-tile .tc{ position:absolute; top:4px; left:4px; background:var(--accent); color:#fff; border-radius:4px; padding:0 6px; font-weight:700; font-size:12px; }
 .us-tile .tb{ font-size:11px; font-weight:700; color:#7a4d00; background:#fff8e8; border:1px solid var(--warn); border-radius:4px; padding:0 4px; width:max-content; }
@@ -121,6 +125,8 @@ main{ padding:12px 12px 140px; }
 <script src="zaico-cache.js"></script>
 <!-- 朝礼スクリーンセーバー（共通部品）：同じフォルダに morning-saver.js を置いてください -->
 <script src="morning-saver.js"></script>
+<!-- 取り違えやすい商品名の要確認チェック（共通部品）：同じフォルダに item-caution.js を置いてください -->
+<script src="item-caution.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getFirestore, collection, doc, getDoc, getDocs, setDoc, query, where, documentId, serverTimestamp, onSnapshot, deleteField, orderBy, limit } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -518,6 +524,7 @@ function usRender(){
             + '<div class="info"><div class="code"><b style="font-size:16px;color:var(--ink)">No.' + r.no + '</b>　' + esc(r.shop || '') + ' ' + spec + '</div>'
             + '<div class="us-qty' + (q >= 2 ? ' many' : '') + '">数量 <b>' + (q || 1) + '</b> 個' + (q >= 2 ? '　⚠ ' + q + '個入れる' : '') + (String(r.qty || '').trim() && String(r.qty).trim() !== String(q) ? '<small>（シート：' + esc(r.qty) + '）</small>' : '') + '</div>'
             + '<div class="title">' + esc(r.item || '（商品名なし）') + '</div>'
+            + (usCaution(r) ? '<div class="us-caution' + (usCaution(r).level === 'info' ? ' info' : '') + '">' + (usCaution(r).level === 'info' ? '👉 ' : '⚠ ') + '' + esc(usCaution(r).label) + '<br><span style="font-weight:400;color:var(--ink)">' + esc(usCaution(r).msg) + '</span></div>' : '')
             + '<div class="code">お届け先：<b style="color:var(--ink)">' + esc(r.name || '') + '</b>　' + (r.extra ? '<b style="color:#1f5f8b">📦 別便で届いた同梱の商品</b>　' : '') + (hasPkg(r) ? 'PKGID ' + esc(r.pkgId) + '　' : US.codeOf[r.no] ? 'バーコード ' + esc(US.codeOf[r.no]) + '<small>（' + esc(US.codeSrc[r.no] || '') + '）</small>　' : '<b style="color:var(--warn)">バーコード未登録</b> <button class="manual" data-us="zpick" data-no="' + r.no + '">zaicoの商品から選ぶ</button>（商品のバーコードを読んでも登録できます）　') + (r.arrivedAt ? '入荷 ' + esc(md(r.arrivedAt)) : '未入荷') + '</div>'
             + (f.storage && f.storage.active ? '<div class="us-note">📦 保管中' + (f.storage.memo ? '：' + esc(f.storage.memo) : '') + '</div>' : '')
             + (r.note ? '<div class="us-memo">📝 備考：' + esc(r.note) + '</div>' : '')
@@ -545,6 +552,7 @@ function usRender(){
         + (multi ? '<span class="tc">同じ商品 ' + t.rows.length + '注文</span>' : '')
         + '<span class="tq' + (!done && (multi ? manyN : qtyNum(r.qty) >= 2) ? ' many' : '') + '">' + tq + '</span>'
         + '<span class="tn">' + esc(r.item || '（商品名なし）') + '</span>'
+        + (usCaution(r) ? '<span class="tcau' + (usCaution(r).level === 'info' ? ' info' : '') + '">' + (usCaution(r).level === 'info' ? '👉 ' : '⚠ ') + '' + esc(usCaution(r).label) + '</span>' : '')
         + (multi
             ? (manyN ? '<span class="tnote">⚠ 2個以上入れる注文が ' + manyN + '件</span>' : '')
               + (notes.length ? '<span class="tnote">📝 備考あり ' + notes.length + '件（箱を開くと見えます）</span>' : '')
@@ -615,7 +623,16 @@ $('list').addEventListener('click', async e => {
   }
   if (act === 'in') { b.disabled = true; if (!(await usPutIn(no))) b.disabled = false; }
 });
+// 取り違えやすい商品名（カバー／本体など）。ルールは item-caution.js
+const usCaution = r => (window.ItemCaution && r) ? window.ItemCaution.check(r.item) : null;
 async function usPutIn(no, note){
+  const cau = usCaution(US.rows[no]);
+  if (cau && cau.level === 'warn') {
+    beep(false);
+    const ok = confirm('⚠ No.' + no + '　' + cau.label + '\n\n' + (US.rows[no].item || '') + '\n\n' + cau.msg + '\n\n確かめて、注文どおりの物を入れましたか？');
+    keepFocus();
+    if (!ok) { flash(false, 'No.' + no + 'はまだ入れていません', '中身を確かめてから、もう一度読んでください', 1800); return false; }
+  }
   if (!(await usSetPack(no, true))) return false;
   note = note ? note + '\n' : '';
   if (!US.rows[no].arrivedAt) usArriveBg(no);
