@@ -7,7 +7,8 @@
    使っているアプリ：まとまるくん・cloudfanding（コックピットと同じ読み方）
      <script src="issued-csv.js"></script>
      const r = await IssuedCsv.readFile(file);
-     // r.rows   : [{ carrier:'yamato'|'sagawa', tracking, date:'YYYY-MM-DD', name, orderNo, type, texts:[品名・記事], file }]
+     // r.rows   : [{ carrier:'yamato'|'sagawa', tracking, date:'YYYY-MM-DD', name, orderNo, type, cool, frozen, texts:[品名・記事], file }]
+     //            cool：クール区分の値そのまま／frozen：冷凍なら true（ヤマト 1・佐川 003・「冷凍」の文字）
      // r.deleted: [{ carrier, tracking, date }]
      // r.error  : 読めなかったときの理由
    ============================================================= */
@@ -40,6 +41,14 @@
     m = t.match(/^(\d{4})(\d{2})(\d{2})$/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
     return '';
   }
+  // クール区分が冷凍か（ヤマトB2：0通常・1冷凍・2冷蔵／佐川e飛伝：001通常・002冷蔵・003冷凍）
+  function isFrozenCool(v, carrier){
+    const t = String(v == null ? '' : v).normalize('NFKC').trim();
+    if (!t) return false;
+    if (/冷凍/.test(t)) return true;
+    if (/冷蔵|通常|常温/.test(t)) return false;
+    return carrier === 'sagawa' ? /^0*3$/.test(t) && t.length === 3 : t === '1';
+  }
   // コックピットと同じ読み方（見出しありは見出しの名前で列を探す・見出しなしはヤマトB2の発行済み）
   function issuedRowsFromCsv(rows, fileName){
     const out = [], deleted = [], clean = v => String(v == null ? '' : v).trim();
@@ -52,7 +61,7 @@
       const cName = head.findIndex(h => /^お届け先名(称)?[1１]?$/.test(h) || /^お届け先名称[1１]/.test(h));
       const cTel = head.findIndex(h => /^お届け先電話番号/.test(h));
       const cZip = head.findIndex(h => /^お届け先郵便番号/.test(h));
-      const cOrder = find(/お客様管理番号/), cType = find(/送り状種類/), cDel = find(/^削除区分$/);   // e飛伝で削除した送り状は保存しない
+      const cOrder = find(/お客様管理番号/), cType = find(/送り状種類/), cDel = find(/^削除区分$/), cCool = find(/クール/);   // e飛伝で削除した送り状は保存しない
       const cTexts = head.map((h, i) => /品名|記事/.test(h) ? i : -1).filter(i => i >= 0);
       const cItem2 = head.findIndex(h => /^品名\s*[2２]$/.test(String(h).normalize('NFKC').replace(/[\u3000 ]/g, '')));
       const cItem3 = head.findIndex(h => /^品名\s*[3３]$/.test(String(h).normalize('NFKC').replace(/[\u3000 ]/g, '')));
@@ -74,13 +83,15 @@
         const orderNo = itemOrderNo || managementNo;
         out.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '', name: cName >= 0 ? clean(r[cName]) : '',
           tel:cTel >= 0 ? clean(r[cTel]) : '', zip:cZip >= 0 ? clean(r[cZip]) : '',
-          orderNo, managementNo, fixedNo, type: cType >= 0 ? clean(r[cType]) : '', texts, file:fileName });
+          orderNo, managementNo, fixedNo, type: cType >= 0 ? clean(r[cType]) : '',
+          cool: cCool >= 0 ? clean(r[cCool]) : '', frozen: cCool >= 0 && isFrozenCool(r[cCool], sagawa ? 'sagawa' : 'yamato'), texts, file:fileName });
       });
     } else {
       rows.forEach(r => {
         const trk = clean(r[3]).replace(/[^0-9]/g, ''); if (!/^\d{10,12}$/.test(trk)) return;
         const orderNo = clean(r[32]) || clean(r[0]);
         out.push({ carrier:'yamato', tracking:trk, date:issuedDate(r[4]), name:clean(r[15]), orderNo, type:clean(r[1]),
+          cool:clean(r[2]), frozen:isFrozenCool(r[2], 'yamato'),   // ヤマトB2の発行済み：3列目がクール区分
           texts:[26,27,28,29,30,31,32].map(i => clean(r[i])).filter(Boolean), file:fileName });
       });
     }
@@ -90,5 +101,5 @@
   async function readFile(file) {
     return issuedRowsFromCsv(issuedParseCsv(await issuedReadText(file)), file.name);
   }
-  global.IssuedCsv = { readText: issuedReadText, parse: issuedParseCsv, date: issuedDate, fromRows: issuedRowsFromCsv, readFile, VERSION: 1 };
+  global.IssuedCsv = { readText: issuedReadText, parse: issuedParseCsv, date: issuedDate, fromRows: issuedRowsFromCsv, readFile, isFrozenCool, VERSION: 2 };
 })(window);
