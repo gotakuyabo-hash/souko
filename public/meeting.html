@@ -1816,6 +1816,53 @@
       border-radius: 12px;
       line-height: 1.8;
     }
+    /* --- 棚の作成・削除 --- */
+    .lib-new-shelf {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 8px;
+      border: 1px solid #b45309;
+      background: #78350f;
+      color: #fef3c7;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .lib-new-shelf:hover { background: #92400e; }
+    .lib-shelf-delete {
+      flex: 0 0 auto;
+      width: 28px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      box-shadow: none;
+    }
+    .lib-shelf-delete:hover, .lib-shelf-delete:focus-visible {
+      border-color: #7f1d1d;
+      background: #450a0a;
+      outline: none;
+    }
+    @media (hover: hover) {
+      .lib-shelf-delete { opacity: 0; }
+      .lib-shelf:hover .lib-shelf-delete,
+      .lib-shelf-delete:focus-visible { opacity: 1; }
+    }
+    .lib-books-empty {
+      align-self: center;
+      margin: 0 auto 24px;
+      padding: 0 10px;
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: #78716c;
+      text-align: center;
+    }
+
     /* --- 本の移動（ドラッグ・メニュー） --- */
     .lib-book { user-select: none; -webkit-user-select: none; }
     .lib-book[draggable="true"] { cursor: grab; }
@@ -2002,6 +2049,7 @@
           <span>タイトルの付け方：<code>【セラー名｜よみ】内容（日付）</code></span>
           <button id="libCopyRule" type="button">ひな形をコピー</button>
         </div>
+        <button id="libNewShelf" type="button" class="lib-new-shelf">＋ 新しい棚</button>
       </div>
       <nav id="libIndex" class="lib-index" aria-label="50音の仕切り"></nav>
       <div id="libBody">
@@ -4028,7 +4076,8 @@
       shelfList: [],         // 移動先の棚（セラー）一覧
       saving: new Set(),     // タイトル保存中の本
       dragId: null,
-      menuDocId: null
+      menuDocId: null,
+      savedShelves: []       // Firestoreに保存した棚（本が無い棚も残すため）
     };
 
     function libEl(tag, className, text) {
@@ -4045,6 +4094,11 @@
         h = (h * 31 + s.charCodeAt(i)) >>> 0;
       }
       return h;
+    }
+
+    // 「柏原様」「柏原」「柏原 さん」を同じ棚として扱うためのキー
+    function libGroupKey(name) {
+      return String(name || "").replace(/\s+/g, "").replace(/(様|さま|さん)$/, "");
     }
 
     // よみの1文字目 → 50音の行（あ・か・さ…）
@@ -4094,7 +4148,7 @@
       if (m) {
         const seller = m[1].trim();
         const yomi = (m[2] || "").trim() || seller;   // よみが無いときはセラー名で判定
-        const groupKey = seller.replace(/\s+/g, "").replace(/(様|さま|さん)$/, "");
+        const groupKey = libGroupKey(seller);
         return {
           id: doc.id,
           title,
@@ -4185,6 +4239,24 @@
         shelves.get(book.shelfKey).books.push(book);
       });
 
+      // 作っておいた棚（本がまだ無い棚もここで並べる）
+      const bookShelfKeys = new Set(parsed.map((b) => b.shelfKey));
+      (libState.savedShelves || []).forEach((saved) => {
+        const key = "s:" + libGroupKey(saved.name);
+        const yomi = saved.yomi || yomiByGroup.get(libGroupKey(saved.name)) || "";
+        if (bookShelfKeys.has(key)) return;            // 本がある棚は上で並べ済み
+        if (query && !saved.name.toLocaleLowerCase().includes(query) &&
+            !yomi.toLocaleLowerCase().includes(query)) return;
+        const gyou = libGyouOf(yomi || saved.name);
+        if (!byGyou.has(gyou)) byGyou.set(gyou, new Map());
+        byGyou.get(gyou).set(key, {
+          key, internal: false, name: saved.name, yomi,
+          sortYomi: yomi || saved.name,
+          hue: libHash(libGroupKey(saved.name)) % 360,
+          books: []
+        });
+      });
+
       // 50音の仕切り（インデックス）
       libraryEls.index.replaceChildren();
       LIB_GYOU.forEach((g) => {
@@ -4213,12 +4285,22 @@
           gyou: b.gyou, sortYomi: b.sortYomi, internal: false
         });
       });
+      (libState.savedShelves || []).forEach((saved) => {
+        const key = "s:" + libGroupKey(saved.name);
+        if (allShelfKeys.has(key)) return;
+        allShelfKeys.add(key);
+        const yomi = saved.yomi || "";
+        libState.shelfList.push({
+          key, name: saved.name, yomi, gyou: libGyouOf(yomi || saved.name),
+          sortYomi: yomi || saved.name, internal: false
+        });
+      });
       const gyouOrder = LIB_GYOU.map((g) => g.key);
       libState.shelfList.sort((a, b) =>
         (gyouOrder.indexOf(a.gyou) - gyouOrder.indexOf(b.gyou)) ||
         a.sortYomi.localeCompare(b.sortYomi, "ja") || a.name.localeCompare(b.name, "ja"));
 
-      if (books.length === 0) {
+      if (byGyou.size === 0) {
         const empty = libEl("div", "lib-empty");
         empty.textContent = query
           ? "「" + elements.docSearch.value.trim() + "」に当てはまる議事録はありません"
@@ -4256,6 +4338,14 @@
             plate.appendChild(libEl("span", "lib-plate-yomi", shelf.yomi));
           }
           plate.appendChild(libEl("span", "lib-plate-count", shelf.books.length + "冊"));
+          if (!shelf.internal) {
+            const delBtn = libEl("button", "lib-shelf-delete", "🗑");
+            delBtn.type = "button";
+            delBtn.title = "この棚を削除";
+            delBtn.setAttribute("aria-label", "「" + shelf.name + "」の棚を削除");
+            delBtn.addEventListener("click", () => deleteShelf(shelf));
+            plate.appendChild(delBtn);
+          }
           shelfEl.appendChild(plate);
 
           const row = libEl("div", "lib-books");
@@ -4331,6 +4421,10 @@
               });
               row.appendChild(spine);
             });
+          if (shelf.books.length === 0) {
+            row.appendChild(libEl("div", "lib-books-empty",
+              "まだ本がありません。ここに本をドラッグするか、本の「⋯」から移してください"));
+          }
           shelfEl.appendChild(row);
           cases.appendChild(shelfEl);
         });
@@ -4414,9 +4508,7 @@
         showToast("セラー名に【 】や ｜ は使えません", "error");
         return;
       }
-      const same = libState.shelfList.find((s) =>
-        s.name.replace(/\s+/g, "").replace(/(様|さま|さん)$/, "") ===
-        name.replace(/\s+/g, "").replace(/(様|さま|さん)$/, ""));
+      const same = libState.shelfList.find((s) => libGroupKey(s.name) === libGroupKey(name));
       let yomi = same ? same.yomi : "";
       if (!yomi) {
         yomi = (window.prompt("「" + name + "」のよみを、ひらがなで入力してください（例：かしわばら）") || "").trim();
@@ -4427,6 +4519,138 @@
       }
       moveBookTo(docId, { name, yomi, internal: false });
     }
+
+    // ---------- 棚の作成・削除（棚の一覧はFirestoreの meeting_library/shelves に保存） ----------
+    const LIB_FIREBASE_CONFIG = {
+      apiKey: "AIzaSyAFeCMbCRN0Rj3dKnLu25Nw6f_M0RG_wg0",
+      authDomain: "souko-2de57.firebaseapp.com",
+      projectId: "souko-2de57",
+      storageBucket: "souko-2de57.firebasestorage.app"
+    };
+    const LIB_FB_VERSION = "10.12.2";
+    let libFirestorePromise = null;
+
+    function libFirestore() {
+      if (!libFirestorePromise) {
+        libFirestorePromise = (async () => {
+          const base = "https://www.gstatic.com/firebasejs/" + LIB_FB_VERSION + "/";
+          const appMod = await import(base + "firebase-app.js");
+          const fs = await import(base + "firebase-firestore.js");
+          const app = appMod.getApps().find((a) => a.name === "meeting-library") ||
+            appMod.initializeApp(LIB_FIREBASE_CONFIG, "meeting-library");
+          const db = fs.getFirestore(app);
+          return { fs, ref: fs.doc(db, "meeting_library", "shelves") };
+        })();
+        libFirestorePromise.catch(() => { libFirestorePromise = null; });
+      }
+      return libFirestorePromise;
+    }
+
+    async function libLoadSavedShelves() {
+      try {
+        const { fs, ref } = await libFirestore();
+        const snap = await fs.getDoc(ref);              // 読み取りは1回だけ
+        const list = snap.exists() && Array.isArray(snap.data().shelves) ? snap.data().shelves : [];
+        libState.savedShelves = list.filter((s) => s && s.name);
+        if (libState.view === "shelf") renderLibrary();
+      } catch (error) {
+        console.warn("棚の一覧を読み込めませんでした", error);
+      }
+    }
+
+    async function createShelf() {
+      const name = (window.prompt("新しい棚のセラー名を入力してください（例：柏原様）") || "").trim();
+      if (!name) return;
+      if (/[【】｜|]/.test(name)) {
+        showToast("セラー名に【 】や ｜ は使えません", "error");
+        return;
+      }
+      if (libState.shelfList.some((s) => libGroupKey(s.name) === libGroupKey(name))) {
+        showToast("「" + name + "」の棚はもうあります", "error");
+        return;
+      }
+      const yomi = (window.prompt("「" + name + "」のよみを、ひらがなで入力してください（例：かしわばら）") || "").trim();
+      if (/[【】｜|]/.test(yomi)) {
+        showToast("よみに【 】や ｜ は使えません", "error");
+        return;
+      }
+      const entry = { name, yomi };
+      libState.savedShelves = libState.savedShelves.concat([entry]);
+      renderLibrary();
+      try {
+        const { fs, ref } = await libFirestore();
+        await fs.setDoc(ref, { shelves: fs.arrayUnion(entry) }, { merge: true });
+        showToast("「" + name + "」の棚を作りました", "success");
+        const target = document.getElementById("lib-gyou-" + libGyouOf(yomi || name));
+        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      } catch (error) {
+        console.error("棚の作成エラー:", error);
+        libState.savedShelves = libState.savedShelves.filter((s) => s !== entry);
+        renderLibrary();
+        showToast("棚を保存できませんでした。もう一度お試しください", "error");
+      }
+    }
+
+    async function deleteShelf(shelf) {
+      const books = (state.availableDocs || []).filter((d) => {
+        const b = libParseBook(d);
+        return b.shelfKey === shelf.key;
+      });
+      if (books.some((d) => libState.saving.has(d.id))) {
+        showToast("保存中の本があります。少し待ってからお試しください", "error");
+        return;
+      }
+      const message = books.length > 0
+        ? "「" + shelf.name + "」の棚を削除します。\n\n" +
+          "入っている " + books.length + " 冊は「社内」の棚へ戻ります（議事録そのものは消えません）。\n" +
+          "各議事録のタイトルから【" + shelf.name + "…】の部分を外します。\n\nよろしいですか？"
+        : "「" + shelf.name + "」の棚（本なし）を削除します。よろしいですか？";
+      if (!window.confirm(message)) return;
+
+      // 本を社内へ戻す（タイトル先頭の【…】を外す）
+      let failed = 0;
+      const jobs = books.map((d) => ({ id: d.id, oldTitle: d.title, newTitle: libStripPrefix(d.title) }));
+      jobs.forEach((j) => { libApplyTitle(j.id, j.newTitle); libState.saving.add(j.id); });
+      renderLibrary();
+      for (const j of jobs) {
+        try {
+          await libRenameDoc(j.id, j.newTitle);
+        } catch (error) {
+          console.error("棚の削除（タイトル変更）エラー:", error);
+          libApplyTitle(j.id, j.oldTitle);
+          failed++;
+        } finally {
+          libState.saving.delete(j.id);
+        }
+      }
+
+      // 保存してある棚の記録を消す（本を戻せなかったときは残す）
+      const groupKey = libGroupKey(shelf.name);
+      const savedEntries = libState.savedShelves.filter((s) => libGroupKey(s.name) === groupKey);
+      let savedError = false;
+      if (failed === 0 && savedEntries.length > 0) {
+        try {
+          const { fs, ref } = await libFirestore();
+          await fs.setDoc(ref, { shelves: fs.arrayRemove(...savedEntries) }, { merge: true });
+          libState.savedShelves = libState.savedShelves.filter((s) => !savedEntries.includes(s));
+        } catch (error) {
+          console.error("棚の記録の削除エラー:", error);
+          savedError = true;
+        }
+      }
+      renderLibrary();
+
+      if (failed > 0) {
+        showToast(failed + "冊を社内へ戻せなかったため、棚は残しました。もう一度お試しください", "error");
+      } else if (savedError) {
+        showToast("本は社内へ戻しましたが、空の棚の削除を保存できませんでした", "error");
+      } else {
+        showToast("「" + shelf.name + "」の棚を削除しました" +
+          (books.length ? "（" + books.length + "冊を社内へ）" : ""), "success");
+      }
+    }
+
+    document.getElementById("libNewShelf").addEventListener("click", createShelf);
 
     function libAskRename(docId) {
       const doc = state.availableDocs.find((d) => d.id === docId);
@@ -4661,6 +4885,7 @@
       showView("shelf");
     }
 
+    libLoadSavedShelves();
     loadDocList();
   </script>
 <!--portal-back-->
