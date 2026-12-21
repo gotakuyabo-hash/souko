@@ -2858,15 +2858,27 @@
             const f = await loadFirestore();
             const acc = getAccount();
             const now = Math.floor(Date.now() / 1000);
-            const batch = f.writeBatch(f.db);
-            roomIds.map(String).forEach(rid => {
-                const data = { account: acc, roomId: rid, handledAt: opts.reopen ? 0 : (opts.at || now), reopen: !!opts.reopen, auto: false, updatedAt: f.serverTimestamp() };
-                batch.set(f.doc(f.db, 'cw_handled', `${acc}_${rid}`), data);
-                batch.set(f.doc(f.collection(f.db, 'cw_handled_log')), { account: acc, roomId: rid, roomName: window.roomNameMap[rid] || '', action: opts.logAction || (opts.reopen ? 'reopen' : 'done'), at: f.serverTimestamp() });
-                handledMap[rid] = Object.assign({}, data, { updatedAt: null, _local: Date.now() });   // 画面にはすぐ反映
-            });
-            saveHandledCache();
-            await batch.commit();
+            // withManual=false：Firestoreのルールで manual 項目が通らなかった時の、以前と同じ書き込み
+            const write = async withManual => {
+                const batch = f.writeBatch(f.db);
+                roomIds.map(String).forEach(rid => {
+                    // manual：「✓ 対応済み」などを手で押した（送信で対応済みになった時は false）。渡辺さんに質問中でも確認待ちから外す目印
+                    const data = { account: acc, roomId: rid, handledAt: opts.reopen ? 0 : (opts.at || now), reopen: !!opts.reopen, auto: false, updatedAt: f.serverTimestamp() };
+                    if (withManual) data.manual = !opts.reopen && !opts.at;
+                    batch.set(f.doc(f.db, 'cw_handled', `${acc}_${rid}`), data);
+                    batch.set(f.doc(f.collection(f.db, 'cw_handled_log')), { account: acc, roomId: rid, roomName: window.roomNameMap[rid] || '', action: opts.logAction || (opts.reopen ? 'reopen' : 'done'), at: f.serverTimestamp() });
+                    handledMap[rid] = Object.assign({}, data, { manual: !opts.reopen && !opts.at, updatedAt: null, _local: Date.now() });   // 画面にはすぐ反映
+                });
+                saveHandledCache();
+                await batch.commit();
+            };
+            try {
+                await write(true);
+            } catch (e) {
+                if (!/permission|insufficient/i.test(String(e && (e.code || e.message)))) throw e;
+                console.warn('manual 項目つきの対応済み保存が通らなかったので、項目なしで保存し直します', e);
+                await write(false);
+            }
         }
 
         // 自社が返信済み・動きがメッセージ以外だったルームは自動で対応済みに（次回から取りに行かない）
@@ -3126,7 +3138,9 @@
                 const lu = d.lastUpdate || 0;
                 // 渡辺さんに質問中のルームは、セラー様に一次返信して自社の発言が最後でも「確認待ち」に出し続ける
                 const openQ = roomOpenQuestions(rid);
-                if (openQ.length && !reopen && (lu <= eff || d.lastMine || (d.lastMsgTime || 0) <= eff)) {
+                const lastAsked = openQ.reduce((m, q) => Math.max(m, Number(q.askedAt) || 0), 0);
+                const doneByHand = !!(h && h.manual && !reopen && Number(h.handledAt) >= lastAsked);   // 質問したあとで「対応済み」を押した
+                if (openQ.length && !doneByHand && !reopen && (lu <= eff || d.lastMine || (d.lastMsgTime || 0) <= eff)) {
                     out.push({ rid, d, reopen, eff, waitSince: openQ[0].askedAt || d.lastMsgTime || lu });
                     return;
                 }
@@ -3809,7 +3823,7 @@
                 if (q.status === 'answered') {
                     return `<div class="q-box q-answered"><b>👤 ${esc(q.answeredBy || '渡辺さん')}の回答（${esc(q.label || '')}）</b>\n${esc(q.answer || '')}<div class="text-xs opacity-75 mt-1">質問：${esc(q.question || '')}</div></div>`;
                 }
-                return `<div class="q-box q-open"><b>👤 渡辺さんに質問中（${esc(q.label || '')}・${esc(waitLabel(q.askedAt || 0).replace('待ち', '前'))}）</b>\n${esc(q.question || '')}</div>`;
+                return `<div class="q-box q-open"><b>👤 渡辺さんに質問中（${esc(q.label || '')}・${esc(waitLabel(q.askedAt || 0).replace('待ち', '前'))}）</b>\n${esc(q.question || '')}<div style="white-space:normal" class="mt-2"><button onclick="cancelQuestion(${Number(q.no) || 0}, '${safeId(rid)}')" class="btn btn-s btn-sub">✖️ 質問を取り下げる</button></div></div>`;
             }).join('');
         }
 
@@ -3890,11 +3904,17 @@
             }
         };
 
-        window.cancelQuestion = async function(no) {
+        window.cancelQuestion = async function(no, rid) {
             if (!no || !confirm('この質問を取り下げますか？\n（社内ルームに送ったメッセージは残ります）')) return;
             try {
                 await callApi("close_question", { no: no });
                 closeAllModals();
+                // 画面にはすぐ反映（確認待ちから外す）
+                Object.keys(roomsMeta).forEach(r => {
+                    const d = roomsMeta[r];
+                    if (d && d.questions && d.questions[String(no)]) { delete d.questions[String(no)]; if (currentMode === 'burst') updateTriageLine(r); }
+                    if (d && d.question && Number(d.question.no) === Number(no)) { d.question = null; if (currentMode === 'burst') updateTriageLine(r); }
+                });
                 showToast('質問を取り下げました');
             } catch (e) {
                 alert('取り下げに失敗しました：' + e.message);
@@ -3959,12 +3979,16 @@
         const TRIAGE_SUB_ORDER = ['kakunin', 'trouble', 'shopee', 'medicarry', 'order', 'ship', 'bill', 'system', 'other'];
         const TRIAGE_FIX_ORDER = TRIAGE_SUB_ORDER.filter(s => s !== 'kakunin');
         // 下書き（返信欄の本文）に「確認致します」が入っているか
-        const KAKUNIN_RE = /確認(致|いた)します/;
+        //   「確認致します」のほか、AIがよく使う同じ意味の言い回しも拾う（「ご確認ください」などお願いの文は拾わない）
+        const KAKUNIN_RE = /確認(致|いた)し(ます|まして)|確認させて(いただ|頂)|確認の(上|うえ)|確認(でき|出来)次第|お調べ(いた|致)します|調べて(参|まい)ります/;
         function roomDraftNeedsCheck(rid) {
             const prefix = `${getAccount()}_${safeId(rid)}_`;
             const now = Date.now();
+            // 相手の新しいメッセージより前に作った下書きは数えない（古い下書きで確認待ちに残り続けないように）
+            const lastAt = Number((roomsMeta[safeId(rid)] || {}).lastMsgTime || 0) * 1000;
             return Object.entries(loadDrafts()).some(([id, dr]) =>
-                String(id).startsWith(prefix) && dr && now - (dr.at || 0) <= DRAFT_KEEP_MS && KAKUNIN_RE.test(String(dr.text || '')));
+                String(id).startsWith(prefix) && dr && now - (dr.at || 0) <= DRAFT_KEEP_MS && (dr.at || 0) >= lastAt
+                && KAKUNIN_RE.test(String(dr.text || '')));
         }
         // 「確認待ち」に入れるルームか（渡辺さんに質問中、または下書きに「確認致します」がある）
         function isKakunin(rid) {
@@ -5052,6 +5076,10 @@
             if (ta) { ta.dataset.hadText = ''; ta.dataset.lastSaved = ''; ta.dataset.batchSendEligible = ''; }
             refreshKakunin([(window.messageStore[key] || {}).roomId]);
         }
+        // 要対応のカード全部について、確認待ちかどうかを表示に反映
+        function refreshAllKakunin() {
+            refreshKakunin(Array.from(document.querySelectorAll('#burstModeContainer .burst-card')).map(c => c.getAttribute('data-room-id')));
+        }
         // 下書きが変わったルームの仕分け（確認待ちかどうか）を表示に反映
         function refreshKakunin(rids) {
             if (currentMode !== 'burst' || typeof updateTriageLine !== 'function') return;
@@ -5162,10 +5190,12 @@
                 let changed = false;
                 const now = Date.now();
                 const deletions = [];
+                const remoteIds = new Set();
                 snap.forEach(docSnap => {
                     const remote = docSnap.data() || {};
                     const id = String(remote.draftId || '');
                     if (!id) return;
+                    remoteIds.add(id);
                     const remoteAt = Number(remote.localAt || 0);
                     if (!remoteAt || now - remoteAt > DRAFT_KEEP_MS) {
                         deletions.push(f.deleteDoc(docSnap.ref));
@@ -5186,7 +5216,13 @@
                     }
                 });
                 if (deletions.length) await Promise.all(deletions);
-                if (changed) saveDrafts(d);
+                // ほかの端末で送信・削除した下書きは、この端末からも消す
+                //   （保存したばかりでまだFirestoreに届いていない分は残す）
+                const prefix = `${account}_`;
+                Object.keys(d).forEach(id => {
+                    if (id.startsWith(prefix) && !remoteIds.has(id) && now - Number((d[id] || {}).at || 0) > 2 * 60 * 1000) { delete d[id]; changed = true; }
+                });
+                if (changed) { saveDrafts(d); refreshAllKakunin(); }
               }
                 const d = loadDrafts();
                 // 読み込みを待つ間に画面が変わっていることがあるので、今出ている返信欄を探し直す
