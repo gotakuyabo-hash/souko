@@ -7,6 +7,9 @@
    朝礼の左上には、ごみの日・ダンボール回収を小さく出す。収集日の決まりは checklist.html の
    GARBAGE_SCHEDULE などをそのまま読んで使う（収集日を直すのは checklist.html だけでよい）。
 
+   見出しの行（題名と時計のあいだ）には、時間割の「今やること」と「次」を出す（平日9:00〜18:00だけ）。
+   時間割は checklist.html の JIKAN_TIMETABLE・JIKAN_CHECKS をそのまま読んで使う（直すのは checklist.html だけでよい）。
+
    ・タップ／クリック／キー入力（バーコードスキャナ含む） → すぐ消える
    ・マウスを動かしただけでは消えない（表示していないときは、1分の数え直しになる）
    ・消すときに入力を止めないので、スキャンした1回目はそのまま元の画面の入力になる
@@ -29,13 +32,15 @@
   const MORNING_GAS_URL = 'https://script.google.com/macros/s/AKfycbxOQvHX9uYfXwoF2g_aNwVxLwYn3yQTadHR-ZNkBtmtsnvnlv5QLVWkje_yjknCiHen3w/exec';
   const REFRESH_MS = 10 * 60 * 1000;   // 朝礼データを読み直す間隔（表示する直前に、これより古ければ読み直す）
 
+  const CHECK_MIN = 5;   // キャンセル確認を黄色で出す分数
+
   const S = {
     idleMs: 60000, canShow: () => true,
     date: '', data: null, loadedAt: 0, loading: null,
     timer: null, shown: false, root: null, body: null, clock: null, clockTimer: null,
     lastMove: null, notes: [], garbage: null, garbageDate: '', garbageLoading: null,
     reqs: null, reqsAt: 0, reqEl: null,
-    ship: null, shipDate: '', shipEl: null, barEl: null, manual: false
+    ship: null, shipDate: '', shipEl: null, barEl: null, nowEl: null, jikan: null, manual: false
   };
 
   const todayJST = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
@@ -202,6 +207,7 @@
         const res = await fetch('checklist.html', { cache: 'no-cache' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const src = await res.text();
+        loadJikan(src);
         const pick = re => { const m = src.match(re); if (!m) throw new Error('ごみの日の決まりが見つかりません'); return m[0]; };
         const code = [
           pick(/const GARBAGE_SCHEDULE = \{[\s\S]*?\n\};/),
@@ -224,6 +230,14 @@
       return S.garbage;
     })();
     return S.garbageLoading;
+  }
+  // 時間割（ごみの日と同じく checklist.html から読む。見つからなければ帯を出さないだけ）
+  function loadJikan(src) {
+    try {
+      const code = [/const JIKAN_TIMETABLE = \[[\s\S]*?\n\];/, /const JIKAN_CHECKS = \[[\s\S]*?\n\];/, /const JIKAN_WORK_DAYS = \[[^\]]*\];/]
+        .map(re => { const m = src.match(re); if (!m) throw new Error('時間割が見つかりません'); return m[0]; }).join('\n');
+      S.jikan = new Function(code + '\nreturn { table: JIKAN_TIMETABLE, checks: JIKAN_CHECKS, days: JIKAN_WORK_DAYS };')();
+    } catch (e) { console.warn('morning-saver jikan', e); S.jikan = null; }
   }
   function addDay(ymd, n) {
     const [y, m, d] = ymd.split('-').map(Number);
@@ -348,8 +362,15 @@
   padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 #morningSaver.on{opacity:1;pointer-events:auto}
 #morningSaver .ms-head{display:flex;align-items:baseline;gap:14px;padding:16px 26px 10px;border-bottom:1px solid rgba(255,255,255,.15);flex:none}
-#morningSaver .ms-title{font-size:24px;font-weight:800;flex:1}
-#morningSaver .ms-date{font-size:16px;color:#a9bccb}
+#morningSaver .ms-title{font-size:24px;font-weight:800;flex:none}
+#morningSaver .ms-now{flex:0 1 auto;min-width:0;display:flex;align-items:baseline;gap:10px;padding:3px 16px;border-radius:10px;border:2px solid #4fa3d1;background:rgba(79,163,209,.16);white-space:nowrap;overflow:hidden}
+#morningSaver .ms-now[hidden]{display:none}
+#morningSaver .ms-now-main{font-size:22px;font-weight:800;flex:none}
+#morningSaver .ms-now-left{font-size:17px;font-weight:700;color:#a9d4f0;flex:none;font-variant-numeric:tabular-nums}
+#morningSaver .ms-now-next{font-size:15px;color:#c7d3dc;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#morningSaver .ms-now.is-check{border-color:#f4c842;background:#f4c842;color:#10202c}
+#morningSaver .ms-now.is-check .ms-now-left,#morningSaver .ms-now.is-check .ms-now-next{color:#10202c}
+#morningSaver .ms-date{font-size:16px;color:#a9bccb;margin-left:auto;flex:none}
 #morningSaver .ms-clock{font-size:34px;font-weight:800;letter-spacing:1px;font-variant-numeric:tabular-nums}
 #morningSaver .ms-bar{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 28px;padding:10px 26px;border-bottom:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.04)}
 #morningSaver .ms-reqs{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}
@@ -407,7 +428,15 @@
 #morningSaver .ms-note-meta{font-size:calc(13px*var(--ns));color:#c7d3dc;margin-top:2px}
 #morningSaver .ms-note-text{font-size:calc(16px*var(--ns));line-height:1.4;margin-top:4px;white-space:pre-wrap;word-break:break-word}
 #morningSaver .ms-foot{flex:none;padding:8px 26px 12px;font-size:15px;color:#a9bccb;text-align:center;border-top:1px solid rgba(255,255,255,.15)}
+@media (max-width:1100px){
+  #morningSaver .ms-head{flex-wrap:wrap}
+  #morningSaver .ms-now{order:9;flex:1 1 100%}
+}
 @media (max-width:600px){
+  #morningSaver .ms-now{flex-wrap:wrap;gap:0 10px;padding:3px 10px}
+  #morningSaver .ms-now-main{font-size:17px;flex:0 1 auto;white-space:normal}
+  #morningSaver .ms-now-left{font-size:15px}
+  #morningSaver .ms-now-next{font-size:13px;flex:1 1 100%}
   #morningSaver .ms-head{padding:12px 16px 8px;flex-wrap:wrap}
   #morningSaver .ms-title{font-size:20px}
   #morningSaver .ms-clock{font-size:26px}
@@ -434,6 +463,7 @@
     root.setAttribute('aria-hidden', 'true');
     const head = h('div', 'ms-head');
     head.append(h('div', 'ms-title', '📢 今日の朝礼・共有事項'));
+    S.nowEl = h('div', 'ms-now'); S.nowEl.hidden = true; head.append(S.nowEl);
     const date = h('div', 'ms-date'); head.append(date);
     S.clock = h('div', 'ms-clock'); head.append(S.clock);
     S.barEl = h('div', 'ms-bar');
@@ -449,6 +479,33 @@
     S.root = root; S.dateEl = date;
     document.body.append(root);
     window.addEventListener('resize', () => { if (S.shown) fit(); });
+  }
+
+  /* 時間割の「今やること」と「次」（端末の時計だけで決める。Firestoreは読まない） */
+  const toMin = t => { const [a, b] = t.split(':').map(Number); return a * 60 + b; };
+  function fillNow() {
+    const el = S.nowEl;
+    if (!el) return;
+    const { table, checks, days } = S.jikan || { table: [], checks: [], days: [] };
+    const [y, mo, d] = todayJST().split('-').map(Number);
+    const now = toMin(hhmm());
+    const i = days.includes(new Date(y, mo - 1, d).getDay())
+      ? table.findIndex(([a, b]) => now >= toMin(a) && now < toMin(b)) : -1;
+    const height = el.offsetHeight;
+    el.hidden = i < 0;
+    if (i >= 0) {
+      const [, end, what] = table[i], next = table[i + 1];
+      const check = checks.find(([t]) => now >= toMin(t) && now < toMin(t) + CHECK_MIN);
+      el.classList.toggle('is-check', !!check);
+      if (check) {
+        el.replaceChildren(h('span', 'ms-now-main', '⚠ ' + check[1]), h('span', 'ms-now-next', '今の枠：' + what));
+      } else {
+        const soon = checks.find(([t]) => toMin(t) > now && toMin(t) <= toMin(end));
+        el.replaceChildren(h('span', 'ms-now-main', '今：' + what), h('span', 'ms-now-left', '残り' + (toMin(end) - now) + '分'),
+          h('span', 'ms-now-next', soon ? '次 ' + soon[0] + ' ' + soon[1] : next ? '次 ' + next[0] + ' ' + next[2] : ''));
+      }
+    } else el.replaceChildren();
+    if (S.shown && el.offsetHeight !== height) fit();
   }
 
   /* 依頼くんの未対応件数（checklist.html の依頼バッジと同じ見せ方） */
@@ -608,8 +665,9 @@
     const [, m, d] = todayJST().split('-');
     S.dateEl.textContent = Number(m) + '月' + Number(d) + '日';
     S.clock.textContent = hhmm();
+    fillNow();
     clearInterval(S.clockTimer);
-    S.clockTimer = setInterval(() => { S.clock.textContent = hhmm(); if (S.shipDate && S.shipDate !== todayJST()) fillShip(); if (!S.manual && !safeCanShow()) hide(); }, 5000);
+    S.clockTimer = setInterval(() => { S.clock.textContent = hhmm(); fillNow(); if (S.shipDate && S.shipDate !== todayJST()) fillShip(); if (!S.manual && !safeCanShow()) hide(); }, 5000);
     S.shown = true;
     S.root.classList.add('on');
     fit();
