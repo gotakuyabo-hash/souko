@@ -3930,7 +3930,7 @@ async function autoCheckChecklist(date, match, by) {
       tx.set(ref, {
         date, sections: secs, frozenChecked: !!data.frozenChecked,
         updatedAt: new Date().toISOString(), updatedBy: "server_" + by
-      });
+      }, { merge: true });   // merge がないと、トイレ掃除・ごみ出し・朝礼のチェックが消える
     }
     return { ok: true };
   });
