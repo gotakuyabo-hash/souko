@@ -3,13 +3,30 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-test('edited prompt templates verify localStorage writes and save on close', () => {
-    const source = fs.readFileSync(path.join(__dirname, '../public/chat-reply.html'), 'utf8');
+test('shared prompt templates: save, import without duplicates, delete, and never overwrite broken data', async () => {
+    const source = fs.readFileSync(path.join(__dirname, '../cockpit-functions/index.js'), 'utf8');
+    const code = source.slice(source.indexOf('const PT_MAX_ITEMS'), source.indexOf('// ==============================\n// ルームごとの「状況の整理」メモ'));
+    let doc = null;
+    const ref = { get: async () => ({ exists: !!doc, get: k => doc[k] }) };
+    const db = {
+        collection: () => ({ doc: () => ref }),
+        runTransaction: async fn => fn({ get: r => r.get(), set: (r, d) => { doc = d; } })
+    };
+    const api = new Function('db', 'nowSec', 'crypto', code + ';return { getPromptTemplates, savePromptTemplate, deletePromptTemplate, importPromptTemplates };')(db, () => 1, require('node:crypto'));
 
-    assert.match(source, /localStorage\.setItem\(PROMPT_TEMPLATES_KEY,\s*serialized\)/);
-    assert.match(source, /localStorage\.getItem\(PROMPT_TEMPLATES_KEY\)\s*!==\s*serialized/);
-    assert.match(source, /window\.closePromptTemplates\s*= function\(\)\s*\{/);
-    assert.match(source, /if\s*\(!saveAllPromptTemplates\(\)\)\s*return;/);
+    assert.equal((await api.getPromptTemplates()).length, 4);
+    const saved = await api.savePromptTemplate({ name: ' 退会 ', cat: '契約', text: 'https://example.com/form' });
+    assert.equal(saved.items.length, 5);
+    assert.equal(saved.items[4].name, '退会');
+    assert.equal((await api.savePromptTemplate({ id: saved.id, name: '退会2', text: 'x' })).items.length, 5);
+    const imp = await api.importPromptTemplates([{ id: 'polite', name: '退会2', text: 'x' }, { id: 'polite', name: '別', text: 'y' }, { name: '' }]);
+    assert.equal(imp.added, 1);
+    assert.equal(new Set(imp.items.map(t => t.id)).size, 6);
+    assert.equal((await api.deletePromptTemplate(saved.id)).items.length, 5);
+    await assert.rejects(api.savePromptTemplate({ name: '', text: 'x' }));
+    doc = { json: '{broken' };
+    await assert.rejects(api.savePromptTemplate({ name: 'a', text: 'b' }));
+    assert.equal(doc.json, '{broken');
 });
 
 test('restored reply drafts remain eligible for bulk sending', () => {

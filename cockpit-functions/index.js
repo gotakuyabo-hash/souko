@@ -530,6 +530,14 @@ async function handleRequest(p) {
       result = await saveAiConfig(p);
     } else if (action === "suggest_ai_rules" || action === "extract_qa_candidates") {
       result = await extractQaCandidates(p);
+    } else if (action === "get_prompt_templates") {
+      result = { items: await getPromptTemplates() };
+    } else if (action === "save_prompt_template") {
+      result = await savePromptTemplate(p.item);
+    } else if (action === "delete_prompt_template") {
+      result = await deletePromptTemplate(p.id);
+    } else if (action === "import_prompt_templates") {
+      result = await importPromptTemplates(p.items);
     } else if (action === "get_room_note") {
       result = await getRoomNote(p.room_id);
     } else if (action === "save_room_note") {
@@ -1295,6 +1303,91 @@ async function generateAiReply(params) {
     prompt += "【これまでのメッセージ】\n" + contextText;
   }
   return { ai_reply: await callAI(prompt, { system }) };
+}
+
+// ==============================
+// プロンプト定型文（全員で共有）
+//   cw_server/prompt_templates に1つのドキュメントでまとめて保存（一覧を開いた時の読み取りが1回で済むように）
+//   保存・削除は1件ずつ反映するので、別の人が同時に編集しても、ほかの定型文は消えない
+// ==============================
+const PT_MAX_ITEMS = 500;
+const PT_MAX_BYTES = 900 * 1024;   // Firestoreの1ドキュメントの上限（1MB）より少し手前
+const PT_REF = () => db.collection("cw_server").doc("prompt_templates");
+const PT_DEFAULTS = [
+  { id: "polite", cat: "書き方", name: "丁寧に返信", text: "丁寧かつ簡潔に返信してください。" },
+  { id: "confirm", cat: "書き方", name: "確認して返信", text: "確認できる事実を使い、確認できない点は確認中である旨を丁寧に伝えてください。" },
+  { id: "brief", cat: "書き方", name: "簡潔に返信", text: "簡潔に、要点だけを伝えてください。" },
+  { id: "apology", cat: "書き方", name: "丁寧にお詫び", text: "相手に迷惑をかけたことを丁寧にお詫びし、次の対応を簡潔に伝えてください。" }
+];
+
+function ptItems(snap) {
+  if (!snap.exists) return PT_DEFAULTS.map(t => Object.assign({}, t));
+  const list = JSON.parse(snap.get("json") || "[]");   // 壊れていたらエラーにする（空とみなして上書きしないため）
+  if (!Array.isArray(list)) throw new Error("定型文のデータを読めませんでした");
+  return list;
+}
+
+function ptClean(x) {
+  const name = String((x && x.name) || "").trim();
+  const text = String((x && x.text) || "").trim();
+  if (!name || !text) throw new Error("名前と内容を入力してください");
+  if (name.length > 60) throw new Error("名前は60文字までにしてください");
+  if (text.length > 4000) throw new Error("内容は4,000文字までにしてください");
+  return {
+    id: String((x && x.id) || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40),
+    cat: String((x && x.cat) || "").trim().slice(0, 20), name, text
+  };
+}
+
+const ptNewId = () => "pt_" + crypto.randomUUID().slice(0, 13);
+
+async function ptUpdate(change) {
+  return db.runTransaction(async tx => {
+    const list = ptItems(await tx.get(PT_REF()));
+    const extra = change(list) || {};
+    if (list.length > PT_MAX_ITEMS) throw new Error("定型文は" + PT_MAX_ITEMS + "件までです。使わないものを削除してください");
+    const json = JSON.stringify(list);
+    if (Buffer.byteLength(json, "utf8") > PT_MAX_BYTES) throw new Error("定型文の合計が大きすぎます。使わないものを削除してください");
+    tx.set(PT_REF(), { json, updatedAt: nowSec() });
+    return Object.assign({ items: list }, extra);
+  });
+}
+
+async function getPromptTemplates() {
+  return ptItems(await PT_REF().get());
+}
+
+async function savePromptTemplate(item) {
+  const x = ptClean(item);
+  if (!x.id) x.id = ptNewId();
+  return ptUpdate(list => {
+    const i = list.findIndex(t => t.id === x.id);
+    if (i === -1) list.push(x); else list[i] = x;
+    return { id: x.id };
+  });
+}
+
+async function deletePromptTemplate(id) {
+  return ptUpdate(list => {
+    const i = list.findIndex(t => t.id === String(id || ""));
+    if (i !== -1) list.splice(i, 1);
+  });
+}
+
+// 以前の「端末ごとの保存」からの取り込み。名前と内容が同じものは入れない
+async function importPromptTemplates(items) {
+  const add = [];
+  (Array.isArray(items) ? items : []).slice(0, 200).forEach(x => { try { add.push(ptClean(x)); } catch (e) {} });
+  return ptUpdate(list => {
+    let added = 0;
+    add.forEach(x => {
+      if (list.some(t => t.name === x.name && t.text === x.text)) return;
+      x.id = ptNewId();
+      list.push(x);
+      added++;
+    });
+    return { added };
+  });
 }
 
 // ==============================
