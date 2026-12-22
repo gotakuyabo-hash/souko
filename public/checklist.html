@@ -693,16 +693,11 @@ const PINNED_LINKS = {
 
 const DEFAULTS = {
   morning: [],
-  noon: [
-    { title: "遅れ／詰まり", value: "", type: "text", placeholder: "現状の遅れや詰まり具合" },
-    { title: "実施フォロー", value: "", type: "text", placeholder: "打った対策やフォロー内容" }
-  ],
+  noon: [],
   afternoon: [
-    { title: "午後立ち上げ状況・記入欄", value: "", type: "textarea", placeholder: "午後の進捗や懸念点" },
     { title: "依頼フォーム確認", checked: false, type: "checkbox" }
   ],
   peak: [
-    { title: "当日出荷の山場・記入欄", value: "", type: "textarea", placeholder: "ピークタイムの状況" },
     { title: "フジックス入庫確認", checked: false, type: "checkbox" },
     { title: "medishopee出荷報告確認", checked: false, type: "checkbox" }
   ],
@@ -710,13 +705,9 @@ const DEFAULTS = {
     { title: "受注反映履歴確認", checked: false, type: "checkbox" },
     { title: "ニッシントーアチャット報告確認", checked: false, type: "checkbox" },
     { title: "Amazonバッグ発注確認", value: "", type: "amazonBagOrder" },
-    { title: "Amazonバッグ発注サイトを開く T-APO", url: "https://amazonexteu.qualtrics.com/jfe/form/SV_0d1npxtVhWVA6Dc?Q_CHL=qr", type: "link" },
-    { title: "翌日物量見込み（バック）：（ ）杯", value: "", type: "text", placeholder: "例：1200杯" }
+    { title: "Amazonバッグ発注サイトを開く T-APO", url: "https://amazonexteu.qualtrics.com/jfe/form/SV_0d1npxtVhWVA6Dc?Q_CHL=qr", type: "link" }
   ],
-  reflection: [
-    { title: "今日一番詰まった工程", value: "", type: "text", placeholder: "最もボトルネックになった工程" },
-    { title: "明日気をつける点", value: "", type: "textarea", placeholder: "翌日への申し送り" }
-  ]
+  reflection: []
 };
 const DEFAULT_SERVICES = ['サービス1', 'サービス2', 'サービス3', 'サービス4', 'サービス5', 'サービス6', 'サービス7', 'サービス8'];
 const TYPE_LABEL = { text: '記入欄', textarea: '記入欄（複数行）', checkbox: 'チェック', bullet: '・箇条書き', link: 'リンク' };
@@ -915,6 +906,9 @@ function normItem(it, key) {
   return o;
 }
 const isOldFrozenItem = it => it?.type === 'checkbox' && /冷凍/.test(String(it?.title || '')) && /集荷/.test(String(it?.title || ''));
+// 記入欄は廃止。この日より前の記録はそのまま見せ、この日以降は記入済みのもの以外を出さない
+const TEXT_FIELDS_END = '2026-12-22';
+const isRemovedField = (it, date) => date >= TEXT_FIELDS_END && (it.type === 'text' || it.type === 'textarea') && !it.value.trim();
 function normSections(src, date) {
   const out = {};
   for (const s of SECTIONS) {
@@ -929,7 +923,7 @@ function normSections(src, date) {
       ].includes(title)) return false;
       if (s.key === 'evening' && (title === '注意点' || title === 'Robot-in 出荷通知' || /^トイレ掃除/.test(title))) return false;
       return true;
-    }).map(it => normItem(it, s.key));
+    }).map(it => normItem(it, s.key)).filter(it => !isRemovedField(it, date));
   }
   return out;
 }
@@ -949,7 +943,7 @@ function blankOut(secs) {
 async function loadTemplate(date) {
   try {
     const qs = await getDocs(query(collection(db, 'warehouse_reports'), where(documentId(), '<', date), orderBy(documentId(), 'desc'), limit(1)));
-    if (!qs.empty) return blankOut(normSections(qs.docs[0].data().sections, date));
+    if (!qs.empty) return normSections(blankOut(normSections(qs.docs[0].data().sections, date)), date);
   } catch (e) { console.warn('template', e); }
   return blankOut(normSections(null, date));
 }
@@ -2158,13 +2152,12 @@ function clItemEdit(key, it, i, n) {
 
 function clAddBar(key) {
   const mk = (type, label) => h('button', { type: 'button', class: 'add-btn', onclick: () => clAdd(key, type) }, '＋ ' + label);
-  return h('div', { class: 'addbar' }, mk('checkbox', 'チェック'), mk('text', '記入欄'), mk('textarea', '記入欄（複数行）'), mk('bullet', '・箇条書き'), mk('link', 'リンク'));
+  return h('div', { class: 'addbar' }, mk('checkbox', 'チェック'), mk('bullet', '・箇条書き'), mk('link', 'リンク'));
 }
 function clAdd(key, type) {
   const it = { type, title: '' };
   if (type === 'checkbox') it.checked = false;
   if (type === 'link') it.url = '';
-  if (type === 'text' || type === 'textarea') it.value = '';
   CL.state.sections[key].push(it);
   CL.collapsed[key] = false;
   renderChecklist();
