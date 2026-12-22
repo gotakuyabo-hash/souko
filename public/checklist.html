@@ -890,7 +890,10 @@ CL.saver = new Saver('checklist',
   () => CL.state ? JSON.stringify(CL.state) : null,
   async (st, base) => {
     const ref = doc(db, 'warehouse_reports', st.date);
-    let changed = [];
+    let changed = [], kept = null;
+    // 自動で「その日の記録」を作るときは、すでに記録があれば上書きしない（空の状態でチェックを消さないため）
+    const creating = CL.creating === st.date; CL.creating = null;
+    const hasSections = d => !!d?.sections && typeof d.sections === 'object';
     const orig = clone({ sections: st.sections, frozenChecked: !!st.frozenChecked });
     const body = cur => ({
       date: st.date,
@@ -903,14 +906,21 @@ CL.saver = new Saver('checklist',
     try {
       await runTransaction(db, async tx => {
         const cur = await tx.get(ref);
-        st.sections = clone(orig.sections); st.frozenChecked = orig.frozenChecked; changed = [];
+        st.sections = clone(orig.sections); st.frozenChecked = orig.frozenChecked; changed = []; kept = null;
+        if (creating && cur.exists() && hasSections(cur.data())) { kept = cur.data(); return; }
         if (cur.exists() && base) changed = mergeRemoteChecks(st, base, cur.data());
         tx.set(ref, body(cur.exists() ? cur.data() : null), { merge: true });
       });
     } catch (e) {
       if (e && e.code === 'permission-denied') throw e;
       console.warn('transaction failed, fallback to setDoc', e);
-      await setDoc(ref, body((await getDoc(ref)).data()), { merge: true });
+      const cur = (await getDoc(ref)).data();
+      if (creating && hasSections(cur)) kept = cur;
+      else await setDoc(ref, body(cur), { merge: true });
+    }
+    if (kept) {
+      if (CL.date === st.date && CL.state && JSON.stringify(CL.state) === JSON.stringify(st)) clApply({ date: st.date, sections: normSections(kept.sections, st.date), frozenChecked: !!kept.frozenChecked }, false);
+      return;
     }
     CL.written.push(JSON.stringify(st.sections)); if (CL.written.length > 10) CL.written.shift();
     if (changed.length && CL.state && CL.date === st.date) {
@@ -1923,6 +1933,7 @@ function clLoad(date) {
           renderChecklist();
         }
         CL.saver.savedJSON = null;
+        CL.creating = date;
         CL.saver.flush({ pushUndo: false });
         return;
       }
@@ -1942,6 +1953,8 @@ function clLoad(date) {
       CL.lateRemote = null;
       if (activeTab === 'checklist' && isTyping('tab-checklist')) { CL.pendingRemote = st; setStatus('checklist', 'pending'); return; }
       clApply(st, true);
+    } else if (snap.metadata.fromCache) {
+      return;   // まだサーバーに確認できていないだけ（通信が遅いときなど）。記録がないと決めつけない
     } else if (!CL.state) {
       MORNING.checks = {};
       renderMorning();
@@ -1949,6 +1962,7 @@ function clLoad(date) {
       if (CL.date !== date || CL.state) return;
       CL.state = { date, sections, frozenChecked: false };
       CL.saver.reset(null);
+      CL.creating = date;
       renderChecklist();
       // その日の記録をすぐ作っておく（自動チェックが項目を見つけられるように）
       CL.saver.flush({ pushUndo: false });
