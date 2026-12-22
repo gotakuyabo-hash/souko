@@ -48,8 +48,16 @@
         .mine { background: #eef2ff; border-radius: 12px; padding: 8px 10px; margin: 0 -4px; }
         .room-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 14px 16px; text-align: left; cursor: pointer; }
         .room-row:active { background: #f8fafc; }
-        .template-row { border: 1px solid #e2e8f0; border-radius: 12px; padding: 10px; background: #f8fafc; }
-        .template-row + .template-row { margin-top: 8px; }
+        .pt-cats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 112px; overflow-y: auto; }
+        .pt-cats:empty { display: none; }
+        .pt-cat { height: 34px; padding: 0 12px; border-radius: 9999px; font-size: 13px; font-weight: 700; background: #f1f5f9; color: #475569; cursor: pointer; }
+        .pt-cat.on { background: #4f46e5; color: #fff; }
+        .pt-head { padding: 10px 20px 6px; font-size: 12px; font-weight: 700; color: #64748b; background: #f8fafc; }
+        .pt-row { display: flex; align-items: stretch; border-bottom: 1px solid #f1f5f9; }
+        .pt-pick { flex: 1; min-width: 0; padding: 12px 0 12px 20px; text-align: left; cursor: pointer; }
+        .pt-pick b { display: block; font-size: 15px; overflow-wrap: anywhere; }
+        .pt-pick span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; line-height: 1.5; color: #64748b; overflow-wrap: anywhere; }
+        .pt-edit { width: 52px; flex-shrink: 0; font-size: 18px; color: #94a3b8; cursor: pointer; }
         #toast { transition: opacity .2s; }
 
         /* 画面の幅（スマホは今まで通り、PCは広く使う） */
@@ -336,16 +344,33 @@
     </div>
 
     <div id="modalPromptTemplates" class="sheet">
-        <div class="sheet-head"><div class="font-bold text-base text-center">✨ プロンプト定型文を編集</div></div>
-        <div class="p-5 space-y-4">
-            <div id="promptTemplateList"></div>
-            <div class="border-t border-slate-200 pt-4 space-y-2">
-                <div class="text-sm font-bold text-slate-700">＋ 新しいプロンプトを追加</div>
-                <input type="text" id="promptTemplateNewName" class="inp" placeholder="名前（例：丁寧に確認）">
-                <textarea id="promptTemplateNewText" rows="3" class="inp" placeholder="AIへの指示文"></textarea>
-                <button onclick="addPromptTemplate()" class="btn btn-main w-full">追加する</button>
+        <div id="ptPickView">
+            <div class="sheet-head">
+                <div class="font-bold text-base text-center">📝 定型文を選ぶ</div>
+                <div class="flex gap-2 mt-2">
+                    <input type="search" id="ptSearch" oninput="renderPromptTemplates()" placeholder="🔍 名前・内容で検索" class="inp flex-1 min-w-0">
+                    <button type="button" onclick="editPromptTemplate('')" class="btn btn-sub shrink-0" aria-label="新しい定型文を追加">＋ 追加</button>
+                </div>
+                <div id="ptCats" class="pt-cats"></div>
             </div>
-            <button onclick="closePromptTemplates()" class="btn btn-sub w-full">閉じる</button>
+            <div id="ptNote" class="px-5 pt-3 text-xs text-slate-500" style="display:none"></div>
+            <div id="promptTemplateList"></div>
+            <div class="p-5">
+                <button type="button" onclick="closeAllModals()" class="btn btn-sub w-full">閉じる</button>
+            </div>
+        </div>
+        <div id="ptEditView" style="display:none">
+            <div class="sheet-head"><div id="ptEditTitle" class="font-bold text-base text-center"></div></div>
+            <div class="p-5 space-y-3">
+                <div><label class="field-label">名前</label><input type="text" id="ptEditName" maxlength="60" class="inp" placeholder="例：退会フォームの案内"></div>
+                <div><label class="field-label">分類（任意）</label><input type="text" id="ptEditCat" maxlength="20" class="inp" placeholder="例：Shopee連携">
+                    <div id="ptEditCats" class="pt-cats"></div></div>
+                <div><label class="field-label">AIに伝える内容（URL・料金もそのまま入れられます）</label><textarea id="ptEditText" rows="7" maxlength="4000" class="inp"></textarea></div>
+                <div class="text-xs text-slate-500">保存すると、全員の画面で使えるようになります。</div>
+                <button type="button" onclick="savePromptTemplateEdit(this)" class="btn btn-main w-full">💾 保存する</button>
+                <button type="button" id="ptDeleteBtn" onclick="removePromptTemplate(this)" class="btn btn-sub text-red-600 w-full">削除する</button>
+                <button type="button" onclick="backToPromptTemplates()" class="btn btn-sub w-full">一覧に戻る</button>
+            </div>
         </div>
     </div>
 
@@ -5061,175 +5086,185 @@
             }
         };
 
-        // ===== プロンプト定型文（この端末に保存。AI指示欄へ入れる） =====
-        const PROMPT_TEMPLATES_KEY = "cw_prompt_templates_v1";
-        const PROMPT_TEMPLATE_DEFAULTS = [
-            { id: "polite", name: "丁寧に返信", text: "丁寧かつ簡潔に返信してください。" },
-            { id: "confirm", name: "確認して返信", text: "確認できる事実を使い、確認できない点は確認中である旨を丁寧に伝えてください。" },
-            { id: "brief", name: "簡潔に返信", text: "簡潔に、要点だけを伝えてください。" },
-            { id: "apology", name: "丁寧にお詫び", text: "相手に迷惑をかけたことを丁寧にお詫びし、次の対応を簡潔に伝えてください。" }
-        ];
+        // ===== プロンプト定型文（全員で共有。読み書きはサーバー経由。「伝えたいこと」の欄へ入れる） =====
+        //   一覧を開いた時だけ読む（1回の読み取り。1分以内に開き直した時は読み直さない）
+        const PT_OLD_KEY = "cw_prompt_templates_v1";              // 以前の「この端末だけ」の保存（取り込み用。消さずに残す）
+        const PT_CACHE_KEY = "cw_prompt_templates_shared_v1";     // 前回読んだ共有の内容（すぐ表示するため）
+        const PT_IMPORTED_KEY = "cw_prompt_templates_imported_v1";
+        const PT_USED_KEY = "cw_prompt_templates_used_v1";        // この端末で使った時刻 { id: 時刻 }
+        const PT_RECENT_MAX = 5;
+        const PT_DEFAULT_TEXTS = ["丁寧かつ簡潔に返信してください。", "確認できる事実を使い、確認できない点は確認中である旨を丁寧に伝えてください。",
+            "簡潔に、要点だけを伝えてください。", "相手に迷惑をかけたことを丁寧にお詫びし、次の対応を簡潔に伝えてください。"];
+        let ptItems = null, ptLoadedAt = 0, ptKey = '', ptCat = '', ptEdit = null;
 
-        function loadPromptTemplates() {
-            try {
-                const saved = JSON.parse(localStorage.getItem(PROMPT_TEMPLATES_KEY) || "null");
-                if (Array.isArray(saved)) return saved
-                    .filter(t => t && typeof t.id === "string" && typeof t.name === "string" && typeof t.text === "string")
-                    .map(t => ({ id: t.id, name: t.name, text: t.text }))
-                    .filter(t => t.id && t.name.trim());
-            } catch (e) {}
-            return PROMPT_TEMPLATE_DEFAULTS.map(t => ({ id: t.id, name: t.name, text: t.text }));
+        function ptRead(key) { try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (e) { return null; } }
+        function ptWrite(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) {} }
+        function ptValid(list) {
+            return (Array.isArray(list) ? list : []).filter(t => t && t.id && t.name && t.text)
+                .map(t => ({ id: String(t.id), cat: String(t.cat || ''), name: String(t.name), text: String(t.text) }));
+        }
+        function ptSet(items) {
+            ptItems = ptValid(items);
+            ptLoadedAt = Date.now();
+            ptWrite(PT_CACHE_KEY, ptItems);
+            renderPromptTemplates();
+        }
+        // 検索用にそろえる（全角半角・大文字小文字・ひらがなカタカナの違いを無視）
+        function ptNorm(s) {
+            return String(s || '').normalize('NFKC').toLowerCase().replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
         }
 
-        function savePromptTemplates(list) {
-            try {
-                const serialized = JSON.stringify(list);
-                localStorage.setItem(PROMPT_TEMPLATES_KEY, serialized);
-                if (localStorage.getItem(PROMPT_TEMPLATES_KEY) !== serialized) {
-                    throw new Error("保存内容の書き込みを確認できませんでした");
-                }
-                refreshPromptTemplateSelects();
-                return true;
-            } catch (e) {
-                alert("プロンプト定型文の保存に失敗しました");
-                return false;
+        async function loadPromptTemplates() {
+            const note = document.getElementById('ptNote');
+            const say = t => { note.textContent = t; note.style.display = t ? 'block' : 'none'; };
+            if (!ptItems) {
+                ptItems = ptValid(ptRead(PT_CACHE_KEY) || ptRead(PT_OLD_KEY));
+                renderPromptTemplates();
             }
-        }
-
-        function refreshPromptTemplateSelects() {
-            document.querySelectorAll('select[id^="prompt_template_"]').forEach(select => {
-                select.innerHTML = promptTemplateOptionsHtml();
-                select.value = "";
-            });
-        }
-
-        function promptTemplateOptionsHtml() {
-            return `<option value="">プロンプト定型文を選択</option>` + loadPromptTemplates()
-                .map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("");
+            if (ptLoadedAt && Date.now() - ptLoadedAt < 60 * 1000) { say(''); return; }
+            say('最新の定型文を読み込み中…');
+            try {
+                // この端末だけに保存していた定型文は、最初の1回だけ共有へ取り込む（最初から入っている4つは除く）
+                const old = ptRead(PT_IMPORTED_KEY) ? [] : ptValid(ptRead(PT_OLD_KEY)).filter(t => PT_DEFAULT_TEXTS.indexOf(t.text) === -1);
+                const d = old.length ? await callApi("import_prompt_templates", { items: old }) : await callApi("get_prompt_templates");
+                ptWrite(PT_IMPORTED_KEY, 1);
+                ptSet(d.items);
+                say('');
+                if (d.added) showToast(`この端末の定型文 ${d.added} 件を共有に入れました`);
+            } catch (e) {
+                say('最新の内容を読み込めませんでした。前回の内容を表示しています（' + e.message + '）');
+            }
         }
 
         function promptTemplateControlHtml(key) {
-            return `
-                <select id="prompt_template_${esc(key)}" onchange="applyPromptTemplate('${esc(key)}', this.value)" class="inp shrink-0" style="width:auto;max-width:170px">
-                    ${promptTemplateOptionsHtml()}
-                </select>
-                <button type="button" onclick="openPromptTemplates()" class="btn btn-sub shrink-0" aria-label="プロンプト定型文を追加・編集">＋／編集</button>`;
+            return `<button type="button" onclick="openPromptTemplates('${esc(key)}')" class="btn btn-sub w-full">📝 定型文を選ぶ</button>`;
         }
 
-        window.applyPromptTemplate = function(key, templateId) {
-            if (!templateId) return;
-            const template = loadPromptTemplates().find(t => t.id === templateId);
-            const prompt = document.getElementById(`custom_prompt_${key}`);
-            if (!template || !prompt) return;
-            if (prompt.value.trim() && !confirm("現在のAI指示を定型プロンプトで置き換えますか？")) {
-                document.getElementById(`prompt_template_${key}`).value = "";
-                return;
-            }
-            prompt.value = template.text;
-            document.getElementById(`prompt_template_${key}`).value = "";
-            prompt.dispatchEvent(new Event("input", { bubbles: true }));
-            prompt.focus();
-            showToast(`プロンプト「${template.name}」を入れました`);
-        };
-
-        window.openPromptTemplates = function() {
-            renderPromptTemplateList();
+        window.openPromptTemplates = function(key) {
+            ptKey = key;
+            document.getElementById('ptSearch').value = '';
+            showPtView('pick');
             openSheet("modalPromptTemplates");
+            renderPromptTemplates();
+            loadPromptTemplates();
+            // PCはすぐ検索できるように。スマホはキーボードで一覧が隠れるので、自動では出さない
+            if (document.documentElement.classList.contains('pc')) document.getElementById('ptSearch').focus();
         };
-
-        function renderPromptTemplateList() {
-            const list = document.getElementById("promptTemplateList");
-            if (!list) return;
-            const templates = loadPromptTemplates();
-            if (!templates.length) {
-                list.innerHTML = '<div class="text-sm text-slate-500 text-center py-3">プロンプト定型文がありません。</div>';
-                return;
-            }
-            list.innerHTML = templates.map(t => `
-                <div class="template-row" data-template-id="${esc(t.id)}">
-                    <input type="text" data-template-name class="inp mb-2" value="${esc(t.name)}" placeholder="名前">
-                    <textarea data-template-text rows="3" class="inp text-sm" placeholder="AIへの指示文">${esc(t.text)}</textarea>
-                    <div class="grid grid-cols-2 gap-2 mt-2">
-                        <button type="button" data-template-action="save" class="btn btn-sub">保存</button>
-                        <button type="button" data-template-action="delete" class="btn btn-sub text-red-600">削除</button>
-                    </div>
-                </div>`).join("");
-            list.querySelectorAll(".template-row").forEach(row => {
-                const id = row.dataset.templateId;
-                row.querySelector('[data-template-action="save"]').addEventListener("click", () => updatePromptTemplate(id));
-                row.querySelector('[data-template-action="delete"]').addEventListener("click", () => deletePromptTemplate(id));
-                row.querySelector("[data-template-name]").addEventListener("change", () => updatePromptTemplate(id));
-                row.querySelector("[data-template-text]").addEventListener("change", () => updatePromptTemplate(id));
-            });
+        function showPtView(v) {
+            document.getElementById('ptPickView').style.display = v === 'pick' ? 'block' : 'none';
+            document.getElementById('ptEditView').style.display = v === 'edit' ? 'block' : 'none';
+            document.getElementById('modalPromptTemplates').scrollTop = 0;
         }
 
-        window.updatePromptTemplate = function(id) {
-            const row = Array.from(document.querySelectorAll("#promptTemplateList [data-template-id]"))
-                .find(el => el.dataset.templateId === id);
-            const name = (row?.querySelector("[data-template-name]")?.value || "").trim();
-            const text = (row?.querySelector("[data-template-text]")?.value || "").trim();
-            if (!name || !text) { alert("名前とプロンプトを入力してください"); return; }
-            const list = loadPromptTemplates();
-            const item = list.find(t => t.id === id);
-            if (!item) return;
-            item.name = name;
-            item.text = text;
-            if (savePromptTemplates(list)) {
-                renderPromptTemplateList();
-                showToast("プロンプト定型文を保存しました");
+        function ptCatList() {
+            return Array.from(new Set((ptItems || []).map(t => t.cat).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'ja'));
+        }
+        window.setPtCat = function(i) {
+            ptCat = i < 0 ? '' : ptCatList()[i] || '';
+            renderPromptTemplates();
+        };
+
+        window.renderPromptTemplates = function() {
+            const el = document.getElementById("promptTemplateList");
+            const items = ptItems || [];
+            const cats = ptCatList();
+            if (ptCat && cats.indexOf(ptCat) === -1) ptCat = '';
+            document.getElementById('ptCats').innerHTML = cats.length
+                ? [''].concat(cats).map((c, i) => `<button type="button" onclick="setPtCat(${i - 1})" class="pt-cat ${c === ptCat ? 'on' : ''}">${c ? esc(c) : 'すべて'}</button>`).join('')
+                : '';
+            const words = ptNorm(document.getElementById('ptSearch').value).split(/\s+/).filter(Boolean);
+            const hit = items.filter(t => (!ptCat || t.cat === ptCat)
+                && words.every(w => ptNorm([t.name, t.cat, t.text].join(' ')).includes(w)));
+            // 検索中は、名前に合うものを先に出す
+            const inName = t => words.length && words.every(w => ptNorm(t.name).includes(w)) ? 0 : 1;
+            hit.sort((a, b) => inName(a) - inName(b) || a.name.localeCompare(b.name, 'ja'));
+            const row = t => `<div class="pt-row">
+                    <button type="button" class="pt-pick" onclick="applyPromptTemplate('${esc(t.id)}')"><b>${esc(t.name)}</b><span>${esc(t.text)}</span></button>
+                    <button type="button" class="pt-edit" onclick="editPromptTemplate('${esc(t.id)}')" aria-label="${esc(t.name)}を編集">✎</button>
+                </div>`;
+            const group = (title, list) => list.length ? `<div class="pt-head">${esc(title)}</div>` + list.map(row).join('') : '';
+            if (!hit.length) {
+                el.innerHTML = `<div class="p-6 text-center text-sm text-slate-500">${items.length ? '合う定型文がありません' : '定型文はまだありません'}</div>`;
+            } else if (words.length || ptCat) {
+                el.innerHTML = hit.map(row).join('');
+            } else {
+                const used = ptRead(PT_USED_KEY) || {};
+                const recent = hit.filter(t => used[t.id]).sort((a, b) => used[b.id] - used[a.id]).slice(0, PT_RECENT_MAX);
+                el.innerHTML = group('🕘 最近使った', recent)
+                    + cats.map(c => group(c, hit.filter(t => t.cat === c))).join('')
+                    + group(cats.length ? '分類なし' : 'すべて', hit.filter(t => !t.cat));
             }
         };
 
-        window.deletePromptTemplate = function(id) {
-            const item = loadPromptTemplates().find(t => t.id === id);
-            if (!item || !confirm(`「${item.name}」を削除しますか？`)) return;
-            const list = loadPromptTemplates().filter(t => t.id !== id);
-            if (savePromptTemplates(list)) {
-                renderPromptTemplateList();
-                showToast("プロンプト定型文を削除しました");
-            }
-        };
-
-        window.addPromptTemplate = function() {
-            const name = (document.getElementById("promptTemplateNewName").value || "").trim();
-            const text = (document.getElementById("promptTemplateNewText").value || "").trim();
-            if (!name || !text) { alert("名前とプロンプトを入力してください"); return; }
-            const list = loadPromptTemplates();
-            list.push({
-                id: "pt_" + ((window.crypto && crypto.randomUUID) ? crypto.randomUUID().slice(0, 12) : Date.now().toString(36)),
-                name,
-                text
-            });
-            if (savePromptTemplates(list)) {
-                document.getElementById("promptTemplateNewName").value = "";
-                document.getElementById("promptTemplateNewText").value = "";
-                renderPromptTemplateList();
-                showToast("プロンプト定型文を追加しました");
-            }
-        };
-
-        window.saveAllPromptTemplates = function() {
-            const list = loadPromptTemplates();
-            let changed = false;
-            document.querySelectorAll("#promptTemplateList [data-template-id]").forEach(row => {
-                const id = row.dataset.templateId;
-                const name = (row.querySelector("[data-template-name]")?.value || "").trim();
-                const text = (row.querySelector("[data-template-text]")?.value || "").trim();
-                if (!name || !text) return;
-                const item = list.find(t => t.id === id);
-                if (!item) return;
-                if (item.name !== name || item.text !== text) {
-                    item.name = name;
-                    item.text = text;
-                    changed = true;
-                }
-            });
-            return changed ? savePromptTemplates(list) : true;
-        };
-
-        window.closePromptTemplates = function() {
-            if (!saveAllPromptTemplates()) return;
+        window.applyPromptTemplate = function(id) {
+            const t = (ptItems || []).find(x => x.id === id);
+            const input = document.getElementById(`custom_prompt_${ptKey}`);
+            if (!t) return;
+            if (!input) { showToast('返信欄が見つかりません。返信欄を開き直してください'); closeAllModals(); return; }
+            if (input.value.trim() && input.value.trim() !== t.text && !confirm("入力済みの内容を、この定型文に置き換えますか？")) return;
+            // 1行の入力欄は改行が消えてURLの後ろに文字がくっつくので、空白に置き換える
+            input.value = input.tagName === 'TEXTAREA' ? t.text : t.text.replace(/\s*\n\s*/g, ' ');
+            const used = ptRead(PT_USED_KEY) || {};
+            used[id] = Date.now();
+            ptWrite(PT_USED_KEY, used);
             closeAllModals();
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            showToast(`「${t.name}」を入れました`);
+        };
+
+        // 追加・編集。途中で閉じても、同じものを開き直せば書きかけが戻る
+        window.editPromptTemplate = function(id) {
+            const t = (ptItems || []).find(x => x.id === id);
+            if (!ptEdit || ptEdit.id !== id) {
+                const input = document.getElementById(`custom_prompt_${ptKey}`);
+                ptEdit = t ? { ...t } : { id: '', cat: ptCat, name: '', text: input ? input.value.trim() : '' };   // 新規は、入力中の内容をそのまま登録できるように
+            }
+            document.getElementById('ptEditTitle').textContent = id ? '✎ 定型文を編集' : '＋ 新しい定型文';
+            const bind = (elId, k) => {
+                const el = document.getElementById(elId);
+                el.value = ptEdit[k];
+                el.oninput = () => { if (ptEdit) ptEdit[k] = el.value; };
+            };
+            bind('ptEditName', 'name'); bind('ptEditCat', 'cat'); bind('ptEditText', 'text');
+            document.getElementById('ptEditCats').innerHTML = ptCatList().map((c, i) => `<button type="button" onclick="pickPtEditCat(${i})" class="pt-cat">${esc(c)}</button>`).join('');
+            document.getElementById('ptDeleteBtn').style.display = id ? '' : 'none';
+            showPtView('edit');
+        };
+        window.pickPtEditCat = function(i) {
+            ptEdit.cat = ptCatList()[i] || '';
+            document.getElementById('ptEditCat').value = ptEdit.cat;
+        };
+        window.backToPromptTemplates = function() {
+            const t = ptEdit && (ptItems || []).find(x => x.id === ptEdit.id);
+            const changed = ptEdit && (t ? ['name', 'cat', 'text'].some(k => t[k] !== ptEdit[k].trim()) : !!ptEdit.name.trim());
+            if (changed && !confirm('保存せずに一覧へ戻りますか？')) return;
+            ptEdit = null;
+            showPtView('pick');
+        };
+        async function ptSend(btn, action, params, done) {
+            const label = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = '保存中…';
+            try {
+                ptSet((await callApi(action, params, { timeoutMs: 30000 })).items);
+                ptEdit = null;
+                showPtView('pick');
+                showToast(done);
+            } catch (e) {
+                alert('保存できませんでした: ' + e.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = label;
+            }
+        }
+        window.savePromptTemplateEdit = async function(btn) {
+            if (!ptEdit.name.trim() || !ptEdit.text.trim()) { alert('名前と内容を入力してください'); return; }
+            await ptSend(btn, "save_prompt_template", { item: ptEdit }, '定型文を保存しました');
+        };
+        window.removePromptTemplate = async function(btn) {
+            const id = ptEdit.id;
+            if (!confirm(`「${ptEdit.name}」を削除しますか？\n全員の画面から消えます。`)) return;
+            await ptSend(btn, "delete_prompt_template", { id }, '定型文を削除しました');
         };
 
         // ===== 返信の下書き（端末に保存し、Firestoreにも同期） =====
