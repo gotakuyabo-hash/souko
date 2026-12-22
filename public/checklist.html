@@ -344,6 +344,25 @@ a.linkbtn:has(.req-badge)::after{content:none}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--surface);padding:10px 16px;border-radius:10px;font-size:14px;font-weight:700;z-index:200;max-width:calc(100% - 32px)}
 .toast.error{background:var(--danger);color:#fff}
 
+/* 時間割の行（見るだけ。時間帯の枠の中に出す） */
+.jk-list{position:relative;display:block;width:100%;padding:4px 0;border:0;background:none;text-align:left;cursor:pointer}
+.jk-list::after{content:'▼';position:absolute;right:12px;top:8px;font-size:10px;color:var(--muted)}
+.jk-list.is-open::after{content:'▲'}
+.jk-list.is-min .jk-row{padding-right:30px}
+.jk-list.is-min .jk-time{width:58px}
+.jk-list.is-min .jk-what{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jk-list.is-min .is-now .jk-time{color:var(--primary)}
+.jk-list.is-min .is-check.is-now .jk-time{color:#2b2b2b}
+.jk-list.is-open .jk-row:first-child{padding-right:30px}
+.jk-row{display:flex;align-items:baseline;gap:10px;padding:4px 14px;font-size:13px}
+.jk-time{flex:none;width:90px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.jk-what{flex:1;min-width:0}
+.jk-left{flex:none;font-weight:800;color:var(--primary);white-space:nowrap}
+.jk-row.is-check{color:var(--warn);font-weight:700}
+.jk-row.is-now{background:var(--primary-soft);font-weight:800}
+.jk-row.is-check.is-now{background:var(--tape);color:#2b2b2b}
+.jk-row.is-check.is-now .jk-time{color:#2b2b2b}
+
 @media (max-width:420px){
   .totals{grid-template-columns:1fr 1fr}
   .tile.is-main{grid-column:1 / -1}
@@ -588,6 +607,35 @@ const SECTIONS = [
   { key: 'reflection', time: '終業時',       name: '振り返り（1分）',  from: null, to: null }
 ];
 
+// ▼ 今日の時間割（直すときはここだけ。梱包くんの朝礼画面 morning-saver.js もここを読む） ▼
+// [開始, 終了, やること]
+const JIKAN_TIMETABLE = [
+  ['09:00', '09:15', '朝礼'],
+  ['09:15', '09:45', 'チャット対応①'],
+  ['09:45', '10:10', '【1便】伝票作成'],
+  ['10:10', '11:15', '【1便】ピック→照合→梱包'],
+  ['11:15', '12:00', '入庫（当日出荷分を優先）'],
+  ['12:00', '13:00', '休憩'],
+  ['13:00', '13:15', '資材補充・急ぎチャット確認'],
+  ['13:15', '13:35', '【2便】伝票作成'],
+  ['13:35', '14:20', '【2便】ピック→照合→梱包'],
+  ['14:20', '14:35', '【3便】伝票作成'],
+  ['14:35', '15:30', '【3便】ピック→照合→梱包'],
+  ['15:30', '16:00', '予備・個数照合'],
+  ['16:00', '16:15', '集荷引き渡し'],
+  ['16:15', '16:45', '出荷通知（引き渡し済み分）'],
+  ['16:45', '17:15', 'チャット対応②'],
+  ['17:15', '18:00', 'クレーム・整理・翌日準備']
+];
+// キャンセル確認 [時刻, 内容]。この時刻から5分間、黄色で出す
+const JIKAN_CHECKS = [
+  ['09:45', 'キャンセル確認'],
+  ['13:10', 'キャンセル・返事の確認'],
+  ['14:20', 'キャンセル・返事の確認'],
+  ['15:30', 'キャンセル最終確認']
+];
+const JIKAN_WORK_DAYS = [1, 2, 3, 4, 5];   // 「今やること」を出す曜日（0＝日 … 6＝土）
+
 const TOILET_ASSIGNEES = ['藤原', '松下', '松下', '松丸', '松丸', '松丸', '藤原'];
 
 const GARBAGE_SCHEDULE = {
@@ -671,8 +719,6 @@ const SHIFT_TOMORROW_URL = SHIFT_BASE + "?board=tomorrow";
 
 const PINNED_LINKS = {
   morning: [
-    { title: "シフトボードを開く", url: SHIFT_URL },
-    { title: "バーストくん（未読）を開く", url: APP_BASE + "chat-reply.html" },
     { title: "Shopee依頼を開く", req: "shopee", url: IRAI_URL + "#shopee" }
   ],
   noon: [
@@ -681,15 +727,15 @@ const PINNED_LINKS = {
   ],
   afternoon: [
     { title: "RSショップ依頼を開く", req: "rs", url: IRAI_URL + "#rs" },
-    { title: "自己配依頼を開く", req: "domestic", url: IRAI_URL + "#domestic" },
-    { title: "まとまるくんを開く", url: APP_BASE + "shipping-format.html" },
-    { title: "分割くん吉原を開く", url: APP_BASE + "bunkatusku.html" },
-    { title: "分割くんmediを開く", url: APP_BASE + "bunkatuedaban.html" }
+    { title: "自己配依頼を開く", req: "domestic", url: IRAI_URL + "#domestic" }
   ],
-  reflection: [
+  evening: [
     { title: "明日のシフト確認", url: SHIFT_TOMORROW_URL }
   ]
 };
+
+// 外したリンク（ポータルから開く）。前の日の記録に同じリンクが残っていても、出さない
+const REMOVED_LINKS = [SHIFT_URL, ...['chat-reply', 'shipping-format', 'bunkatusku', 'bunkatuedaban'].map(n => APP_BASE + n + '.html')];
 
 const DEFAULTS = {
   morning: [],
@@ -908,6 +954,8 @@ function normItem(it, key) {
 const isOldFrozenItem = it => it?.type === 'checkbox' && /冷凍/.test(String(it?.title || '')) && /集荷/.test(String(it?.title || ''));
 // 記入欄は廃止。この日より前の記録はそのまま見せ、この日以降は記入済みのもの以外を出さない
 const TEXT_FIELDS_END = '2026-12-22';
+// 振り返りの枠も廃止。この日より前の記録に中身があればそのまま見せ、この日以降は記入・チェック済みのもの以外を出さない（空なら枠ごと出ない）
+const isRemovedReflection = (it, key, date) => key === 'reflection' && date >= TEXT_FIELDS_END && !it.checked && !String(it.value || '').trim();
 const isRemovedField = (it, date) => date >= TEXT_FIELDS_END && (it.type === 'text' || it.type === 'textarea') && !it.value.trim();
 function normSections(src, date) {
   const out = {};
@@ -923,7 +971,7 @@ function normSections(src, date) {
       ].includes(title)) return false;
       if (s.key === 'evening' && (title === '注意点' || title === 'Robot-in 出荷通知' || /^トイレ掃除/.test(title))) return false;
       return true;
-    }).map(it => normItem(it, s.key)).filter(it => !isRemovedField(it, date));
+    }).map(it => normItem(it, s.key)).filter(it => !isRemovedField(it, date) && !isRemovedReflection(it, s.key, date));
   }
   return out;
 }
@@ -1935,6 +1983,7 @@ function renderChecklist() {
   const nowKey = currentSectionKey();
   for (const sec of SECTIONS) {
     const items = CL.state.sections[sec.key];
+    if (sec.key === 'reflection' && !items.length) continue;
     const checks = items.filter(i => i.type === 'checkbox');
     let done = checks.filter(i => i.checked).length;
     if (sec.key === FROZEN_SECTION && frozenCount() > 0) { checks.push(null); if (CL.state.frozenChecked) done++; }
@@ -1954,6 +2003,7 @@ function renderChecklist() {
 
     const body = [];
     if (!collapsed) {
+      if (!CL.edit && sec.from != null) body.push(jikanList(sec));
       const pinned = PINNED_LINKS[sec.key] || [];
       pinned.forEach(p => body.push(h('div', { class: 'linkrow' },
         h('a', { class: 'linkbtn', href: p.url, target: '_blank', rel: 'noopener noreferrer' }, p.title,
@@ -1962,7 +2012,7 @@ function renderChecklist() {
         p.ship ? h('ul', { class: 'ship-detail', 'data-ship-detail': '' }) : null,
         CL.edit ? h('p', { class: 'small muted', style: 'margin:6px 0 0' }, '※ 毎日自動で表示される固定リンクです（ここでは編集できません）') : null)));
       if (sec.key === FROZEN_SECTION) body.push(frozenRow());
-      const pinnedUrls = pinned.map(p => p.url);
+      const pinnedUrls = [...pinned.map(p => p.url), ...REMOVED_LINKS];
       items.forEach((it, i) => {
         if (!CL.edit && it.type === 'link' && pinnedUrls.includes(it.url)) return;
         body.push(CL.edit ? clItemEdit(sec.key, it, i, items.length) : clItemView(sec.key, it, i));
@@ -1980,6 +2030,48 @@ function renderChecklist() {
   updateProgress();
   paintBagQuota();
 }
+
+/* 時間割の行（見るだけ。端末の時計で動き、Firestoreは使わない）。時間帯をまたぐ枠は両方に出す */
+const jkMin = t => { const [a, b] = t.split(':').map(Number); return a * 60 + b; };
+function jikanRows(sec) {
+  if (sec.from == null) return [];
+  const today = CL.date === todayJST() && JIKAN_WORK_DAYS.includes(parseDate(CL.date).getDay());
+  const now = today ? jkMin(hhmm()) : -1, from = sec.from * 60, to = sec.to * 60;
+  const rows = [
+    ...JIKAN_TIMETABLE.map(([a, b, what]) => ({ s: jkMin(a), e: jkMin(b), o: 1, time: `${a}〜${b}`, start: a, what })),
+    ...JIKAN_CHECKS.map(([t, what]) => ({ s: jkMin(t), e: jkMin(t) + 5, o: 0, time: t, start: t, what: '⚠ ' + what }))
+  ].filter(x => x.o ? x.s < to && x.e > from : x.s >= from && x.s < to).sort((x, y) => x.s - y.s || x.o - y.o);
+  const isOn = x => now >= x.s && now < x.e;
+  const row = (x, time, left) => h('span', { class: 'jk-row' + (x.o ? '' : ' is-check') + (isOn(x) ? ' is-now' : '') },
+    h('span', { class: 'jk-time' }, time), h('span', { class: 'jk-what' }, x.what), left ? h('span', { class: 'jk-left' }, left) : null);
+  if (JK_OPEN[sec.key]) return rows.map(x => row(x, x.time, isOn(x) && x.o ? `残り${x.e - now}分` : ''));
+  // ふだんは2行まで：いまの行と、次の行（キャンセル確認の時刻は、確認といまの作業）
+  const on = rows.filter(isOn), next = rows.find(x => x.s > now);
+  const show = sec.key === currentSectionKey() && now >= 0 ? [...on, ...(next ? [next] : [])].slice(0, 2) : [];
+  if (!show.length) return [h('span', { class: 'jk-row' }, h('span', { class: 'jk-what muted' }, `🕐 時間割を見る（${rows.length}件）`))];
+  return show.map(x => row(x, isOn(x) ? (x.o ? `残${x.e - now}分` : 'いま') : x.start));
+}
+const JK_OPEN = {};   // 押して全部開いている枠
+function jikanList(sec) {
+  const el = h('button', { type: 'button', 'data-jikan': sec.key, onclick: () => { JK_OPEN[sec.key] = !JK_OPEN[sec.key]; fillJikan(el); } });
+  fillJikan(el);
+  return el;
+}
+function fillJikan(el) {
+  const sec = SECTIONS.find(x => x.key === el.dataset.jikan), open = !!JK_OPEN[sec.key];
+  el.className = 'jk-list ' + (open ? 'is-open' : 'is-min');
+  el.setAttribute('aria-expanded', String(open));
+  el.replaceChildren(...jikanRows(sec));
+}
+let jkMinute = '', jkSec = null;
+setInterval(() => {
+  const m = todayJST() + hhmm();
+  if (m === jkMinute || !CL.state) return;
+  jkMinute = m;
+  const key = currentSectionKey();
+  if (key !== jkSec && !CL.edit && !isTyping('tab-checklist')) { jkSec = key; renderChecklist(); return; }   // 時間帯が変わったら、いまの枠を開く
+  document.querySelectorAll('[data-jikan]').forEach(fillJikan);
+}, 5000);
 
 function autoCollapsed(sec, allDone, nowKey) {
   if (CL.date !== todayJST()) return false;
