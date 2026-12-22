@@ -3494,22 +3494,124 @@
         }
         function cxKey(s) { return (window.ShipKeys && ShipKeys.norm) ? ShipKeys.norm(s) : ''; }
         // チャットの本文から、受注番号らしいもの（英数字6文字以上・数字を含む）を拾う
-        function cxPickNos(text) {
-            const plain = toHalf(String(text || '').replace(/\[[^\]]*\]/g, ' '));
-            const out = [];
-            const add = n => { n = String(n || '').trim(); if (n && out.indexOf(n) < 0) out.push(n); };
-            detectNums(plain, CX_MAX).forEach(x => add(x.n));
-            (plain.match(/[A-Za-z0-9][A-Za-z0-9_\-]{4,}[A-Za-z0-9]/g) || []).forEach(t => {
-                if (!/\d/.test(t) || t.replace(/[^0-9A-Za-z]/g, '').length < 6) return;
-                if (/^\d{1,4}-\d{1,4}(-\d{1,4})?$/.test(t)) return;   // 電話番号・郵便番号っぽいものは外す
-                add(t);
-            });
-            return out.slice(0, CX_MAX);
+        //   戻り値：{ nos:受注番号, dropped:[{ n, why }] }　dropped は商品コードなどとして外した番号（画面に出して、押せば戻せる）
+        //   見分け方：①「商品コード：」「受注番号：」などの見出し・表の列名 ②JAN・ASINの形
+        //             ③同じ行・同じチャットに、形で受注番号とわかる番号（楽天・Amazon・Shopeeなど）があるか
+        const CX_LABEL_RE = /(?<prod>(?:商品|製品|アイテム)(?:管理)?(?:コード|番号|ID|No\.?|CD|名)|(?:独自|自社|システム連携用)(?:商品)?(?:SKU|コード)|管理番号|バーコード|品番|型番|型式|品名|(?<![A-Za-z0-9])(?:FNSKU|SKU|JAN|EAN|GTIN|ASIN)(?:コード|番号|ID)?(?![A-Za-z0-9_\-]))|(?<order>(?:ご?注文|受注|オーダー)\s*(?:管理)?\s*(?:番号|ID|No\.?|コード)|(?<![A-Za-z0-9])order\s*(?:id|no\.?|number|sn)(?![A-Za-z])|(?:追跡|伝票|送り状|お問い?合わ?せ)番号)|(?<other>電話(?:番号)?|(?<![A-Za-z0-9])TEL(?![A-Za-z0-9])|郵便番号|住所|数量|個数|氏名|お名前|金額|価格)/gi;
+        const CX_TOKEN_RE = /[A-Za-z0-9][A-Za-z0-9_\-]{4,}[A-Za-z0-9]/g;
+        function cxIsJan(t) {   // 45・49・69で始まる13桁で、最後の桁（検算用）が合うもの
+            if (!/^(45|49|69)\d{11}$/.test(t)) return false;
+            let sum = 0;
+            for (let i = 0; i < 12; i++) sum += Number(t[i]) * (i % 2 ? 3 : 1);
+            return (10 - sum % 10) % 10 === Number(t[12]);
         }
+        function cxScanNos(text) {
+            const hasLabel = v => { CX_LABEL_RE.lastIndex = 0; return CX_LABEL_RE.test(v); };
+            // Chatworkのタグは消す（[商品コード] のような見出しは残す）
+            const base = String(text || '').replace(/\[([^\]]*)\]/g, (m, v) => hasLabel(v) ? ' ' + v + ' ' : ' ')
+                .normalize('NFKC').replace(/[\[\]]/g, ' ').replace(/[‐‑–—−]/g, '-').replace(/\r\n?/g, '\n');
+            const plain = base.replace(/https?:\/\/[^\s<>"]+/g, ' ');   // 商品ページのURLの中の番号は見ない
+            const known = new Set(detectNums(plain, CX_MAX * 3).map(x => x.n));
+            const cand = [];   // { n, kind:'order'|'prod'|'other'|'' , strong, why, line }
+            const strongOf = t => known.has(t) || known.has(t.replace(/-/g, '')) && /^\d{4}-\d{4}-\d{4}$/.test(t) || /^[a-z0-9][a-z0-9\-]*-1\d{7}$/.test(t);   // 最後はYahoo（ストアID-8桁）
+            const push = (t, kind, line, extra) => {
+                t = t.replace(/^No[.\-_]?(?=\d)/i, '');
+                if (/^\d{4}-\d{4}-\d{4}$/.test(t) && known.has(t.replace(/-/g, ''))) t = t.replace(/-/g, '');
+                if (!/\d/.test(t) || t.replace(/[^0-9A-Za-z]/g, '').length < 6) return null;
+                if (!known.has(t) && /^\d{1,4}-\d{1,4}(-\d{1,4})?$/.test(t)) return null;   // 電話番号・郵便番号・日付っぽいもの
+                const c = Object.assign({ n: t, kind, strong: strongOf(t), why: '', line }, extra || {});
+                cand.push(c);
+                return c;
+            };
+            let carry = '', carrySeen = false, table = null;
+            plain.split('\n').forEach((line, li) => {
+                if (!line.trim()) { if (carrySeen) carry = ''; table = null; return; }
+                // 見出しと番号を、出てくる順に並べる
+                const parts = [];
+                for (const m of line.matchAll(CX_LABEL_RE)) parts.push({ at: m.index, end: m.index + m[0].length, label: m.groups.prod ? 'prod' : m.groups.order ? 'order' : 'other' });
+                const labels = parts.slice();
+                for (const m of line.matchAll(CX_TOKEN_RE)) if (/\d/.test(m[0]) && !labels.some(l => m.index < l.end && m.index + m[0].length > l.at)) parts.push({ at: m.index, end: m.index + m[0].length, tok: m[0] });
+                parts.sort((a, b) => a.at - b.at);
+                const toks = parts.filter(x => x.tok);
+                // 表：見出しだけの行があれば、列ごとに見分ける
+                const delim = line.indexOf('\t') >= 0 ? /\t/ : /[|,、]/.test(line) ? /[|,、]/ : /\s{2,}/;
+                if (!toks.length && labels.length) {
+                    const cells = line.trim().split(delim);
+                    if (cells.length >= 2) {
+                        table = { delim, kinds: cells.map(c => { CX_LABEL_RE.lastIndex = 0; const m = CX_LABEL_RE.exec(c); return !m ? 'other' : m.groups.prod ? 'prod' : m.groups.order ? 'order' : 'other'; }) };
+                        if (table.kinds.indexOf('order') < 0 && table.kinds.indexOf('prod') < 0) table = null;
+                        carry = '';
+                        return;
+                    }
+                }
+                if (table && !labels.length) {
+                    const cells = line.trim().split(table.delim);
+                    if (cells.length === table.kinds.length) {
+                        const hasOrder = table.kinds.indexOf('order') >= 0;
+                        cells.forEach((c, ci) => (c.match(CX_TOKEN_RE) || []).forEach(t => push(t, table.kinds[ci] === 'other' && !hasOrder ? '' : table.kinds[ci], li)));
+                        return;
+                    }
+                }
+                let cur = carry;
+                const row = [];
+                parts.forEach(x => {
+                    if (x.label) { cur = x.label; return; }
+                    // 「ABC-123 ×2」「ABC-123 2個」のように、すぐ後ろに数量が付く英字入りの番号は商品
+                    const qty = /[A-Za-z]/.test(x.tok) && /^\s*(?:[x×*✕]\s*\d|\d{1,3}\s*(?:個|点|枚|本|足|着|箱|セット))/i.test(line.slice(x.end));
+                    const c = push(x.tok, cur, li, { qty });
+                    if (c) row.push(c);
+                });
+                if (labels.length) {   // 見出しだけで終わった行は、次の行から番号が続く
+                    const last = parts[parts.length - 1];
+                    carry = last.label ? last.label : ''; carrySeen = false;
+                } else if (carry && toks.length) carrySeen = true;
+                // 見出しのないタブ区切り：いちばん左の番号だけ受注番号とみなす（形でわかる番号があれば、それを優先）
+                if (/\t/.test(line) && row.length > 1 && !row.some(c => c.kind || c.strong)) row.slice(1).forEach(c => { c.weak = true; });
+            });
+            const lineOrder = new Set(cand.filter(c => c.kind !== 'prod' && c.kind !== 'other' && (c.strong || c.kind === 'order')).map(c => c.line));
+            const lineDigits = new Set(cand.filter(c => !c.kind && /^\d{6,}$/.test(c.n) && !cxIsJan(c.n)).map(c => c.line));
+            const anyOrder = lineOrder.size > 0;
+            const nos = [], dropped = new Map();
+            cand.forEach(c => {
+                const alpha = /[A-Za-z]/.test(c.n);
+                const why = c.kind === 'prod' ? '商品コードの欄'
+                    : c.kind === 'other' ? '受注番号ではない欄'
+                    : c.kind === 'order' || c.strong ? ''
+                    : cxIsJan(c.n) ? 'JANコード'
+                    : /^(B0[0-9A-Z]{8}|X00[0-9A-Z]{7})$/.test(c.n) ? 'Amazonの商品コード'
+                    : /^0\d{9,10}$/.test(c.n) ? '電話番号らしい'
+                    : c.qty ? '後ろに数量がある'
+                    : c.weak ? '受注番号の右の列'
+                    : alpha && (lineOrder.has(c.line) || lineDigits.has(c.line)) ? '同じ行に受注番号がある'
+                    : alpha && anyOrder ? 'ほかに受注番号がある' : '';
+                if (!why) { if (nos.indexOf(c.n) < 0) nos.push(c.n); }
+                else if (!dropped.has(c.n)) dropped.set(c.n, why);
+            });
+            // URLの中にだけある Amazon・楽天・メルカリの注文番号も拾う
+            detectNums(base, CX_MAX).forEach(x => { if ((x.type === 'Amazon' || x.type === '注文') && nos.indexOf(x.n) < 0 && !dropped.has(x.n)) nos.push(x.n); });
+            return { nos: nos.slice(0, CX_MAX), dropped: [...dropped].filter(([n]) => nos.indexOf(n) < 0).slice(0, 60).map(([n, why]) => ({ n, why })) };
+        }
+        // 外した番号の一覧（押すと受注番号に戻す）
+        function cxDroppedHtml() {
+            const d = (cxCtx && cxCtx.dropped) || [];
+            if (!d.length) return '';
+            return `<div class="text-xs text-slate-500 mt-2">商品コードなどとみて外しました（受注番号なら押すと入ります）</div>
+                <div class="flex flex-wrap gap-2 mt-1">${d.map((x, i) => `<button onclick="cxUndrop(${i})" class="num-chip" title="${esc(x.why)}">＋ ${esc(x.n)}</button>`).join('')}</div>`;
+        }
+        window.cxUndrop = function(i) {
+            const x = cxCtx && cxCtx.dropped && cxCtx.dropped[i]; if (!x) return;
+            cxCtx.dropped.splice(i, 1);
+            cxCtx.force.add(cxKey(x.n));
+            const ta = document.getElementById('cx_nos');
+            ta.value = (ta.value.trim() + ' ' + x.n).trim();
+            document.getElementById('cx_dropped').innerHTML = cxDroppedHtml();
+        };
         window.openCancelForm = function(key, num) {
             const m = key ? (window.messageStore[key] || {}) : {};
-            cxCtx = { roomId: m.roomId || '', roomName: m.roomName || '' };
-            const nos = num ? [num] : cxPickNos(m.rawBody || m.body || '');
+            const scan = num ? { nos: [num], dropped: [] } : cxScanNos(m.rawBody || m.body || '');
+            const nos = scan.nos;
+            // force：商品コードとみなさない番号／sel：まとめてキャンセルのチェック（探し直しても残す）
+            cxCtx = { roomId: m.roomId || '', roomName: m.roomName || '', dropped: scan.dropped, force: new Set(num ? [cxKey(num)] : []), sel: {} };
             document.getElementById('sheetActionsTitle').textContent = '🚫 受注番号でキャンセル・⏸ 出荷保留';
             document.getElementById('sheetActionsBody').innerHTML = `
                 <div class="p-5 space-y-3">
@@ -3517,7 +3619,8 @@
                     ${m.body ? `<div class="text-xs text-slate-500 bg-slate-50 rounded-xl p-3 clamp-s">${esc(String(m.body).slice(0, 400))}</div>` : ''}
                     <div><label class="field-label">受注番号（スペース・改行区切りで複数OK。一部だけでも探せます）</label>
                         <textarea id="cx_nos" rows="${Math.min(8, Math.max(2, Math.ceil(nos.length / 3)))}" class="inp font-mono">${esc(nos.join(' '))}</textarea>
-                        <div class="text-xs text-slate-500 mt-1">${num ? '' : nos.length ? `チャットから ${nos.length} 件拾いました。違うものは消してください。` : 'チャットから受注番号が見つかりませんでした。入力してください。'}</div></div>
+                        <div class="text-xs text-slate-500 mt-1">${num ? '' : nos.length ? `チャットから ${nos.length} 件拾いました。違うものは消してください。` : 'チャットから受注番号が見つかりませんでした。入力してください。'}</div>
+                        <div id="cx_dropped">${cxDroppedHtml()}</div></div>
                     <button onclick="cxSearch(this)" class="btn btn-main w-full">🔍 探す</button>
                     <div id="cx_result"></div>
                     <div class="text-xs text-slate-500">キャンセル済みにした受注番号は、出荷通知CSVに入らず、梱包くんでも止まります（まとまるくん・依頼まとめ管理と同じ記録）。<br>出荷保留は、解除するまで梱包くんで止まります（分割くんの出荷保留と同じ記録。ShopeeのOrderIDもOK）。</div>
@@ -3526,6 +3629,23 @@
             openSheet('sheetActions');
             holdLoadList();
         };
+        // 送り状が、その受注番号のものか（ヤマトは品名の中の英数字でも見つかるので、商品コードだと関係ない注文に当たる）
+        function cxShipExact(x, k) {
+            if ([x.tracking, x.orderNo, x.managementNo, x.fixedNo, x.customerManagementNo].some(v => v && cxKey(v) === k)) return true;
+            if (x.carrier === 'sagawa' || (x.nos || []).some(n => String(n) === k)) return true;
+            if (x.orderNo) return false;
+            return String(x.items || '').split(' / ').some(t => { const n = ShipKeys.segOrderNo(t); return n && cxKey(n.replace(/^No[:：.]?\s*/i, '')) === k; });
+        }
+        // 受注CSVの商品コード（AE列）・商品名（AF列）から、商品コードかどうかを調べる
+        function cxProducts() {
+            const c = cxOrdersCache; if (!c) return { skus: new Set(), names: [] };
+            if (!c.products) {
+                const skus = new Set(), names = new Set();
+                c.list.forEach(o => o.rows.forEach(r => { const a = cxKey(r[30]), b = cxKey(r[31]); if (a) skus.add(a); if (b) names.add(b); }));
+                c.products = { skus, names: [...names] };
+            }
+            return c.products;
+        }
         // 部分一致の候補：受注CSV（まとまるくんで読み込んだ14日分）とキャンセル済みの一覧から
         async function cxCandidates(f, cxMap) {
             const map = new Map();
@@ -3560,12 +3680,16 @@
             return map;
         }
         window.cxSearch = async function(btn) {
-            const box = document.getElementById('cx_result');
+            const box = document.getElementById('cx_result'), ctx = cxCtx;
+            if (!ctx || !box || ctx.saving) return;
             if (!window.ShipKeys) { box.innerHTML = '<div class="text-sm text-red-600">ship-keys.js が読み込めていません。chat-reply.html と同じフォルダに ship-keys.js を置いてください。</div>'; return; }
-            const raw = [...new Set(document.getElementById('cx_nos').value.split(/[\s,、，]+/).map(v => toHalf(v).trim()).filter(v => cxKey(v).length >= 4))];
+            const rawKeys = new Set();
+            const raw = document.getElementById('cx_nos').value.split(/[\s,、，]+/).map(v => toHalf(v).trim())
+                .filter(v => { const k = cxKey(v); if (k.length < 4 || rawKeys.has(k)) return false; rawKeys.add(k); return true; });
             if (!raw.length) { box.innerHTML = '<div class="text-sm text-slate-500">受注番号を入れてください（4文字以上）</div>'; return; }
             const overNote = raw.length > CX_MAX ? `<div class="text-xs text-amber-700 mb-2">⚠ ${raw.length}件入っています。一度に探せるのは${CX_MAX}件までなので、先頭の${CX_MAX}件を探しました。残りは分けて探してください。</div>` : '';
             raw.splice(CX_MAX);
+            ctx.items = null;
             if (btn) { btn.disabled = true; btn.textContent = '探しています…'; }
             box.innerHTML = '<div class="text-sm text-slate-500">探しています…</div>';
             try {
@@ -3575,7 +3699,8 @@
                 const hdd = await f.getDoc(f.doc(f.db, 'settings', 'ship_holds')).catch(() => null);   // 出荷保留（読み取り1回）
                 const holdMap = (hdd && hdd.exists() && hdd.data().holds) || {};
                 // 入れた番号ごとに送り状を探す。見つからなければ、受注CSVから部分一致で探す
-                const items = [], picks = [];
+                const items = [], picks = [], prods = [];
+                const addItem = it => { if (!items.some(x => x.key === it.key)) items.push(it); };
                 let cands = null, candErr = '';
                 // 送り状は、番号ごとの検索を8件ずつ同時に進める（件数が多くても待たされないように）
                 const shipsList = await mapLimited(raw, 8, async w => {
@@ -3587,17 +3712,23 @@
                     const w = raw[wi];
                     const k = cxKey(w);
                     const ships = shipsList[wi];
-                    if (ships.length || cxMap[k]) { items.push({ word: w, key: k, ships }); continue; }
+                    const exact = ships.some(x => cxShipExact(x, k));
+                    if (exact || cxMap[k]) { addItem({ word: w, key: k, ships: exact ? ships : [] }); continue; }
                     if (!cands && !candErr) { try { cands = await cxCandidates(f, cxMap); } catch (e) { candErr = fsErrText(e); } }
                     const c = cands && cands.get(k);
-                    if (c) { items.push({ word: c.orderNo, key: k, ships, cand: c }); continue; }
-                    const hit = cands ? [...cands.entries()].filter(([ck]) => ck.includes(k)) : [];
+                    if (c) { addItem({ word: c.orderNo, key: k, ships, cand: c }); continue; }
+                    const forced = ctx.force.has(k), pr = cxProducts();
+                    // 受注CSVの商品コードと同じ、または違う注文の送り状の品名にいくつも出てくる番号は、商品コード
+                    if (!forced && (pr.skus.has(k) || new Set(ships.map(x => cxKey(x.orderNo)).filter(Boolean)).size >= 2)) { prods.push({ word: w, key: k }); continue; }
+                    const hit = cands && !forced ? [...cands.entries()].filter(([ck]) => ck.includes(k)) : [];
                     if (hit.length === 1) {
                         const [hk, hc] = hit[0], hs = [];
                         (await f.getDocs(f.query(f.collection(f.db, 'shipments'), f.where('keys', 'array-contains', hk)))).forEach(d => hs.push(Object.assign({ id: d.id }, d.data())));
-                        items.push({ word: hc.orderNo, key: hk, ships: hs, cand: hc, fromPart: w });
-                    } else if (hit.length > 1) picks.push({ word: w, hit: hit.slice(0, 20), more: hit.length - 20 });
-                    else items.push({ word: w, key: k, ships });   // どこにもない番号（まだ受注CSVを読み込んでいない注文など）
+                        addItem({ word: hc.orderNo, key: hk, ships: hs, cand: hc, fromPart: w });
+                    } else if (hit.length > 1) picks.push({ word: w, key: k, hit: hit.slice(0, 20), more: hit.length - 20 });
+                    else if (!forced && k.length >= 6 && ([...pr.skus].some(x => x.includes(k)) || pr.names.some(x => x.includes(k)))) prods.push({ word: w, key: k });
+                    // どこにもない番号（まだ受注CSVを読み込んでいない注文など）。品名に当たっただけの送り状は取り消さない
+                    else addItem({ word: w, key: k, ships: [], loose: ships.length });
                 }
                 // もう出荷通知CSVに出した注文か（直近7日）
                 const sent = new Map();
@@ -3606,33 +3737,9 @@
                     try { const nd = await f.getDoc(f.doc(f.db, 'robotinNotified', id)); if (nd.exists()) (nd.data().keys || []).forEach(x => { if (!sent.has(x)) sent.set(x, id); }); } catch (e) { break; }
                 }
                 items.forEach(it => { it.cx = cxMap[it.key] || null; it.sentOn = sent.get(cxNormSent(it.word)) || ''; it.holdKey = holdKeyOf(it.word); it.hold = holdMap[it.holdKey] || null; });
-                cxCtx.items = items;
-                const candLine = c => c ? [c.name, c.item ? (c.item.length > 24 ? c.item.slice(0, 24) + '…' : c.item) : '', c.date ? c.date.slice(5).replace('-', '/') + '受注CSV' : ''].filter(Boolean).join('／') : '';
-                const tag = (cls, t) => `<span class="text-xs font-bold ${cls}">${esc(t)}</span>`;
-                box.innerHTML = overNote +
-                    (raw.length > 1 ? `<div class="text-xs font-bold text-slate-600 mb-1">${raw.length}件の受注番号を探しました</div>` : '') +
-                    (candErr ? `<div class="text-xs text-amber-700 mb-2">⚠ 一部の番号からは探せませんでした：${esc(candErr)}</div>` : '') +
-                    picks.map(p => `<div class="border border-slate-200 rounded-xl p-3 mt-2">
-                        <div class="text-sm font-bold">「${esc(p.word)}」を含む受注番号が ${p.hit.length + Math.max(0, p.more)}件あります</div>
-                        <div class="space-y-1 mt-2">${p.hit.map(([, c]) => `<button onclick="cxPick('${esc(c.orderNo)}')" class="btn btn-sub w-full" style="height:auto;min-height:40px;white-space:normal;justify-content:flex-start;text-align:left;padding:6px 10px">
-                            <span><b class="font-mono">${esc(c.orderNo)}</b> ${c.cx ? tag('text-red-600', 'キャンセル済み') : c.status ? tag('text-amber-700', c.status) : ''}<span class="block text-xs text-slate-500 font-normal">${esc(candLine(c))}</span></span></button>`).join('')}</div>
-                        ${p.more > 0 ? `<div class="text-xs text-slate-500 mt-1">ほか ${p.more}件。もう少し長く入れてください</div>` : ''}</div>`).join('') +
-                    items.map((it, i) => `<div class="border border-slate-200 rounded-xl p-3 mt-2">
-                        <div class="flex items-center gap-2 flex-wrap"><b class="font-mono">${esc(it.word)}</b>
-                            ${it.cx ? tag('text-red-600', 'キャンセル済み') : ''}${it.hold ? tag('text-amber-700', it.hold.kind === 'manual' ? '出荷保留中' : '欠品で保留中') : ''}${it.cand && it.cand.status ? tag('text-amber-700', it.cand.status) : ''}</div>
-                        ${it.hold ? `<div class="text-xs text-amber-800 mt-1">${it.hold.reason ? '理由：' + esc(it.hold.reason) + '　' : ''}${esc(String(it.hold.at || '').slice(0, 16).replace('T', ' '))}${it.hold.srcName ? '（' + esc(it.hold.srcName) + '）' : ''}</div>` : ''}
-                        ${it.fromPart ? `<div class="text-xs text-slate-500">「${esc(it.fromPart)}」から見つけた受注番号です</div>` : ''}
-                        ${it.cand && candLine(it.cand) ? `<div class="text-xs text-slate-600 mt-1">${esc(candLine(it.cand))}</div>` : ''}
-                        ${it.cx ? `<div class="text-xs text-slate-500 mt-1">${esc(String(it.cx.at || '').slice(0, 16).replace('T', ' '))}</div>` : ''}
-                        ${it.sentOn ? `<div class="text-xs font-bold text-red-600 mt-1">⚠ ${esc(it.sentOn.slice(5).replace('-', '/'))}に出荷通知CSVに出し済みです。Robot-inで発送済みに移す前に、この注文のチェックを外すか、キャンセルのステータスに移してください。</div>` : ''}
-                        <div class="text-xs text-slate-500 mt-1">${it.ships.length ? '送り状：' + it.ships.map(x => `${x.carrier === 'sagawa' ? '佐川' : 'ヤマト'} ${esc(fmtTrk(x.tracking))}（${esc(shipDateStr(x.date) || x.date || '')}）${x.canceled ? '【取り消し済み】' : ''}`).join('、') : '送り状の記録はまだありません（このあと送り状を取り込んでも、出荷通知には入りません）'}</div>
-                        <div class="mt-2">${it.cx
-                            ? `<button onclick="cxSet(${i}, false, this)" class="btn btn-sub w-full" style="height:38px">↺ キャンセル済みを戻す</button>`
-                            : `<button onclick="cxSet(${i}, true, this)" class="btn w-full" style="height:40px;background:#dc2626;color:#fff">🚫 キャンセル済みにする</button>`}
-                            ${it.hold
-                            ? `<button onclick="holdSet(${i}, false, this)" class="btn btn-sub w-full mt-2" style="height:38px">▶ 出荷保留を解除する</button>`
-                            : it.cx ? '' : `<button onclick="holdSet(${i}, true, this)" class="btn w-full mt-2" style="height:40px;background:#f59e0b;color:#fff">⏸ 出荷保留にする（梱包くんで止める）</button>`}</div>
-                    </div>`).join('');
+                if (cxCtx !== ctx || !box.isConnected) return;   // 探している間に別のチャットで開き直した
+                Object.assign(ctx, { items, picks, prods, overNote, candErr, total: raw.length });
+                cxRender();
             } catch (e) {
                 handleFsDenied(e);
                 box.innerHTML = `<div class="text-sm text-red-600">探せませんでした：${esc(fsErrText(e))}${e && e.code === 'permission-denied' ? '<br>Firestoreのルールで、コックピットのログインから shipments・settings/ship_cancels・shipCancels・robotinNotified・robotinOrders を読み書きできるようにしてください。' : ''}</div>`;
@@ -3640,9 +3747,131 @@
                 if (btn) { btn.disabled = false; btn.textContent = '🔍 探す'; }
             }
         };
-        window.cxPick = function(no) {
-            document.getElementById('cx_nos').value = no;
+        // まとめてキャンセルの最初のチェック：発送済み・出荷保留中・商品コードかもしれない番号（品名にだけ出てくる）は外しておく
+        function cxChecked(it) {
+            if (it.cx) return false;
+            const v = cxCtx.sel[it.key];
+            return v === undefined ? !(it.cand && it.cand.status === '発送済み') && !it.hold && !it.loose : v;
+        }
+        function cxRender() {
+                const box = document.getElementById('cx_result'); if (!box || !cxCtx || !cxCtx.items) return;
+                const { items, picks, prods, overNote, candErr, total } = cxCtx;
+                const open = items.filter(it => !it.cx);
+                const candLine = c => c ? [c.name, c.item ? (c.item.length > 24 ? c.item.slice(0, 24) + '…' : c.item) : '', c.date ? c.date.slice(5).replace('-', '/') + '受注CSV' : ''].filter(Boolean).join('／') : '';
+                const tag = (cls, t) => `<span class="text-xs font-bold ${cls}">${esc(t)}</span>`;
+                box.innerHTML = overNote +
+                    (total > 1 ? `<div class="text-xs font-bold text-slate-600 mb-1">${total}件の番号を探しました</div>` : '') +
+                    (prods.length ? `<div class="bg-slate-50 rounded-xl p-3 mt-2"><div class="text-xs text-slate-600">商品コードとみて外しました（受注番号なら押すと入ります）</div>
+                        <div class="flex flex-wrap gap-2 mt-1">${prods.map((p, i) => `<button onclick="cxForce('prods', ${i})" class="num-chip">＋ ${esc(p.word)}</button>`).join('')}</div></div>` : '') +
+                    (candErr ? `<div class="text-xs text-amber-700 mb-2">⚠ 一部の番号からは探せませんでした：${esc(candErr)}</div>` : '') +
+                    picks.map((p, pi) => `<div class="border border-slate-200 rounded-xl p-3 mt-2">
+                        <div class="text-sm font-bold">「${esc(p.word)}」を含む受注番号が ${p.hit.length + Math.max(0, p.more)}件あります</div>
+                        <div class="space-y-1 mt-2">${p.hit.map(([, c], hi) => `<button onclick="cxPick(${pi}, ${hi})" class="btn btn-sub w-full" style="height:auto;min-height:40px;white-space:normal;justify-content:flex-start;text-align:left;padding:6px 10px">
+                            <span><b class="font-mono">${esc(c.orderNo)}</b> ${c.cx ? tag('text-red-600', 'キャンセル済み') : c.status ? tag('text-amber-700', c.status) : ''}<span class="block text-xs text-slate-500 font-normal">${esc(candLine(c))}</span></span></button>`).join('')}</div>
+                        ${p.more > 0 ? `<div class="text-xs text-slate-500 mt-1">ほか ${p.more}件。もう少し長く入れてください</div>` : ''}
+                        <button onclick="cxForce('picks', ${pi})" class="btn btn-sub w-full mt-2" style="height:38px">この中にない（「${esc(p.word)}」のまま使う）</button></div>`).join('') +
+                    items.map((it, i) => `<div class="border border-slate-200 rounded-xl p-3 mt-2">
+                        <div class="flex items-center gap-2 flex-wrap"><label class="flex items-center gap-2 cursor-pointer">${open.length > 1 && !it.cx ? `<input type="checkbox" class="w-5 h-5 accent-indigo-600" ${cxChecked(it) ? 'checked' : ''} onchange="cxCheck(${i}, this.checked)">` : ''}<b class="font-mono break-all">${esc(it.word)}</b></label>
+                            ${it.cx ? tag('text-red-600', 'キャンセル済み') : ''}${it.hold ? tag('text-amber-700', it.hold.kind === 'manual' ? '出荷保留中' : '欠品で保留中') : ''}${it.cand && it.cand.status ? tag('text-amber-700', it.cand.status) : ''}</div>
+                        ${it.hold ? `<div class="text-xs text-amber-800 mt-1">${it.hold.reason ? '理由：' + esc(it.hold.reason) + '　' : ''}${esc(String(it.hold.at || '').slice(0, 16).replace('T', ' '))}${it.hold.srcName ? '（' + esc(it.hold.srcName) + '）' : ''}</div>` : ''}
+                        ${it.fromPart ? `<div class="text-xs text-slate-500">「${esc(it.fromPart)}」から見つけた受注番号です</div>` : ''}
+                        ${it.cand && candLine(it.cand) ? `<div class="text-xs text-slate-600 mt-1">${esc(candLine(it.cand))}</div>` : ''}
+                        ${it.cx ? `<div class="text-xs text-slate-500 mt-1">${esc(String(it.cx.at || '').slice(0, 16).replace('T', ' '))}</div>` : ''}
+                        ${it.sentOn ? `<div class="text-xs font-bold text-red-600 mt-1">⚠ ${esc(it.sentOn.slice(5).replace('-', '/'))}に出荷通知CSVに出し済みです。Robot-inで発送済みに移す前に、この注文のチェックを外すか、キャンセルのステータスに移してください。</div>` : ''}
+                        <div class="text-xs text-slate-500 mt-1">${it.ships.length ? '送り状：' + it.ships.map(x => `${x.carrier === 'sagawa' ? '佐川' : 'ヤマト'} ${esc(fmtTrk(x.tracking))}（${esc(shipDateStr(x.date) || x.date || '')}）${x.canceled ? '【取り消し済み】' : ''}`).join('、') : '送り状の記録はまだありません（このあと送り状を取り込んでも、出荷通知には入りません）'}</div>
+                        ${it.loose ? `<div class="text-xs text-amber-700 mt-1">⚠ 送り状 ${it.loose}件の品名などに同じ文字がありますが、受注番号が一致しないため取り消しません</div>` : ''}
+                        <div class="mt-2">${it.cx
+                            ? `<button onclick="cxSet(${i}, false, this)" class="btn btn-sub w-full" style="height:38px">↺ キャンセル済みを戻す</button>`
+                            : `<button onclick="cxSet(${i}, true, this)" class="btn w-full" style="height:40px;background:#dc2626;color:#fff">🚫 キャンセル済みにする</button>`}
+                            ${it.hold
+                            ? `<button onclick="holdSet(${i}, false, this)" class="btn btn-sub w-full mt-2" style="height:38px">▶ 出荷保留を解除する</button>`
+                            : it.cx ? '' : `<button onclick="holdSet(${i}, true, this)" class="btn w-full mt-2" style="height:40px;background:#f59e0b;color:#fff">⏸ 出荷保留にする（梱包くんで止める）</button>`}</div>
+                    </div>`).join('') +
+                    (open.length > 1 ? `<div class="bg-white border-t border-slate-200 py-2 mt-2" style="position:sticky;bottom:0">
+                        <label class="flex items-center gap-2 text-sm font-bold text-slate-700 cursor-pointer mb-2"><input type="checkbox" id="cx_all" class="w-5 h-5 accent-indigo-600" onchange="cxCheckAll(this.checked)">すべて選ぶ（${open.length}件）</label>
+                        <button id="cx_bulk" onclick="cxSetBulk()" class="btn w-full" style="height:44px;background:#dc2626;color:#fff"></button></div>` : '');
+                cxBulkLabel();
+        }
+        function cxBulkLabel() {
+            const b = document.getElementById('cx_bulk'), all = document.getElementById('cx_all'); if (!b) return;
+            const open = cxCtx.items.filter(it => !it.cx), n = open.filter(cxChecked).length;
+            b.disabled = !n; b.style.opacity = n ? '' : '.4';
+            b.textContent = `🚫 選んだ ${n}件をまとめてキャンセル済みにする`;
+            all.checked = n === open.length; all.indeterminate = n > 0 && n < open.length;
+        }
+        window.cxCheck = function(i, on) {
+            const it = cxCtx && cxCtx.items && cxCtx.items[i]; if (!it) return;
+            cxCtx.sel[it.key] = on;
+            cxBulkLabel();
+        };
+        window.cxCheckAll = function(on) {
+            if (!cxCtx || !cxCtx.items) return;
+            cxCtx.items.forEach(it => { if (!it.cx) cxCtx.sel[it.key] = on; });
+            document.querySelectorAll('#cx_result input[type="checkbox"]').forEach(c => { c.checked = on; });
+            cxBulkLabel();
+        };
+        // 入力欄の番号を1つだけ置き換える（ほかの番号は残す）
+        function cxReplaceNo(key, no) {
+            const ta = document.getElementById('cx_nos');
+            ta.value = ta.value.split(/[\s,、，]+/).filter(Boolean).map(v => cxKey(v) === key ? no : v).join(' ');
+        }
+        window.cxPick = function(pi, hi) {
+            const p = cxCtx && !cxCtx.saving && cxCtx.items && cxCtx.picks[pi]; if (!p) return;
+            cxReplaceNo(p.key, p.hit[hi][1].orderNo);
             cxSearch(null);
+        };
+        // 商品コード・一部だけの番号とみたものを、受注番号としてそのまま使う
+        window.cxForce = function(kind, i) {
+            const p = cxCtx && !cxCtx.saving && cxCtx.items && cxCtx[kind][i]; if (!p) return;
+            cxCtx.force.add(p.key);
+            cxSearch(null);
+        };
+        // キャンセル済みにするときの書き込み（1件・まとめて共通）。shipCancels・一覧を先に、送り状を後に書く
+        async function cxWriteCancel(ctx, list) {
+            const f = await loadFirestore();
+            const at = new Date().toISOString(), atSec = Math.floor(Date.now() / 1000);
+            const keys = {}, ops = [], seen = new Set();
+            list.forEach(it => {
+                keys[it.key] = { orderNo: it.word, at, atSec };
+                ops.push([f.doc(f.db, 'shipCancels', it.key), { key: it.key, orderNo: it.word, canceled: true, at, atSec, reqId: 'cockpit', roomId: String(ctx.roomId || ''), roomName: ctx.roomName || '' }]);
+            });
+            ops.push([f.doc(f.db, 'settings', 'ship_cancels'), { keys, updatedAt: at }]);
+            list.forEach(it => it.ships.forEach(x => {
+                if (x.canceled || seen.has(x.id)) return;
+                seen.add(x.id);
+                ops.push([f.doc(f.db, 'shipments', x.id), { canceled: true, canceledAt: at, canceledReqId: 'cockpit', canceledWord: it.word }]);
+            }));
+            for (let i = 0; i < ops.length; i += 450) {   // 1回の書き込みは500件まで
+                const b = f.writeBatch(f.db);
+                ops.slice(i, i + 450).forEach(([ref, data]) => b.set(ref, data, { merge: true }));
+                await b.commit();
+            }
+            return { at, atSec };
+        }
+        window.cxSetBulk = async function() {
+            const ctx = cxCtx;
+            if (!ctx || !ctx.items || ctx.saving) return;
+            const list = ctx.items.filter(cxChecked);
+            if (!list.length) return;
+            const ships = new Set(); list.forEach(it => it.ships.forEach(x => { if (!x.canceled) ships.add(x.id); }));
+            const sent = list.filter(it => it.sentOn).length;
+            if (!confirm(`次の ${list.length}件をキャンセル済みにしますか？\n\n${list.slice(0, 20).map(it => it.word).join('\n')}${list.length > 20 ? `\nほか ${list.length - 20}件` : ''}`
+                + (ships.size ? `\n\n送り状 ${ships.size}件も取り消します。` : '') + (sent ? `\n\n⚠ ${sent}件は出荷通知CSVに出し済みです。Robot-in側でも止めてください。` : ''))) return;
+            ctx.saving = true;
+            const btns = [...document.querySelectorAll('#cx_result button, #cx_result input')];
+            btns.forEach(b => { b.disabled = true; });
+            document.getElementById('cx_bulk').textContent = '保存中…';
+            try {
+                const rec = await cxWriteCancel(ctx, list);
+                list.forEach(it => { it.cx = { orderNo: it.word, at: rec.at, atSec: rec.atSec }; it.ships.forEach(x => { x.canceled = true; }); });   // 読み直さずに表示だけ直す
+                showToast(`${list.length}件をキャンセル済みにしました`);
+            } catch (e) {
+                handleFsDenied(e);
+                alert('保存できませんでした：' + fsErrText(e) + '\n一部だけ保存されていることがあります。もう一度押すと、同じ内容で保存し直します。');
+            } finally {
+                ctx.saving = false;
+                if (cxCtx === ctx) cxRender();
+            }
         };
         window.cxSet = async function(i, on, btn) {
             const it = cxCtx && cxCtx.items && cxCtx.items[i];
@@ -3653,14 +3882,14 @@
             btn.disabled = true;
             btn.textContent = '保存中…';
             try {
-                const f = await loadFirestore();
-                const b = f.writeBatch(f.db), now = new Date(), sec = Math.floor(now / 1000);
-                b.set(f.doc(f.db, 'shipCancels', it.key), on
-                    ? { key: it.key, orderNo: it.word, canceled: true, at: now.toISOString(), atSec: sec, reqId: 'cockpit', roomId: String(cxCtx.roomId || ''), roomName: cxCtx.roomName || '' }
-                    : { canceled: false, uncanceledAt: now.toISOString(), atSec: sec }, { merge: true });
-                b.set(f.doc(f.db, 'settings', 'ship_cancels'), { keys: { [it.key]: on ? { orderNo: it.word, at: now.toISOString(), atSec: sec } : f.deleteField() }, updatedAt: now.toISOString() }, { merge: true });
-                if (on) live.forEach(x => b.set(f.doc(f.db, 'shipments', x.id), { canceled: true, canceledAt: now.toISOString(), canceledReqId: 'cockpit', canceledWord: it.word }, { merge: true }));
-                await b.commit();
+                if (on) await cxWriteCancel(cxCtx, [it]);
+                else {
+                    const f = await loadFirestore();
+                    const b = f.writeBatch(f.db), now = new Date();
+                    b.set(f.doc(f.db, 'shipCancels', it.key), { canceled: false, uncanceledAt: now.toISOString(), atSec: Math.floor(now / 1000) }, { merge: true });
+                    b.set(f.doc(f.db, 'settings', 'ship_cancels'), { keys: { [it.key]: f.deleteField() }, updatedAt: now.toISOString() }, { merge: true });
+                    await b.commit();
+                }
                 showToast(on ? `${it.word} をキャンセル済みにしました` : `${it.word} のキャンセル済みを戻しました`);
                 cxSearch(null);
             } catch (e) {
