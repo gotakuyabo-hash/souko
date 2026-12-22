@@ -310,7 +310,7 @@
             </div>
             <div class="border-t border-slate-200 pt-4 space-y-3">
                 <label class="field-label">参照マニュアル（Googleスプレッドシート）</label>
-                <div class="text-sm text-slate-700">標準スプレッドシートを自動参照します。</div>
+                <div class="text-sm text-slate-700">下の「改善案を分析」だけで使います（返信文の作成では参照しません）。</div>
                 <button id="suggestRulesBtn" type="button" onclick="suggestRules(this)" class="btn btn-ai w-full">🔍 スプレッドシート・Q&Aも使って改善案を分析</button>
                 <div id="suggestRulesResult" class="space-y-3"></div>
                 <div id="qaCandidatesArea" class="space-y-3"></div>
@@ -819,46 +819,6 @@
     return data;
 }
 
-        window.registerManualAnswer = async function(key, btn) {
-            const m = window.messageStore[key] || {};
-            const reply = document.getElementById(`reply_text_${key}`);
-            const question = String(m.context || m.body || "").trim();
-            const answer = reply ? reply.value.trim() : "";
-            if (!question) {
-                alert("問い合わせ内容がありません");
-                return;
-            }
-            if (!answer) {
-                alert("登録する回答を返信文欄に入力してください");
-                return;
-            }
-            if (!confirm("この回答を参照中のスプレッドシートへ追記しますか？")) return;
-
-            btn.disabled = true;
-            btn.textContent = "登録中...";
-            try {
-                await callApi("append_qa_to_sheet", {
-                    spreadsheetId: REPLY_SPREADSHEET_ID,
-                    gid: REPLY_SPREADSHEET_GID,
-                    qaItems: [{
-                        category: "会話からの登録",
-                        question,
-                        answer,
-                        reason: ""
-                    }],
-                    by: "チャット返信から登録"
-                }, { timeoutMs: 70000 });
-                showToast("参照スプレッドシートへ回答を登録しました");
-                btn.textContent = "✅ 登録しました";
-                setTimeout(() => { btn.textContent = "📝 回答をスプレッドシートに登録"; }, 2000);
-            } catch (e) {
-                alert("スプレッドシートへの回答登録に失敗しました: " + e.message);
-                btn.textContent = "📝 回答をスプレッドシートに登録";
-            } finally {
-                btn.disabled = false;
-            }
-        };
-
         async function fetchWatanabeQa() {
             try {
                 const fs = await loadFirestore();
@@ -1101,14 +1061,23 @@
             const checked = document.querySelectorAll(`#${activeListId()} .room-checkbox:checked`);
             if (!checked.length) return;
             const cards = Array.from(checked).map(cb => cb.closest('.burst-card')).filter(Boolean);
-            const targets = cards.map(card => ({
+            // 指示（伝えたいこと）が入っているカードだけを対象にする（まだ画面に戻していない下書きの指示も見る）
+            const promptOf = key => {
+                const el = document.getElementById(`custom_prompt_${key}`);
+                const id = draftId(key);
+                const saved = id ? loadDrafts()[id] : null;
+                return (el && el.value.trim()) || String((saved && saved.prompt) || '').trim();
+            };
+            const selected = cards.map(card => ({
                 card,
                 key: card.getAttribute('data-card-key') || '',
                 roomId: card.getAttribute('data-room-id') || '',
                 roomName: card.getAttribute('data-room-name') || ''
             })).filter(x => x.key);
-            if (!targets.length) { showToast("下書き作成できるカードがありません"); return; }
-            const replace = confirm(`${targets.length} 件のAI下書きを作成します。\n既存の本文があるルームも、作成した本文で置き換えますか？`);
+            const targets = selected.map(x => ({ ...x, prompt: promptOf(x.key) })).filter(x => x.prompt);
+            const skipped = selected.length - targets.length;
+            if (!targets.length) { showToast("伝えたいことを一言入れたカードがありません"); return; }
+            const replace = confirm(`${targets.length} 件のAI下書きを作成します。${skipped ? `（指示が空の ${skipped} 件は作成しません）` : ''}\n既存の本文があるルームも、作成した本文で置き換えますか？`);
             btn.disabled = true;
             let created = 0;
             let failed = 0;
@@ -1116,7 +1085,6 @@
                 const target = targets[i];
                 const m = window.messageStore[target.key] || {};
                 const textarea = document.getElementById(`reply_text_${target.key}`);
-                const promptInput = document.getElementById(`custom_prompt_${target.key}`);
                 if (!textarea) continue;
                 const id = draftId(target.key);
                 const savedDraft = id ? (loadDrafts()[id] || null) : null;
@@ -1127,12 +1095,11 @@
                         room_id: m.roomId || target.roomId,
                         room_name: m.roomName || target.roomName || "ルーム",
                         context: m.context || m.body || "",
-                        custom_prompt: promptInput ? promptInput.value.trim() : "",
-                        sheet_id: REPLY_SPREADSHEET_ID, sheet_gid: REPLY_SPREADSHEET_GID
+                        custom_prompt: target.prompt
                     }, { timeoutMs: 70000 });
                     textarea.value = (data.ai_reply || "").trim();
                     textarea.dispatchEvent(new Event("input", { bubbles: true }));
-                    logAiDraft(m, data.ai_reply || "", promptInput ? promptInput.value.trim() : "", m.context || m.body || "", 'reply');
+                    logAiDraft(m, data.ai_reply || "", target.prompt, m.context || m.body || "", 'reply');
                     const panel = document.getElementById(`reply_panel_${target.key}`);
                     if (panel && panel.style.display === 'none') panel.style.display = 'block';
                     created++;
@@ -1143,7 +1110,7 @@
             }
             btn.disabled = false;
             btn.textContent = "✨ 下書きを一括作成";
-            showToast(`下書き作成: ${created}件${failed ? `、失敗 ${failed}件` : ""}`);
+            showToast(`下書き作成: ${created}件${failed ? `、失敗 ${failed}件` : ""}${skipped ? `、指示なし ${skipped}件` : ""}`);
         };
         window.batchSendDrafts = async function(btn) {
             const checked = document.querySelectorAll(`#${activeListId()} .room-checkbox:checked`);
@@ -1376,17 +1343,15 @@
             const rp = st.replyTo;
             return `
                 <div id="reply_panel_${key}" class="mt-3 pt-3 border-t border-slate-100 space-y-2" style="display:none;">
-                    <div class="text-xs font-bold text-indigo-700">参照マニュアル: 標準マニュアル</div>
                     <select id="member_select_${key}" ${members ? 'data-loaded="1"' : ''} onchange="insertMentionForMsg('${key}')" class="inp" ${isLine() ? 'style="display:none"' : ''}>${memberOptionsHtml(members)}</select>
                     <div class="flex gap-2">
-                        <input type="text" id="custom_prompt_${key}" placeholder="AIへの指示（任意）例：丁寧にお断り" class="inp flex-1 min-w-0 bg-slate-50">
-                        <button onclick="generateAiReplyForMessage('${key}', this)" class="btn btn-ai shrink-0">✨ シート＋プロンプトで作成</button>
+                        <input type="text" id="custom_prompt_${key}" placeholder="伝えたいこと 例：承知、本日発送" class="inp flex-1 min-w-0 bg-slate-50">
+                        <button onclick="generateAiReplyForMessage('${key}', this)" class="btn btn-ai shrink-0">✨ 返信文を作成</button>
                     </div>
                     <div class="flex gap-2">${promptTemplateControlHtml(key)}</div>
                     <button onclick="openRoomNote('${key}')" class="text-xs font-bold text-indigo-600 py-1 cursor-pointer">📋 このルームの状況の整理（AIに渡す）</button>
                     <textarea id="reply_text_${key}" rows="6" placeholder="返信文" class="inp"></textarea>
                     <button type="button" onclick="copyQaDocForClaude('${key}', this)" class="btn btn-sub w-full">🧠 Claude推敲用QAドキュメントを作成</button>
-                    <button type="button" onclick="registerManualAnswer('${key}', this)" class="btn btn-sub w-full">📝 回答をスプレッドシートに登録</button>
                     <button onclick="useLastSent('${key}')" class="btn btn-sub w-full">📋 直前の送信文を使う</button>
                     ${rp && rp.mid ? `<label class="flex items-center gap-2 text-sm text-slate-600 py-1 cursor-pointer">
                         <input type="checkbox" id="rp_${key}" ${isLine() ? '' : 'checked'} class="w-5 h-5 accent-indigo-600 shrink-0">
@@ -2682,8 +2647,7 @@
             try {
                 const data = await callApi("generate_ai_reply", {
                     mode: "compose", room_id: m.roomId, room_name: m.roomName || "ルーム",
-                    context: m.context || "", custom_prompt: intent,
-                    sheet_id: REPLY_SPREADSHEET_ID, sheet_gid: REPLY_SPREADSHEET_GID
+                    context: m.context || "", custom_prompt: intent
                 });
                 textarea.value = toLines + (data.ai_reply || "");
                 logAiDraft(m, data.ai_reply || "", intent, m.context || "", 'compose');
@@ -4050,11 +4014,43 @@
         function questionBoxHtml(rid) {
             return roomQuestionsOf(rid).map(q => {
                 if (q.status === 'answered') {
-                    return `<div class="q-box q-answered"><b>👤 ${esc(q.answeredBy || '渡辺さん')}の回答（${esc(q.label || '')}）</b>\n${esc(q.answer || '')}<div class="text-xs opacity-75 mt-1">質問：${esc(q.question || '')}</div></div>`;
+                    return `<div class="q-box q-answered"><b>👤 ${esc(q.answeredBy || '渡辺さん')}の回答（${esc(q.label || '')}）</b>\n${esc(q.answer || '')}<div class="text-xs opacity-75 mt-1">質問：${esc(q.question || '')}</div>${q.answer ? `<div style="white-space:normal" class="mt-2"><button type="button" onclick="replyWithAnswer(${Number(q.no) || 0}, '${safeId(rid)}', this)" class="btn btn-ai w-full">✨ この回答で返信文を作成</button></div>` : ''}</div>`;
                 }
                 return `<div class="q-box q-open"><b>👤 渡辺さんに質問中（${esc(q.label || '')}・${esc(waitLabel(q.askedAt || 0).replace('待ち', '前'))}）</b>\n${esc(q.question || '')}<div style="white-space:normal" class="mt-2"><button onclick="cancelQuestion(${Number(q.no) || 0}, '${safeId(rid)}')" class="btn btn-s btn-sub">✖️ 質問を取り下げる</button></div></div>`;
             }).join('');
         }
+
+        // 渡辺さんの回答を「伝えたいこと」に入れて、カードの返信欄で返信文を作る（送信はしない）
+        window.replyWithAnswer = async function(no, rid, btn) {
+            const q = roomQuestionsOf(rid).find(x => Number(x.no) === Number(no) && x.status === 'answered');
+            const card = btn.closest('.burst-card');
+            const key = card ? card.getAttribute('data-card-key') : '';
+            const panel = key ? document.getElementById(`reply_panel_${key}`) : null;
+            if (!q || !q.answer || !panel) { showToast('読み込み中です。少し待ってからもう一度押してください'); return; }
+            const textarea = document.getElementById(`reply_text_${key}`);
+            const promptInput = document.getElementById(`custom_prompt_${key}`);
+            if (bodyForCompare(textarea.value) && !confirm('書きかけの返信文を、新しく作る文章で置き換えますか？')) return;
+            // 入力済みの指示は残して、回答を後ろに足す（同じ回答は二重に入れない）
+            const answer = String(q.answer).replace(/\s+/g, ' ').trim();
+            const typed = promptInput.value.trim();
+            if (typed.indexOf(answer) === -1) {
+                promptInput.value = (typed ? typed + ' ／ ' : '') + '次の内容を伝える（社内だけの話は書かない）：' + answer;
+                promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            if (panel.style.display === 'none') {
+                const tBtn = card.querySelector(`[onclick^="toggleReply('${key}'"]`);
+                if (tBtn) toggleReply(key, tBtn); else panel.style.display = 'block';
+            }
+            const label = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = '作成中…';
+            try {
+                await generateAiReplyForMessage(key, panel.querySelector('[onclick^="generateAiReplyForMessage("]'));
+            } finally {
+                btn.disabled = false;
+                btn.textContent = label;
+            }
+        };
 
         window.openAskForm = function(key) {
             if (!key) return openAskFormSolo();
@@ -4787,14 +4783,18 @@
             const textarea = document.getElementById(`reply_text_${key}`);
             const promptInput = document.getElementById(`custom_prompt_${key}`);
             const customPrompt = promptInput ? promptInput.value.trim() : "";
+            if (!customPrompt) {
+                showToast("伝えたいことを一言入れてください");
+                if (promptInput) promptInput.focus();
+                return;
+            }
             const toLines = (textarea.value.match(/^\[To:\d+\][^\n]*\n/gm) || []).join("");
             btnEl.disabled = true;
             btnEl.textContent = "作成中…";
             try {
                 const data = await callApi("generate_ai_reply", {
                     room_id: m.roomId, room_name: m.roomName || "ルーム",
-                    context: m.context || m.body || "", custom_prompt: customPrompt,
-                    sheet_id: REPLY_SPREADSHEET_ID, sheet_gid: REPLY_SPREADSHEET_GID
+                    context: m.context || m.body || "", custom_prompt: customPrompt
                 });
                 textarea.value = toLines + (data.ai_reply || "");
                 textarea.dispatchEvent(new Event("input", { bubbles: true }));
@@ -4803,7 +4803,7 @@
                 alert("AI作成エラー: " + e.message);
             } finally {
                 btnEl.disabled = false;
-                btnEl.textContent = "✨ シート＋プロンプトで作成";
+                btnEl.textContent = "✨ 返信文を作成";
             }
         };
 
@@ -5661,7 +5661,6 @@
             }
         };
     </script>
-<script src="auto-reply-addon.js"></script>
 <!--portal-back-->
 <a href="/" id="portal-back" draggable="false" title="ポータルに戻る（上下に動かせます）" aria-label="ポータルに戻る" style="--pb-top:50%">🏠</a>
 <style>
