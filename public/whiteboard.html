@@ -55,7 +55,8 @@
       display: flex; flex-direction: column; min-width: 0; overflow: hidden;
       background: #0b1224; border: 1px solid var(--line); border-radius: 16px;
     }
-    .tile.wide { grid-column: 1 / -1; }
+    /* 3列のときは大きな表も1列に収める（1列・2列のときは横幅いっぱい） */
+    body:not([data-cols="3"]) .tile.wide { grid-column: 1 / -1; }
     .tile-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 12px 18px; border-bottom: 1px solid var(--line); }
     .tile-head h3 { flex: 1; min-width: 0; margin: 0; color: #a5b4fc; font-size: calc(var(--fs) * 1.1); line-height: 1.45; overflow-wrap: anywhere; }
     .tile-head button { height: 30px; padding: 0 10px; font-size: 12px; color: var(--muted); }
@@ -103,7 +104,18 @@
     dialog .tile { --fs: 1em; background: #0b1224; }
     dialog .tile-head { position: sticky; top: 0; z-index: 1; background: #0b1224; }
 
-    @media (max-width: 1000px) { #board { --cols: min(var(--n, 1), 2) !important; } }
+    /* 幅がせまいタイルでは、大きな表を1行ずつのカードで見せる */
+    .table-wrap { container-type: inline-size; }
+    @container (max-width: 700px) {
+      table.big, .big tbody { display: block; }
+      .big tr:first-child { display: none; }
+      .big tr { display: block; padding: 10px 14px; border-bottom: 1px solid #334155; }
+      .big tr:last-child { border-bottom: 0; }
+      .big td, .big td.long, dialog .big td { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 10px; min-width: 0; padding: 3px 0; border: 0; overflow-wrap: anywhere; }
+      .big td::before { content: attr(data-label); color: var(--muted); font-size: .88em; }
+      .big td:empty { display: none; }
+      .big .chip { justify-self: start; }
+    }
     @media (max-width: 760px) {
       #board { grid-template-columns: minmax(0, 1fr); gap: 16px; }
       .app-header { padding: 10px 14px; }
@@ -165,7 +177,7 @@
       return n;
     }
 
-    let data = null, lastJson = "", tabId = "", cols = "3", loading = false, lastLoad = 0;
+    let data = null, lastJson = "", tabId = "", loading = false, lastLoad = 0;
 
     const textOf = (e) => (e.spans || []).map((s) => s.t).join("");
     const isBlank = (e) => e.type === "table"
@@ -264,12 +276,13 @@
     function makeTable(rows) {
       const wrap = el("div", "table-wrap");
       wrap.tabIndex = 0;
-      const table = el("table");
+      const table = el("table", rows[0].length >= 4 ? "big" : "");
       rows.forEach((r, i) => {
         const tr = el("tr");
-        r.forEach((v) => {
+        r.forEach((v, c) => {
           const t = v.trim();
           const cell = el(i ? "td" : "th");
+          if (i) cell.dataset.label = (rows[0][c] || "").trim().replace(/\s*[(（].*[)）]$/, "");
           if (i && Object.hasOwn(CHIPS, t)) cell.appendChild(el("span", "chip " + CHIPS[t], t));
           else cell.textContent = t;
           if (/^\d{4}[-\/]\d{1,2}[-\/]\d{1,2}$/.test(t)) cell.classList.add("date");
@@ -300,7 +313,6 @@
       if (tile.items.length) tile.items.forEach((x) => body.appendChild(makeRow(x)));
       else body.appendChild(el("p", "none", "まだ記入がありません"));
       card.append(head, body);
-      card.dataset.wide = wide ? "1" : "";
       return card;
     }
 
@@ -324,10 +336,6 @@
       const cards = tiles.map((t) => makeTile(t));
       $("board").replaceChildren(...(cards.length ? cards
         : [el("p", "notice", "まだ何も書かれていません。「Docsで編集」から書き込むと、ここに表示されます。")]));
-      // タイルが少ないときに空きの列ができないようにする
-      const n = Math.max(1, Math.min(Number(cols), cards.filter((c) => !c.dataset.wide).length));
-      $("board").style.setProperty("--cols", n);
-      $("board").style.setProperty("--n", n);
     }
 
     function setStatus(text, bad) {
@@ -382,7 +390,10 @@
       set(btns.some((b) => b.dataset.v === saved) ? saved : def);
     }
     setupPicker("sizePicker", "size", "medium", (v) => { document.body.dataset.size = v; });
-    setupPicker("colPicker", "cols", "3", (v) => { cols = v; render(); });
+    setupPicker("colPicker", "cols", "3", (v) => {
+      document.body.dataset.cols = v;
+      $("board").style.setProperty("--cols", v);
+    });
     tabId = store.get("tab", "");
 
     $("reload").onclick = load;
