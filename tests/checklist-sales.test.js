@@ -78,3 +78,9 @@ test('登録の入力チェック', () => {
   assert.match(saleCheck({ ...v, peakDate: '2027-01-04' }, ['SG']), /ピーク/);
   assert.match(saleCheck({ ...v, warehouseAlertEnd: '2026-12-30' }, ['SG']), /警戒/);
 });
+test('過ぎた日を見るときは、終了にしたセールもその日の時点で出す', () => {
+  const d = sale({ status: 'ended' });
+  assert.equal(buildSales([d], '2027-01-16', true).length, 1);
+  assert.equal(buildSales([d], '2027-01-16').length, 0);
+  assert.equal(buildSales([sale({ status: 'cancelled' })], '2027-01-16', true).length, 0);
+});

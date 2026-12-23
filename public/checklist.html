@@ -3955,7 +3955,7 @@ function renderNotes() {
 }
 
 /* ===== セール情報（Firestore の mall_sales。見るだけ） ===== */
-const SALE = { docs: [], loaded: false, cfg: {}, cfgLoaded: false, edit: null, demo: false, error: false, open: false, day: '' };
+const SALE = { docs: [], loaded: false, cfg: {}, cfgLoaded: false, edit: null, since: '', unsub: null, demo: false, error: false, open: false, day: '' };
 const SALE_MAX = 3;                                          // ふだん見せる件数。残りは折りたたむ
 const SALE_LEAD = { high: 14, medium: 7, low: 7 };           // 開始の何日前から出すか
 const SALE_RANK = { high: 0, medium: 1, low: 2 };
@@ -3976,8 +3976,8 @@ const SALE_RULES = [
 const saleRuleOn = (r, cfg) => typeof cfg.rules?.[r.id] === 'boolean' ? cfg.rules[r.id] : !r.off;
 const saleAfter = cfg => Number.isInteger(cfg.after) ? cfg.after : 3;   // ゾロ目セールのあと、出荷の警戒を続ける日数
 /* 定例セールを mall_sales と同じ形で作る。小さいポイントの日は前日から・いつも控えめな色で出す */
-function saleAutoDocs(today, cfg, docs, all = false) {
-  const own = docs.filter(d => d.status !== 'cancelled' && d.status !== 'ended'), out = [];
+function saleAutoDocs(today, cfg, docs, all = false, past = false) {
+  const own = docs.filter(d => d.status !== 'cancelled' && (past || d.status !== 'ended')), out = [];
   for (let n = -8; n <= 14; n++) {
     const date = fmtD(addDays(parseDate(today), n)), [, m, d] = date.split('-').map(Number);
     for (const r of SALE_RULES) {
@@ -3992,11 +3992,11 @@ function saleAutoDocs(today, cfg, docs, all = false) {
   return out;
 }
 /* mall_sales の中身から、today（YYYY-MM-DD）に出すセールを、出す順に並べて返す */
-function buildSales(docs, today) {
+function buildSales(docs, today, past = false) {   // past：過ぎた日を見ているとき。「終了」にしたセールも、その日の時点では出す
   const groups = new Map();
   for (const d of docs) {
     if (!d.title || !isYmd(d.startDate) || !isYmd(d.endDate)) { console.warn('mall_sales: 名前か日付が正しくありません', d); continue; }
-    if (d.status === 'cancelled' || d.status === 'ended') continue;
+    if (d.status === 'cancelled' || (d.status === 'ended' && !past)) continue;
     const until = isYmd(d.warehouseAlertEnd) ? d.warehouseAlertEnd : d.endDate;
     if (until < today) continue;
     const mall = String(d.mall || '').trim().toLowerCase(), title = String(d.title).trim();
@@ -4024,15 +4024,16 @@ function buildSales(docs, today) {
     .sort((a, b) => SALE_PHASE[a.phase] - SALE_PHASE[b.phase] || SALE_RANK[a.level] - SALE_RANK[b.level]
       || a.toAlert - b.toAlert || a.key.localeCompare(b.key));
 }
-function saleWhen(g, today) {
-  if (g.peaks.includes(today)) return '今日がピーク';
-  const oneDay = g.start === g.end;
-  if (oneDay && (g.left === 0 || (g.left === 1 && g.phase !== 'alert'))) return g.left ? '明日' : '今日';
-  if (g.left > 0) return (g.phase === 'alert' ? '警戒中・' : '') + (g.left === 1 ? '明日から' : `あと${g.left}日`);
-  if (g.left === 0) return '今日から';
-  return g.end >= today ? '開催中' : '終了後の出荷に注意';
+/* day は見ている日付。今日以外を見ているときは「今日」「明日」と書かない */
+function saleWhen(g, day, isToday) {
+  if (g.peaks.includes(day)) return isToday ? '今日がピーク' : 'ピーク当日';
+  const oneDay = g.start === g.end, warn = g.left > 0 && g.phase === 'alert' ? '警戒中・' : '';
+  if (g.left > 1) return `${warn}あと${g.left}日`;
+  if (g.left === 1) return warn + (isToday ? (oneDay ? '明日' : '明日から') : '開始の前日');
+  if (g.left === 0) return isToday ? (oneDay ? '今日' : '今日から') : (oneDay ? '当日' : '開始日');
+  return g.end >= day ? '開催中' : '終了後の出荷に注意';
 }
-function saleCard(g, today) {
+function saleCard(g, day, isToday) {
   const region = g.regions.join('/');
   const sub = [g.start === g.end ? shortDate(g.start) : `${shortDate(g.start)}〜${shortDate(g.end)}`,
     g.peaks.length ? `ピーク ${g.peaks.map(shortDate).join('・')}` : '',
@@ -4041,18 +4042,20 @@ function saleCard(g, today) {
     h('div', { class: 'sale-top' },
       h('span', { class: 'sale-mall', 'data-mall': g.mall }, SALE_MALLS[g.mall] || g.mall || 'その他'),
       region && region !== 'JP' ? h('span', { class: 'sale-region' }, `（${region}）`) : null,
-      h('span', { class: 'sale-when' }, saleWhen(g, today))),
+      h('span', { class: 'sale-when' }, saleWhen(g, day, isToday))),
     h('div', { class: 'sale-title' }, g.title),
     h('div', { class: 'sale-sub' }, sub),
     g.notes.length ? h('div', { class: 'sale-note' }, g.notes.join('\n')) : null);
 }
 function renderSales() {
-  const box = $('saleBox'), today = todayJST();
+  const box = $('saleBox'), today = todayJST(), day = $('dateInput').value || today;   // 画面で選んでいる日付のセールを出す
+  const isToday = day === today, past = day < today;
   SALE.day = today;
-  const list = buildSales(SALE.demo ? SALE.docs : [...SALE.docs, ...(SALE.cfgLoaded ? saleAutoDocs(today, SALE.cfg, SALE.docs) : [])], today);
-  const msg = SALE.demo ? '【見本】ダミーのセール情報を表示しています' : SALE.error ? 'セール情報を読み込めませんでした' : '';
+  const list = buildSales(SALE.demo ? SALE.docs : [...SALE.docs, ...(SALE.cfgLoaded ? saleAutoDocs(day, SALE.cfg, SALE.docs, false, past) : [])], day, past);
+  const msg = [SALE.demo && '【見本】ダミーのセール情報を表示しています', !SALE.demo && SALE.error && 'セール情報を読み込めませんでした',
+    !isToday && list.length && `${shortDate(day)} 時点のセール情報`].filter(Boolean).join('　');
   box.hidden = !list.length && !msg;
-  const cards = x => h('ul', { class: 'sale-list' }, x.map(g => saleCard(g, today)));
+  const cards = x => h('ul', { class: 'sale-list' }, x.map(g => saleCard(g, day, isToday)));
   const rest = list.slice(SALE_MAX);
   box.replaceChildren(...[
     msg && h('p', { class: 'sale-msg' }, msg),
@@ -4078,14 +4081,27 @@ function saleDemoDocs(today) {
     ...sale('rakuten', ['JP'], '【出ないはず】期間終了', 'event', 'high', -5, -1)
   ];
 }
+/* 終わった古いセールは読まない（出荷の警戒が終了日より後まで続く分として31日ぶん余裕をみる）。
+   それより前の日付を開いたときだけ、その日の分まで読み足す */
+function saleLoad() {
+  const today = todayJST(), day = $('dateInput').value || today;
+  const since = fmtD(addDays(parseDate(day < today ? day : today), -31));
+  if (SALE.since && SALE.since <= since) return;
+  SALE.since = since;
+  if (SALE.unsub) SALE.unsub();
+  SALE.unsub = onSnapshot(query(collection(db, 'mall_sales'), where('endDate', '>=', since)), snap => {
+    SALE.docs = snap.docs.map(d => ({ ...d.data(), id: d.id })); SALE.loaded = true; SALE.error = false; renderSales(); saleListFill();
+  }, e => { console.warn('mall_sales', e); SALE.error = true; SALE.since = ''; renderSales(); });
+}
+/* 日付を切り替えたとき */
+function saleGoDate() {
+  if (SALE.since) saleLoad();
+  renderSales();
+}
 function watchSales() {
   setInterval(() => { if (SALE.day && SALE.day !== todayJST()) renderSales(); }, 60 * 1000);   // 日付が変わったら出し直す
   if (new URLSearchParams(location.search).get('saleDemo') === '1') { SALE.demo = true; SALE.docs = saleDemoDocs(todayJST()); renderSales(); return; }
-  /* 終わった古いセールは読まない（出荷の警戒が終了日より後まで続く分として31日ぶん余裕をみる） */
-  const since = fmtD(addDays(parseDate(todayJST()), -31));
-  onSnapshot(query(collection(db, 'mall_sales'), where('endDate', '>=', since)), snap => {
-    SALE.docs = snap.docs.map(d => ({ ...d.data(), id: d.id })); SALE.loaded = true; SALE.error = false; renderSales(); saleListFill();
-  }, e => { console.warn('mall_sales', e); SALE.error = true; renderSales(); });
+  saleLoad();
   onSnapshot(doc(db, 'settings', 'mall_sale_auto'), snap => {
     SALE.cfg = snap.exists() ? snap.data() : {}; SALE.cfgLoaded = true; renderSales(); saleListFill();
   }, e => { console.warn('mall_sale_auto', e); SALE.cfgLoaded = true; renderSales(); });
@@ -4128,7 +4144,7 @@ function saleListFill() {
     const off = skip.includes(d.autoId);
     return h('div', { class: 'sale-row' },
       h('div', { class: off ? 'muted' : '' }, `${shortDate(d.startDate)} ${SALE_MALLS[d.mall]} ${d.title}${off ? '（出さない）' : ''}`),
-      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => saleCfgSave({ skip: [...skip.filter(x => x !== d.autoId && x.split(':')[1] >= fmtD(addDays(parseDate(today), -31))), ...(off ? [] : [d.autoId])] }) }, off ? '出す' : '出さない'));
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => saleCfgSave({ skip: [...skip.filter(x => x !== d.autoId && x.split(':')[1] >= fmtD(addDays(parseDate(today), -400))), ...(off ? [] : [d.autoId])] }) }, off ? '出す' : '出さない'));
   }) : [h('p', { class: 'small muted', style: 'margin:0' }, 'ありません')]));
 }
 function saleCanSave() {
@@ -4248,6 +4264,7 @@ async function goDate(date) {
   if (!memoSaved) { $('dateInput').value = CL.date; toast('休憩引き継ぎメモを保存できていないため、日付を切り替えませんでした', 'error'); return; }
   $('dateInput').value = date;
   updateDateNote(date);
+  saleGoDate();
   clLoad(date);
   servicesReady.then(() => { if (CL.date === date) { skLoad(date); renderReport(true); } });
   renderStatus();
