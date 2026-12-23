@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ホワイトボードくん</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+  <style>
+    :root { --fs: 16px; --line: #1e293b; --muted: #94a3b8; }
+    body[data-size="small"]  { --fs: 14.5px; }
+    body[data-size="large"]  { --fs: 18px; }
+    body[data-size="xlarge"] { --fs: 21px; }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0; min-height: 100vh; background: #020617; color: #cbd5e1;
+      font-family: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+      font-size: var(--fs); line-height: 1.65;
+    }
+    button, .btn {
+      height: 38px; padding: 0 13px; display: inline-flex; align-items: center; justify-content: center;
+      border: 1px solid var(--line); border-radius: 10px; background: #0f172a; color: #cbd5e1;
+      font-family: inherit; font-size: 13px; font-weight: 700; text-decoration: none; white-space: nowrap; cursor: pointer;
+    }
+    button:hover, .btn:hover { background: #1e293b; border-color: #334155; }
+    button:disabled { opacity: .6; cursor: wait; }
+    :focus-visible { outline: 2px solid #818cf8; outline-offset: 2px; }
+
+    .app-header {
+      position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+      padding: 12px 36px; background: rgba(2, 6, 23, .95); border-bottom: 1px solid var(--line);
+    }
+    .app-title { margin: 0 auto 0 0; display: flex; align-items: center; gap: 10px; color: #f8fafc; font-size: 18px; }
+    .app-title::before { content: ""; width: 7px; height: 19px; border-radius: 4px; background: #6366f1; }
+    .picker { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; }
+    .picker span { padding: 0 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
+    .picker button { height: 30px; padding: 0 10px; border-color: transparent; border-radius: 7px; font-size: 12.5px; }
+    .picker button[aria-pressed="true"] { background: #312e81; border-color: #6366f1; color: #e0e7ff; }
+    #reload { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+    #reload:hover { background: #4338ca; }
+
+    main { padding: 24px 36px 64px; }
+    .board-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-bottom: 20px; }
+    .board-title { margin: 0; color: #f8fafc; font-size: calc(var(--fs) * 1.6); line-height: 1.4; }
+    #status { color: var(--muted); font-size: 13px; }
+    #status.bad { color: #fca5a5; font-weight: 700; }
+    #tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
+    #tabs button[aria-pressed="true"] { background: #312e81; border-color: #6366f1; color: #e0e7ff; }
+
+    #board { display: grid; grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr)); gap: 24px; }
+    .tile {
+      display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+      background: #0b1224; border: 1px solid var(--line); border-radius: 16px;
+    }
+    .tile.wide { grid-column: 1 / -1; }
+    .tile-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 12px 18px; border-bottom: 1px solid var(--line); }
+    .tile-head h3 { flex: 1; min-width: 0; margin: 0; color: #a5b4fc; font-size: calc(var(--fs) * 1.1); line-height: 1.45; overflow-wrap: anywhere; }
+    .tile-head button { height: 30px; padding: 0 10px; font-size: 12px; color: var(--muted); }
+    .tile.task { border-color: rgba(16, 185, 129, .4); }
+    .tile.task h3 { color: #6ee7b7; }
+    .tile-body { display: grid; gap: 8px; align-content: start; padding: 16px; }
+
+    .row {
+      display: flex; gap: 9px; margin-left: calc(var(--nest, 0) * 22px); padding: 9px 13px;
+      background: #111b30; border: 1px solid #22304a; border-radius: 10px;
+    }
+    .row > div { min-width: 0; flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .row b { color: #f1f5f9; }
+    .row a { color: #93c5fd; }
+    .mark { flex: none; min-width: 1em; color: #818cf8; font-weight: 700; }
+    .row.check { background: rgba(16, 185, 129, .1); border-color: rgba(16, 185, 129, .32); }
+    .row.check .mark { color: #34d399; }
+    .row.done > div { color: var(--muted); text-decoration: line-through; }
+    .sub { margin: 8px 0 0; padding-left: 11px; border-left: 4px solid #6366f1; color: #e0e7ff; font-size: calc(var(--fs) * 1.03); }
+    .none { margin: 0; color: var(--muted); font-size: .9em; }
+
+    .table-wrap { overflow-x: auto; border: 1px solid #22304a; border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: .94em; }
+    th, td { padding: 10px 14px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); white-space: pre-wrap; min-width: 6.5em; }
+    th { background: #1e293b; color: #f1f5f9; white-space: nowrap; }
+    tr:last-child td { border-bottom: 0; }
+    td.long { min-width: 16em; }
+    dialog td, dialog th { min-width: 4em; padding: 10px; }
+    dialog td.long { min-width: 9em; }
+    td.date { white-space: nowrap; }
+    .chip { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: .9em; font-weight: 700; white-space: nowrap; background: #1e293b; color: #cbd5e1; }
+    .chip.red { background: #7f1d1d; color: #fecaca; }
+    .chip.amber { background: #713f12; color: #fde68a; }
+    .chip.blue { background: #1e3a8a; color: #bfdbfe; }
+    .chip.green { background: #065f46; color: #a7f3d0; }
+
+    .notice { grid-column: 1 / -1; padding: 56px 20px; text-align: center; color: var(--muted); }
+
+    /* 拡大表示 */
+    dialog {
+      width: min(1400px, 94vw); max-width: none; max-height: 92vh; padding: 0; overflow: auto;
+      background: none; border: 0; color: inherit; font-size: calc(var(--fs) * 1.35);
+    }
+    dialog::backdrop { background: rgba(2, 6, 23, .88); }
+    dialog .tile { --fs: 1em; background: #0b1224; }
+    dialog .tile-head { position: sticky; top: 0; z-index: 1; background: #0b1224; }
+
+    @media (max-width: 1000px) { #board { --cols: min(var(--n, 1), 2) !important; } }
+    @media (max-width: 760px) {
+      #board { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+      .app-header { padding: 10px 14px; }
+      #reload { order: -1; }
+      .app-title { order: -2; width: calc(100% - 90px); }
+      main { padding: 18px 14px 48px 30px; }
+      .cols { display: none; }
+      .tile-body { padding: 12px; }
+      dialog { font-size: calc(var(--fs) * 1.1); }
+    }
+    @media print { .app-header, .tile-head button { display: none; } }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <h1 class="app-title">ホワイトボードくん</h1>
+    <div class="picker" id="sizePicker" role="group" aria-label="文字サイズ">
+      <span>文字</span>
+      <button type="button" data-v="small">小</button>
+      <button type="button" data-v="medium">標準</button>
+      <button type="button" data-v="large">大</button>
+      <button type="button" data-v="xlarge">特大</button>
+    </div>
+    <div class="picker cols" id="colPicker" role="group" aria-label="列数">
+      <span>列</span>
+      <button type="button" data-v="1">1列</button>
+      <button type="button" data-v="2">2列</button>
+      <button type="button" data-v="3">3列</button>
+    </div>
+    <a class="btn" id="docLink" target="_blank" rel="noopener" hidden>Docsで編集</a>
+    <button type="button" id="reload">更新</button>
+  </header>
+
+  <main>
+    <div class="board-head">
+      <h2 class="board-title" id="boardTitle"></h2>
+      <span id="status" role="status">読み込んでいます...</span>
+    </div>
+    <nav id="tabs" aria-label="ドキュメントのタブ" hidden></nav>
+    <section id="board"></section>
+  </main>
+  <dialog id="zoom" aria-label="タイルの拡大表示"></dialog>
+
+  <script>
+    // ▼▼▼ whiteboard-gas.gs をデプロイして出たURL（…/exec）をここに貼る ▼▼▼
+    const GAS_URL = "https://script.google.com/macros/s/AKfycbyh1N2HbSUM3CSApgrmlaYDmB1Rf_1Aacds0MBuG-JRMp7KYsy6kxEmFatglxrB4XFn/exec";
+    // 開いている間、自動で読み直す間隔（秒）
+    const AUTO_SEC = 60;
+
+    const $ = (id) => document.getElementById(id);
+    const store = {
+      get(k, d) { try { return localStorage.getItem("whiteboard_" + k) || d; } catch (e) { return d; } },
+      set(k, v) { try { localStorage.setItem("whiteboard_" + k, v); } catch (e) {} }
+    };
+    function el(tag, cls, text) {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text != null) n.textContent = text;
+      return n;
+    }
+
+    let data = null, lastJson = "", tabId = "", cols = "3", loading = false, lastLoad = 0;
+
+    const textOf = (e) => (e.spans || []).map((s) => s.t).join("");
+    const isBlank = (e) => e.type === "table"
+      ? !e.rows.some((r) => r.some((c) => c.trim()))
+      : !textOf(e).trim();
+
+    // 見出しの階層。「【議題】」だけの行も見出し2として扱う
+    function levelOf(e) {
+      if (e.type === "table" || isBlank(e)) return 0;
+      return e.level || (/^【[^】]+】$/.test(textOf(e).trim()) ? 2 : 0);
+    }
+
+    // 見出しごとにタイルへ分ける。
+    // 先頭に1つだけある大見出しはボードのタイトルにして、その下の見出しで分ける
+    function buildTiles(list) {
+      const items = list.filter((e) => !isBlank(e));
+      const heads = items.filter(levelOf);
+      let title = "", rest = items;
+      let tileLevel = heads.length ? Math.min(...heads.map(levelOf)) : 1;
+      const top = heads.filter((e) => levelOf(e) === tileLevel);
+      if (top.length === 1 && heads.length > 1 && items[0] === top[0]) {
+        title = textOf(top[0]).trim();
+        rest = items.slice(1);
+        tileLevel = Math.min(...heads.slice(1).map(levelOf));
+      }
+      const tiles = [];
+      let cur = null;
+      const nums = {};   // 番号つきリストの番号（リストごと・階層ごと）
+      rest.forEach((e) => {
+        const lv = levelOf(e);
+        if (lv && lv <= tileLevel) {
+          cur = { heading: textOf(e).trim(), items: [] };
+          tiles.push(cur);
+          return;
+        }
+        if (!cur) { cur = { heading: "メモ", items: [] }; tiles.push(cur); }
+        let no = 0;
+        if (e.type === "list") {
+          const n = nums[e.listId] = (nums[e.listId] || []).slice(0, e.nesting + 1);
+          no = n[e.nesting] = (n[e.nesting] || 0) + 1;
+        }
+        cur.items.push({ e, no, sub: lv > 0 });
+      });
+      return { title, tiles };
+    }
+
+    function addSpans(box, spans) {
+      spans.forEach((s) => {
+        let n;
+        if (/^https?:\/\//i.test(s.u || "")) {
+          n = el("a", "", s.t); n.href = s.u; n.target = "_blank"; n.rel = "noopener";
+        } else {
+          n = document.createTextNode(s.t);
+        }
+        if (s.s) { const w = el("s"); w.appendChild(n); n = w; }
+        if (s.b) { const w = el("b"); w.appendChild(n); n = w; }
+        box.appendChild(n);
+      });
+    }
+
+    function makeRow({ e, no, sub }) {
+      if (sub) return el("h4", "sub", textOf(e).trim());
+      if (e.type === "table") return makeTable(e.rows);
+
+      const row = el("div", "row");
+      const body = el("div");
+      let spans = e.spans, mark = "";
+      if (e.type === "list") {
+        row.style.setProperty("--nest", Math.min(e.nesting, 5));
+        mark = e.ordered ? no + "." : (e.nesting ? "◦" : "•");
+      }
+      // 「□」「☑」「[ ]」「[x]」で始まる行はチェック項目として見せる
+      const c = textOf(e).match(/^\s*(?:([□☐☑☒])|\[([ xX])\])\s*/);
+      if (c) {
+        const done = /[☑☒]/.test(c[1] || "") || /x/i.test(c[2] || "");
+        row.classList.add("check");
+        row.classList.toggle("done", done);
+        mark = done ? "☑" : "☐";
+        let cut = c[0].length;
+        spans = spans.map((s) => {
+          const n = Math.min(cut, s.t.length); cut -= n;
+          return { ...s, t: s.t.slice(n) };
+        });
+      }
+      if (mark) row.appendChild(el("span", "mark", mark));
+      addSpans(body, spans);
+      row.appendChild(body);
+      return row;
+    }
+
+    const CHIPS = {
+      "高": "red", "中": "amber", "低": "blue",
+      "未着手": "", "未対応": "", "進行中": "blue", "対応中": "blue",
+      "保留": "amber", "確認待ち": "amber", "完了": "green", "対応済み": "green"
+    };
+    function makeTable(rows) {
+      const wrap = el("div", "table-wrap");
+      wrap.tabIndex = 0;
+      const table = el("table");
+      rows.forEach((r, i) => {
+        const tr = el("tr");
+        r.forEach((v) => {
+          const t = v.trim();
+          const cell = el(i ? "td" : "th");
+          if (i && Object.hasOwn(CHIPS, t)) cell.appendChild(el("span", "chip " + CHIPS[t], t));
+          else cell.textContent = t;
+          if (/^\d{4}[-\/]\d{1,2}[-\/]\d{1,2}$/.test(t)) cell.classList.add("date");
+          if (t.length > 16) cell.classList.add("long");
+          tr.appendChild(cell);
+        });
+        table.appendChild(tr);
+      });
+      wrap.appendChild(table);
+      return wrap;
+    }
+
+    function makeTile(tile, zoomed) {
+      const wide = tile.items.some((x) => x.e.type === "table" && x.e.rows[0].length >= 4);
+      const card = el("article", "tile" + (wide ? " wide" : ""));
+      if (/タスク|TODO|アクション|対応事項|決定事項/i.test(tile.heading)) card.classList.add("task");
+      const head = el("div", "tile-head");
+      head.appendChild(el("h3", "", tile.heading));
+      const btn = el("button", "", zoomed ? "閉じる" : "拡大");
+      btn.type = "button";
+      btn.onclick = () => {
+        if (zoomed) return $("zoom").close();
+        $("zoom").replaceChildren(makeTile(tile, true));
+        $("zoom").showModal();
+      };
+      head.appendChild(btn);
+      const body = el("div", "tile-body");
+      if (tile.items.length) tile.items.forEach((x) => body.appendChild(makeRow(x)));
+      else body.appendChild(el("p", "none", "まだ記入がありません"));
+      card.append(head, body);
+      card.dataset.wide = wide ? "1" : "";
+      return card;
+    }
+
+    function render() {
+      if (!data) return;
+      const tab = data.tabs.find((t) => t.id === tabId) || data.tabs[0];
+      const { title, tiles } = buildTiles(tab ? tab.elements : []);
+      $("boardTitle").textContent = title || (data.tabs.length > 1 ? tab.title : data.title);
+      $("docLink").href = data.url + (tab ? "?tab=" + encodeURIComponent(tab.id) : "");
+      $("docLink").hidden = false;
+
+      $("tabs").hidden = data.tabs.length < 2;
+      $("tabs").replaceChildren(...data.tabs.map((t) => {
+        const b = el("button", "", t.title);
+        b.type = "button";
+        b.setAttribute("aria-pressed", t === tab);
+        b.onclick = () => { tabId = t.id; store.set("tab", tabId); render(); };
+        return b;
+      }));
+
+      const cards = tiles.map((t) => makeTile(t));
+      $("board").replaceChildren(...(cards.length ? cards
+        : [el("p", "notice", "まだ何も書かれていません。「Docsで編集」から書き込むと、ここに表示されます。")]));
+      // タイルが少ないときに空きの列ができないようにする
+      const n = Math.max(1, Math.min(Number(cols), cards.filter((c) => !c.dataset.wide).length));
+      $("board").style.setProperty("--cols", n);
+      $("board").style.setProperty("--n", n);
+    }
+
+    function setStatus(text, bad) {
+      $("status").textContent = text;
+      $("status").classList.toggle("bad", !!bad);
+    }
+
+    async function load() {
+      if (loading) return;
+      if (!GAS_URL) {
+        setStatus("初期設定が必要です", true);
+        $("board").replaceChildren(el("p", "notice",
+          "whiteboard-gas.gs をデプロイして出たURLを、whiteboard.html の GAS_URL に貼り付けてください。"));
+        return;
+      }
+      loading = true;
+      lastLoad = Date.now();
+      $("reload").disabled = true;
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 45000);
+      try {
+        const res = await fetch(GAS_URL + "?t=" + Date.now(), { signal: ctl.signal });
+        if (!res.ok) throw new Error("サーバーエラー " + res.status);
+        const json = await res.json();
+        if (!json.ok) throw new Error(json.error || "取得に失敗しました");
+        // 中身が変わったときだけ描き直す（読んでいる途中で画面が動かないように）
+        const s = JSON.stringify(json.data);
+        if (s !== lastJson) { lastJson = s; data = json.data; render(); }
+        const d = new Date();
+        setStatus(d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0") + " に読み込み");
+      } catch (err) {
+        console.error(err);
+        const why = err.name === "AbortError" ? "時間切れ" : err.message;
+        setStatus((data ? "更新できませんでした。前回の内容を表示しています" : "読み込めませんでした") + "（" + why + "）", true);
+        if (!data) $("board").replaceChildren(el("p", "notice", "「更新」を押して、もう一度お試しください。"));
+      } finally {
+        clearTimeout(timer);
+        loading = false;
+        $("reload").disabled = false;
+      }
+    }
+
+    function setupPicker(id, key, def, apply) {
+      const btns = [...$(id).querySelectorAll("button")];
+      const set = (v) => {
+        btns.forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === v));
+        store.set(key, v);
+        apply(v);
+      };
+      btns.forEach((b) => { b.onclick = () => set(b.dataset.v); });
+      const saved = store.get(key, def);
+      set(btns.some((b) => b.dataset.v === saved) ? saved : def);
+    }
+    setupPicker("sizePicker", "size", "medium", (v) => { document.body.dataset.size = v; });
+    setupPicker("colPicker", "cols", "3", (v) => { cols = v; render(); });
+    tabId = store.get("tab", "");
+
+    $("reload").onclick = load;
+    $("zoom").addEventListener("click", (e) => { if (e.target === $("zoom")) $("zoom").close(); });
+    // Docsで書きかえて戻ってきたらすぐ読み直す。開いている間は一定間隔で読み直す
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && Date.now() - lastLoad > 5000) load();
+    });
+    setInterval(() => { if (!document.hidden && GAS_URL) load(); }, AUTO_SEC * 1000);
+    load();
+  </script>
+</body>
+</html>
