@@ -282,6 +282,11 @@ a.linkbtn:has(.req-badge)::after{content:none}
 .misship-row .misship-memo{white-space:pre-wrap;color:var(--muted)}
 @media (max-width:600px){.misship-head{align-items:flex-start}.misship-row{grid-template-columns:76px 66px 1fr}.misship-row .misship-memo{grid-column:1/-1}}
 
+.break-ta{width:100%;min-height:84px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font-size:16px;line-height:1.6;resize:vertical;display:block}
+.break-ta:disabled{opacity:.6}
+.break-state{margin:6px 0 0;font-size:12px;color:var(--muted)}
+.break-state.is-error{color:var(--danger);font-weight:700}
+
 .teisha{border-color:var(--warn);border-width:2px;margin:10px 0}
 .checklist-side #matBox,.checklist-side #noteBox{border-color:var(--danger)}
 .teisha-list{list-style:none;margin:6px 0 0;padding:0;font-size:13px}
@@ -475,6 +480,17 @@ a.linkbtn:has(.req-badge)::after{content:none}
           <button type="button" class="btn btn-sm" id="clEditBtn">✏️ 編集</button>
           <button type="button" class="btn btn-sm" id="jkEditBtn">🕐 時間割</button>
         </div>
+        <section class="sec" id="breakBox">
+          <button type="button" class="sec-head" id="breakHead" aria-expanded="true" aria-controls="breakBody">
+            <span class="sec-label"><span class="sec-name">☕ 休憩引き継ぎメモ</span></span>
+            <span class="side-badge" id="breakBadge" hidden>記入あり</span>
+            <span class="chev" id="breakChev" aria-hidden="true">－</span>
+          </button>
+          <div class="sec-body" id="breakBody">
+            <textarea class="break-ta" id="breakText" rows="3" disabled aria-label="休憩引き継ぎメモ" placeholder="例：2便は梱包まで完了。残り5件は作業台の上です"></textarea>
+            <p class="break-state" id="breakState" aria-live="polite">読み込み中…</p>
+          </div>
+        </section>
         <section class="sec" id="dutyBox"></section>
         <section class="sec" id="matBox" hidden></section>
         <section class="sec" id="noteBox" hidden></section>
@@ -1952,12 +1968,15 @@ function clLoad(date) {
   CL.amazonBagOrder = '';
   CL.bagManualOpen = false;
   CL.duty = { toiletChecked: false, garbageChecked: false, cardboardChecked: false };
+  bmReset(date);
   loadMorning(date);
   watchBagWeek(date);
   CL.saver.reset(null);
   renderChecklist();
   CL.unsub = onSnapshot(doc(db, 'warehouse_reports', date), async snap => {
-    if (CL.date !== date || snap.metadata.hasPendingWrites) return;
+    if (CL.date !== date) return;
+    if (snap.exists() || !snap.metadata.fromCache) bmRemote(date, snap.data()?.breakMemo);
+    if (snap.metadata.hasPendingWrites) return;
     if (snap.exists()) {
       const d = snap.data();
       CL.amazonBagOrder = amazonBagOrderText(d);
@@ -2022,6 +2041,85 @@ function clApply(st, remote) {
   CL.state = st; CL.saver.reset(JSON.stringify(st)); renderChecklist();
   if (remote) setStatus('checklist', 'remote');
 }
+
+/* ---------- 休憩引き継ぎメモ（warehouse_reports/{日付} の breakMemo。日付ごとに1つ、全端末で共有） ---------- */
+const BM = { date: null, base: '', rev: 0, at: '', loaded: false, late: null, timer: null, saving: null, collapsed: false };
+const bmDirty = () => BM.loaded && $('breakText').value !== BM.base;
+function bmState(text, error) { $('breakState').textContent = text; $('breakState').className = 'break-state' + (error ? ' is-error' : ''); }
+function bmIdle() {
+  const at = BM.at ? new Date(BM.at).toLocaleTimeString('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit' }) : '';
+  bmState(at ? `保存済み（最終更新 ${at}）` : '入力すると自動で保存され、ほかの端末にも出ます');
+}
+function bmPaint() {
+  $('breakBox').classList.toggle('is-closed', BM.collapsed);
+  $('breakBody').hidden = BM.collapsed;
+  $('breakHead').setAttribute('aria-expanded', String(!BM.collapsed));
+  $('breakChev').textContent = BM.collapsed ? '＋' : '－';
+  $('breakBadge').hidden = !$('breakText').value.trim();
+  if ($('breakText').offsetParent) autoGrow($('breakText'));
+}
+function bmSet(text) { if ($('breakText').value !== text) $('breakText').value = text; bmPaint(); }
+function bmReset(date) {
+  clearTimeout(BM.timer);
+  Object.assign(BM, { date, base: '', rev: 0, at: '', loaded: false, late: null, timer: null });
+  $('breakText').disabled = true; bmSet(''); bmState('読み込み中…');
+}
+// 2台で同時に書いたとき、どちらの文も消さずに合わせる
+function bmMerge(base, theirs, mine) {
+  if (theirs === base || theirs === mine) return mine;
+  if (mine === base) return theirs;
+  if (theirs.startsWith(base) && mine.startsWith(base)) return theirs + (/^\n/.test(mine.slice(base.length)) ? '' : '\n') + mine.slice(base.length);
+  return theirs + '\n' + mine;
+}
+function bmRemote(date, memo) {
+  if (BM.date !== date) return;
+  const m = { text: String(memo?.text || ''), rev: Number(memo?.rev) || 0, at: String(memo?.at || '') };
+  if (BM.loaded && m.rev <= BM.rev) return;
+  if (BM.loaded && (BM.saving || bmDirty())) { BM.late = m; return; }   // 入力中は書きかえない（保存のときに合わせる）
+  Object.assign(BM, { base: m.text, rev: m.rev, at: m.at, loaded: true, late: null });
+  $('breakText').disabled = false; bmSet(m.text); bmIdle();
+}
+async function bmWrite() {
+  const date = BM.date, base = BM.base, mine = $('breakText').value, ref = doc(db, 'warehouse_reports', date);
+  bmState('保存中…');
+  try {
+    const saved = await runTransaction(db, async tx => {
+      const cur = (await tx.get(ref)).data()?.breakMemo;
+      const next = { text: bmMerge(base, String(cur?.text || ''), mine), rev: (Number(cur?.rev) || 0) + 1, at: new Date().toISOString() };
+      tx.set(ref, { date, breakMemo: next }, { merge: true });
+      return next;
+    });
+    if (BM.date !== date) return true;
+    const now = $('breakText').value;
+    Object.assign(BM, { base: saved.text, rev: saved.rev, at: saved.at });
+    bmSet(now === mine ? saved.text : bmMerge(mine, saved.text, now));
+    bmIdle();
+    return true;
+  } catch (e) {
+    console.error('breakMemo', e);
+    if (BM.date === date) {
+      bmState('⚠️ まだ保存できていません。通信状況を確認してください（自動でもう一度試します）', true);
+      clearTimeout(BM.timer); BM.timer = setTimeout(bmFlush, 10000);
+    }
+    return false;
+  }
+}
+async function bmFlush() {
+  clearTimeout(BM.timer); BM.timer = null;
+  while (BM.saving || bmDirty()) {
+    if (!BM.saving) BM.saving = bmWrite().finally(() => { BM.saving = null; });
+    if (!await BM.saving) return false;
+  }
+  if (BM.late) { const m = BM.late; BM.late = null; bmRemote(BM.date, m); }
+  return true;
+}
+$('breakText').addEventListener('input', () => {
+  bmPaint(); bmState('入力中…まもなく自動保存します');
+  clearTimeout(BM.timer); BM.timer = setTimeout(bmFlush, 1200);
+});
+$('breakText').addEventListener('blur', () => { if (bmDirty()) bmFlush(); });
+$('breakHead').onclick = () => { BM.collapsed = !BM.collapsed; bmPaint(); $('clOpenAllBtn').textContent = anyClosed() ? 'すべて開く' : 'すべてたたむ'; };
+
 function clTouched() { CL.pendingRemote = null; CL.saver.touch(); updateProgress(); }
 
 function currentSectionKey() {
@@ -2232,7 +2330,7 @@ function autoCollapsed(sec, allDone, nowKey) {
   return true;
 }
 function anyClosed() {
-  return !!document.querySelector('#clSections .sec.is-closed, #clMorningPanel.is-closed, #dutyBox.is-closed, #matBox.is-closed, #noteBox.is-closed, #teishaBox.is-closed');
+  return !!document.querySelector('#clSections .sec.is-closed, #clMorningPanel.is-closed, #breakBox.is-closed, #dutyBox.is-closed, #matBox.is-closed, #noteBox.is-closed, #teishaBox.is-closed');
 }
 $('clOpenAllBtn').onclick = () => {
   const open = anyClosed();
@@ -2243,6 +2341,7 @@ $('clOpenAllBtn').onclick = () => {
   MAT.collapsed = !open;
   NOTE.collapsed = !open;
   TEISHA.collapsed = !open;
+  BM.collapsed = !open; bmPaint();
   renderChecklist();
   renderMorning();
   renderMat();
@@ -3008,7 +3107,7 @@ $('historyClose').onclick = () => { $('historyModal').hidden = true; };
 
 const SHOPEEMATE_URL = w => 'https://crossborder-auto.magitech-tool-lab.com/orders/daiko/?search=' + encodeURIComponent(w) + '&status=1';
 const refreshTeishaFn = httpsCallable(functions, 'refreshTeisha');
-const TEISHA_WHO = { '定者': { label: '定者さん', search: '定者' }, '野中': { label: '野中さん', search: 'IP115' } };
+const TEISHA_WHO = { '定者': { label: '定者さん', search: '定者' } };
 const whoOf = x => (x && x.who && TEISHA_WHO[x.who]) ? x.who : '定者';
 const LZ_API_URL = 'https://script.google.com/macros/s/AKfycbzY5useeP498fwPPMOqw4QYXyHfMP59-uXi8aeR_6XpMrIJ67pTFmqPlFFVbxGO3y95bg/exec';
 const TEISHA_SELLER_WORD = '定者';
@@ -3134,7 +3233,7 @@ function teishaShelfBadge(code) {
 function renderTeisha() {
   const d = TEISHA.data;
   const box = $('teishaBox');
-  const items = Array.isArray(d?.items) ? d.items : [];
+  const items = (Array.isArray(d?.items) ? d.items : []).filter(x => !x.who || TEISHA_WHO[x.who]);   // 退会した方の分が残っていても出さない
   const pendingItems = items.filter(x => !TEISHA.outs[x.orderNo]).length;
   const orderBadge = $('badge-orders');
   orderBadge.hidden = pendingItems === 0;
@@ -3145,7 +3244,7 @@ function renderTeisha() {
   const head = h('button', { type: 'button', class: 'sec-head', 'aria-expanded': String(!TEISHA.collapsed), onclick: () => { TEISHA.collapsed = !TEISHA.collapsed; renderTeisha(); } },
     h('span', { class: 'sec-label' },
       at ? h('span', { class: 'sec-time' }, '最終確認：' + at) : null,
-      h('span', { class: 'sec-name' }, '📝 定者さん・野中さんの依頼')),
+      h('span', { class: 'sec-name' }, '📝 定者さんの依頼')),
     pendingItems ? h('span', { class: 'side-badge' }, `${pendingItems}件`) : h('span', { class: 'sec-count is-done' }, '✓ 完了'),
     h('span', { class: 'chev', 'aria-hidden': 'true' }, TEISHA.collapsed ? '＋' : '－'));
   if (TEISHA.collapsed) { box.replaceChildren(head); return; }
@@ -3788,7 +3887,7 @@ function switchTab(t) {
     $('tabBtn-' + k).setAttribute('aria-selected', String(k === t));
   }
   try { localStorage.setItem('checklist_active_tab', t); } catch (e) {}
-  if (t === 'checklist') requestAnimationFrame(() => document.querySelectorAll('#clSections textarea').forEach(autoGrow));
+  if (t === 'checklist') requestAnimationFrame(() => document.querySelectorAll('#clSections textarea, #breakText').forEach(autoGrow));
   if (t === 'report') renderReport(true);
   renderStatus();
 }
@@ -3806,7 +3905,8 @@ function updateDateNote(date) {
 let servicesReady = Promise.resolve();
 async function goDate(date) {
   if (!date) return;
-  await Promise.all([CL.saver.flush(), SK.saver.flush()]);
+  const [memoSaved] = await Promise.all([bmFlush(), CL.saver.flush(), SK.saver.flush()]);
+  if (!memoSaved) { $('dateInput').value = CL.date; toast('休憩引き継ぎメモを保存できていないため、日付を切り替えませんでした', 'error'); return; }
   $('dateInput').value = date;
   updateDateNote(date);
   clLoad(date);
@@ -3819,6 +3919,7 @@ $('nextDay').onclick = () => goDate(fmtD(addDays(parseDate($('dateInput').value 
 $('todayBtn').onclick = () => goDate(todayJST());
 
 $('saveNowBtn').onclick = async () => {
+  if (!await bmFlush()) { toast('休憩引き継ぎメモを保存できませんでした', 'error'); return; }
   const saver = stTab() === 'checklist' ? CL.saver : SK.saver;
   if (saver.savedJSON === saver.getJSON() && status[stTab()].state !== 'error') { toast('保存済みです'); return; }
   await saver.flush();
@@ -3842,9 +3943,9 @@ document.addEventListener('focusout', () => setTimeout(() => {
   }
 }, 60));
 
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { CL.saver.flush(); SK.saver.flush(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { bmFlush(); CL.saver.flush(); SK.saver.flush(); } });
 window.addEventListener('beforeunload', e => {
-  if (CL.saver.dirty || SK.saver.dirty) { CL.saver.flush(); SK.saver.flush(); e.preventDefault(); e.returnValue = ''; }
+  if (CL.saver.dirty || SK.saver.dirty || BM.saving || bmDirty()) { bmFlush(); CL.saver.flush(); SK.saver.flush(); e.preventDefault(); e.returnValue = ''; }
 });
 
 setInterval(() => { if (CL.state && !CL.edit && !isTyping('tab-checklist') && CL.date === todayJST()) renderChecklist(); }, 5 * 60 * 1000);

@@ -1648,8 +1648,7 @@ async function fetchTeishaRemarksList() {
     const out = [];
     const seen = new Set();
     const requesters = [
-        { who: "定者", keyword: "定者", requireRemark: true },
-        { who: "野中", keyword: "IP115", requireRemark: false }
+        { who: "定者", keyword: "定者", requireRemark: true }
     ];
 
     for (const requester of requesters) {
