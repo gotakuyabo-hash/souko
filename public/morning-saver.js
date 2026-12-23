@@ -21,6 +21,7 @@
      MorningSaver.setNotes([{ title, content, category, author, createdAtMs, pinned }, …])   // 新しい順に最大3件
      MorningSaver.setRequests([{ label, pending, today }, …], atMs)   // 依頼くんの未対応件数（atMs＝集計した時刻、なければ今）
      MorningSaver.setShipments(date, record)   // 今日の出荷件数（shukka_records/{date} の中身をそのまま渡す。今日の日付のときだけ出す）
+     MorningSaver.setMemo(date, memo)   // 休憩引き継ぎメモ（warehouse_reports/{date} の breakMemo {text, at}。今日の日付で、文があるときだけ上に出す）
      MorningSaver.show()   // 今すぐ出す（開いた直後など）。canShow() が false なら出さない
      MorningSaver.open()   // 手動で出す（ボタン用）。作業中（canShow() が false）でも、朝礼データがなくても出す
    ※ 朝礼データの読み方は checklist.html の renderMorning() と合わせている。
@@ -40,7 +41,8 @@
     timer: null, shown: false, root: null, body: null, clock: null, clockTimer: null,
     lastMove: null, notes: [], garbage: null, garbageDate: '', garbageLoading: null,
     reqs: null, reqsAt: 0, reqEl: null,
-    ship: null, shipDate: '', shipEl: null, barEl: null, nowEl: null, jikan: null, jikanSaved: null, manual: false
+    ship: null, shipDate: '', shipEl: null, barEl: null, nowEl: null, jikan: null, jikanSaved: null, manual: false,
+    memo: null, memoDate: '', memoEl: null
   };
 
   const todayJST = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
@@ -388,6 +390,11 @@
 #morningSaver .ms-req small{font-size:14px;color:#c7d3dc}
 #morningSaver .ms-reqs-when{font-size:13px;color:#a9bccb}
 #morningSaver .ms-main{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:12px;padding:12px 26px;width:100%;box-sizing:border-box}
+#morningSaver .ms-memo{--ms:1;flex:none;max-height:32%;overflow:hidden;border:2px solid #f4c842;border-radius:12px;background:rgba(244,200,66,.14);padding:8px 16px 10px;box-sizing:border-box;display:flex;flex-direction:column}
+#morningSaver .ms-memo[hidden]{display:none}
+#morningSaver .ms-memo-head{flex:none;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px;font-size:17px;font-weight:800;color:#ffe08a}
+#morningSaver .ms-memo-head small{font-size:14px;font-weight:400;color:#c7d3dc}
+#morningSaver .ms-memo-text{min-height:0;column-gap:32px;overflow:hidden;font-size:calc(24px*var(--ms));font-weight:700;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere}
 #morningSaver .ms-body{flex:1;min-height:0;overflow:hidden;column-fill:auto;column-gap:36px;column-rule:1px solid rgba(255,255,255,.12)}
 #morningSaver .ms-h{font-weight:800;margin:calc(10px*var(--s)) 0 calc(6px*var(--s));line-height:1.35;break-after:avoid;break-inside:avoid}
 #morningSaver .ms-h:first-child{margin-top:0}
@@ -441,6 +448,8 @@
   #morningSaver .ms-title{font-size:20px}
   #morningSaver .ms-clock{font-size:26px}
   #morningSaver .ms-main{padding:10px 16px}
+  #morningSaver .ms-memo{padding:6px 12px 8px}
+  #morningSaver .ms-memo-text{font-size:calc(19px*var(--ms))}
   #morningSaver .ms-bar{padding:8px 16px;gap:6px 14px}
   #morningSaver .ms-reqs{gap:6px 8px}
   #morningSaver .ms-ship-total{font-size:15px;padding:3px 12px}
@@ -473,7 +482,8 @@
     const main = h('div', 'ms-main');
     S.body = h('div', 'ms-body');
     S.noteEl = h('div', 'ms-notes');
-    main.append(S.body, S.noteEl);
+    S.memoEl = h('div', 'ms-memo'); S.memoEl.hidden = true;
+    main.append(S.memoEl, S.body, S.noteEl);
     root.append(head, S.barEl, main, h('div', 'ms-foot', 'タップするか、バーコードを読むと梱包の画面に戻ります（タスクのチェックは出荷チェックリストで）'));
     root.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); hide(); });   // 下のボタンを押さないよう、消すだけにする
     S.root = root; S.dateEl = date;
@@ -567,6 +577,38 @@
     if (S.barEl) S.barEl.hidden = (!S.shipEl || S.shipEl.hidden) && (!S.reqEl || S.reqEl.hidden);
   }
 
+  /* 休憩引き継ぎメモ（出荷チェックリストで書いたもの。今日の分だけ） */
+  const memoText = () => S.memo && S.memoDate === todayJST() ? String(S.memo.text || '').trim() : '';
+  function fillMemo() {
+    const el = S.memoEl;
+    if (!el) return;
+    const text = memoText();
+    el.hidden = !text;
+    if (!text) { el.replaceChildren(); return; }
+    const at = new Date(S.memo.at || NaN);
+    const head = h('div', 'ms-memo-head', '☕ 休憩引き継ぎメモ');
+    if (!isNaN(at)) head.append(h('small', '', '最終更新 ' + at.toLocaleTimeString('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit' })));
+    head.append(h('small', 'ms-memo-more'));
+    el.replaceChildren(head, h('div', 'ms-memo-text', text));
+  }
+  // 長いメモは列を増やし、次に文字を小さくして全文を出す。それでも入らないときは、続きがあることを知らせる
+  function fitMemo() {
+    const el = S.memoEl;
+    if (el.hidden) return;
+    const t = el.querySelector('.ms-memo-text'), more = el.querySelector('.ms-memo-more');
+    more.textContent = '';
+    const maxCols = window.matchMedia('(max-width:600px)').matches ? 1 : t.clientWidth >= 900 ? 3 : 2;
+    const tries = [];
+    for (let c = 1; c <= maxCols; c++) tries.push([c, 1]);
+    for (const k of [0.9, 0.8, 0.7, 0.6]) tries.push([maxCols, k]);
+    for (const [c, k] of tries) {
+      t.style.columnCount = c > 1 ? String(c) : '';
+      el.style.setProperty('--ms', String(k));
+      if (t.scrollHeight <= t.clientHeight + 1 && t.scrollWidth <= t.clientWidth + 1) return;
+    }
+    more.textContent = '…続きは出荷チェックリストで';
+  }
+
   /* 最新の共有ノート（3件、横に並べる） */
   function fillNote() {
     const list = S.notes, el = S.noteEl;
@@ -605,6 +647,7 @@
   }
 
   function fit() {
+    fitMemo();
     fitNotes();
     const root = S.root, body = S.body;
     const phone = window.matchMedia('(max-width:600px)').matches;
@@ -655,19 +698,20 @@
     const nodes = data ? build(data) : [];
     const hasReqs = Array.isArray(S.reqs) && S.reqs.length;
     const hasShip = S.shipDate === todayJST();
-    if (!manual && !nodes.length && !S.notes.length && !hasReqs && !hasShip) return arm();   // 出すものが何もなければ出さない（ボタンのときは出す）
+    if (!manual && !nodes.length && !S.notes.length && !hasReqs && !hasShip && !memoText()) return arm();   // 出すものが何もなければ出さない（ボタンのときは出す）
     mount();
     items = nodes;
     S.manual = !!manual;
     fillShip();
     fillReqs();
+    fillMemo();
     fillNote();
     const [, m, d] = todayJST().split('-');
     S.dateEl.textContent = Number(m) + '月' + Number(d) + '日';
     S.clock.textContent = hhmm();
     fillNow();
     clearInterval(S.clockTimer);
-    S.clockTimer = setInterval(() => { S.clock.textContent = hhmm(); fillNow(); if (S.shipDate && S.shipDate !== todayJST()) fillShip(); if (!S.manual && !safeCanShow()) hide(); }, 5000);
+    S.clockTimer = setInterval(() => { S.clock.textContent = hhmm(); fillNow(); if (S.shipDate && S.shipDate !== todayJST()) fillShip(); if (!S.memoEl.hidden && !memoText()) { fillMemo(); fit(); } if (!S.manual && !safeCanShow()) hide(); }, 5000);
     S.shown = true;
     S.root.classList.add('on');
     fit();
@@ -732,6 +776,13 @@
     if (S.shown) { fillShip(); fit(); }
   }
 
+  function setMemo(date, memo) {
+    const before = memoText();
+    S.memoDate = String(date || '');
+    S.memo = memo && typeof memo === 'object' ? memo : null;
+    if (S.shown && memoText() !== before) { fillMemo(); fit(); }   // レ点など、メモ以外の変更では描き直さない
+  }
+
   /* チェックリストで保存した時間割（settings/jikanwari の中身。なければ null） */
   function setTimetable(d) {
     const ok = t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
@@ -745,7 +796,7 @@
   }
 
   global.MorningSaver = {
-    init, setNotes, setRequests, setShipments, setTimetable,
+    init, setNotes, setRequests, setShipments, setTimetable, setMemo,
     show: () => tryShow(true), open: () => tryShow(true, true), hide, reload: () => load(true)
   };
 })(window);
