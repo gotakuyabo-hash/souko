@@ -8,7 +8,7 @@
    GARBAGE_SCHEDULE などをそのまま読んで使う（収集日を直すのは checklist.html だけでよい）。
 
    見出しの行（題名と時計のあいだ）には、時間割の「今やること」と「次」を出す（平日9:00〜18:00だけ）。
-   時間割は checklist.html の JIKAN_TIMETABLE・JIKAN_CHECKS をそのまま読んで使う（直すのは checklist.html だけでよい）。
+   時間割は、チェックリストの「🕐 時間割」で保存したもの（setTimetable）を使う。保存がまだなら checklist.html の JIKAN_TIMETABLE・JIKAN_CHECKS を使う。
 
    ・タップ／クリック／キー入力（バーコードスキャナ含む） → すぐ消える
    ・マウスを動かしただけでは消えない（表示していないときは、1分の数え直しになる）
@@ -40,7 +40,7 @@
     timer: null, shown: false, root: null, body: null, clock: null, clockTimer: null,
     lastMove: null, notes: [], garbage: null, garbageDate: '', garbageLoading: null,
     reqs: null, reqsAt: 0, reqEl: null,
-    ship: null, shipDate: '', shipEl: null, barEl: null, nowEl: null, jikan: null, manual: false
+    ship: null, shipDate: '', shipEl: null, barEl: null, nowEl: null, jikan: null, jikanSaved: null, manual: false
   };
 
   const todayJST = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
@@ -481,12 +481,12 @@
     window.addEventListener('resize', () => { if (S.shown) fit(); });
   }
 
-  /* 時間割の「今やること」と「次」（端末の時計だけで決める。Firestoreは読まない） */
+  /* 時間割の「今やること」と「次」（端末の時計で決める） */
   const toMin = t => { const [a, b] = t.split(':').map(Number); return a * 60 + b; };
   function fillNow() {
     const el = S.nowEl;
     if (!el) return;
-    const { table, checks, days } = S.jikan || { table: [], checks: [], days: [] };
+    const { table, checks, days } = S.jikanSaved || S.jikan || { table: [], checks: [], days: [] };
     const [y, mo, d] = todayJST().split('-').map(Number);
     const now = toMin(hhmm());
     const i = days.includes(new Date(y, mo - 1, d).getDay())
@@ -732,8 +732,20 @@
     if (S.shown) { fillShip(); fit(); }
   }
 
+  /* チェックリストで保存した時間割（settings/jikanwari の中身。なければ null） */
+  function setTimetable(d) {
+    const ok = t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+    const table = (d && Array.isArray(d.rows) ? d.rows : []).filter(x => x && ok(x.start) && ok(x.end) && x.start < x.end && x.what).map(x => [x.start, x.end, String(x.what)]);
+    S.jikanSaved = table.length ? {
+      table,
+      checks: (Array.isArray(d.checks) ? d.checks : []).filter(x => x && ok(x.time) && x.what).map(x => [x.time, String(x.what)]),
+      days: (Array.isArray(d.days) ? d.days : [1, 2, 3, 4, 5]).map(Number)
+    } : null;
+    fillNow();
+  }
+
   global.MorningSaver = {
-    init, setNotes, setRequests, setShipments,
+    init, setNotes, setRequests, setShipments, setTimetable,
     show: () => tryShow(true), open: () => tryShow(true, true), hide, reload: () => load(true)
   };
 })(window);

@@ -363,6 +363,24 @@ a.linkbtn:has(.req-badge)::after{content:none}
 .jk-row.is-check.is-now{background:var(--tape);color:#2b2b2b}
 .jk-row.is-check.is-now .jk-time{color:#2b2b2b}
 
+/* 時間割の設定画面 */
+.overview{flex-wrap:wrap}
+.overview .ov-progress{flex:1 1 100%}
+.overview .btn{flex:1 1 auto}
+.jke-scroll{overflow-y:auto;min-height:0;flex:1}
+.jke-row{display:flex;gap:6px;margin-bottom:6px}
+.jke-row input,.jke-end input{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 8px;font-size:16px;background:var(--surface);color:inherit}
+.jke-row input[type=time]{flex:none;width:130px}
+@media (max-width:520px){.jke-row input[type=time]{width:104px;padding:0 6px}}
+.jke-row input[type=text]{flex:1;min-width:0}
+.jke-row input.is-bad,.jke-end input.is-bad{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger)}
+.jke-end{display:flex;align-items:center;gap:8px;margin-top:10px;font-weight:700;font-size:14px}
+.jke-head{font-weight:800;font-size:14px;margin:18px 0 8px}
+.jke-days{display:flex;flex-wrap:wrap;gap:12px}
+.jke-days label{display:flex;align-items:center;gap:5px;font-weight:700;cursor:pointer}
+.jke-days input{width:20px;height:20px;margin:0}
+.jke-error{margin:10px 0 0;color:var(--danger);font-weight:700;font-size:14px}
+
 @media (max-width:420px){
   .totals{grid-template-columns:1fr 1fr}
   .tile.is-main{grid-column:1 / -1}
@@ -455,6 +473,7 @@ a.linkbtn:has(.req-badge)::after{content:none}
           </div>
           <button type="button" class="btn btn-sm" id="clOpenAllBtn">すべて開く</button>
           <button type="button" class="btn btn-sm" id="clEditBtn">✏️ 編集</button>
+          <button type="button" class="btn btn-sm" id="jkEditBtn">🕐 時間割</button>
         </div>
         <section class="sec" id="dutyBox"></section>
         <section class="sec" id="matBox" hidden></section>
@@ -544,6 +563,29 @@ a.linkbtn:has(.req-badge)::after{content:none}
   </div>
 </div>
 
+<div class="modal" id="jikanModal" hidden role="dialog" aria-modal="true" aria-labelledby="jikanTitle">
+  <div class="modal-box wide">
+    <p class="modal-title" id="jikanTitle">🕐 時間割の設定</p>
+    <div class="jke-scroll">
+      <p class="small muted" style="margin:0 0 8px">始まりの時刻と、やることを入れます。終わりは次の行の始まりになります。並び順は保存のときに時刻順にそろいます。</p>
+      <div id="jkeRows"></div>
+      <button type="button" class="btn btn-sm" id="jkeAdd">＋ 行を追加</button>
+      <label class="jke-end">1日の終わり <input type="time" id="jkeEnd"></label>
+      <p class="jke-head">⚠ キャンセル確認（時刻から5分間、黄色で出ます）</p>
+      <div id="jkeChecks"></div>
+      <button type="button" class="btn btn-sm" id="jkeAddCheck">＋ 確認を追加</button>
+      <p class="jke-head">「いま」を表示する曜日</p>
+      <div class="jke-days" id="jkeDays"></div>
+    </div>
+    <p class="jke-error" id="jkeError" role="alert" hidden></p>
+    <div class="modal-actions">
+      <button type="button" class="btn" id="jkeCancel">やめる</button>
+      <button type="button" class="btn" id="jkeReset">最初の時間割</button>
+      <button type="button" class="btn btn-primary" id="jkeSave">保存</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal" id="historyModal" hidden role="dialog" aria-modal="true" aria-labelledby="historyTitle">
   <div class="modal-box wide">
     <p class="modal-title" id="historyTitle">🗓 出荷件数の記録</p>
@@ -607,7 +649,7 @@ const SECTIONS = [
   { key: 'reflection', time: '終業時',       name: '振り返り（1分）',  from: null, to: null }
 ];
 
-// ▼ 今日の時間割（直すときはここだけ。梱包くんの朝礼画面 morning-saver.js もここを読む） ▼
+// ▼ 最初の時間割。ふだんは画面の「🕐 時間割」から直す（settings/jikanwari に保存。保存がまだのときだけ、ここを使う。morning-saver.js も同じ） ▼
 // [開始, 終了, やること]
 const JIKAN_TIMETABLE = [
   ['09:00', '09:15', '朝礼'],
@@ -635,6 +677,10 @@ const JIKAN_CHECKS = [
   ['15:30', 'キャンセル最終確認']
 ];
 const JIKAN_WORK_DAYS = [1, 2, 3, 4, 5];   // 「今やること」を出す曜日（0＝日 … 6＝土）
+
+const jikanDefault = () => ({ table: JIKAN_TIMETABLE, checks: JIKAN_CHECKS, days: JIKAN_WORK_DAYS });
+let JIKAN = jikanDefault();   // いま使っている時間割
+const jikanTime = t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
 
 const TOILET_ASSIGNEES = ['藤原', '松下', '松下', '松丸', '松丸', '松丸', '藤原'];
 
@@ -2045,15 +2091,15 @@ function renderChecklist() {
   paintBagQuota();
 }
 
-/* 時間割の行（見るだけ。端末の時計で動き、Firestoreは使わない）。時間帯をまたぐ枠は両方に出す */
+/* 時間割の行（見るだけ。端末の時計で動く。中身は「🕐 時間割」で直したもの）。時間帯をまたぐ枠は両方に出す */
 const jkMin = t => { const [a, b] = t.split(':').map(Number); return a * 60 + b; };
 function jikanRows(sec) {
   if (sec.from == null) return [];
-  const today = CL.date === todayJST() && JIKAN_WORK_DAYS.includes(parseDate(CL.date).getDay());
+  const today = CL.date === todayJST() && JIKAN.days.includes(parseDate(CL.date).getDay());
   const now = today ? jkMin(hhmm()) : -1, from = sec.from * 60, to = sec.to * 60;
   const rows = [
-    ...JIKAN_TIMETABLE.map(([a, b, what]) => ({ s: jkMin(a), e: jkMin(b), o: 1, time: `${a}〜${b}`, start: a, what })),
-    ...JIKAN_CHECKS.map(([t, what]) => ({ s: jkMin(t), e: jkMin(t) + 5, o: 0, time: t, start: t, what: '⚠ ' + what }))
+    ...JIKAN.table.map(([a, b, what]) => ({ s: jkMin(a), e: jkMin(b), o: 1, time: `${a}〜${b}`, start: a, what })),
+    ...JIKAN.checks.map(([t, what]) => ({ s: jkMin(t), e: jkMin(t) + 5, o: 0, time: t, start: t, what: '⚠ ' + what }))
   ].filter(x => x.o ? x.s < to && x.e > from : x.s >= from && x.s < to).sort((x, y) => x.s - y.s || x.o - y.o);
   const isOn = x => now >= x.s && now < x.e;
   const row = (x, time, left) => h('span', { class: 'jk-row' + (x.o ? '' : ' is-check') + (isOn(x) ? ' is-now' : '') },
@@ -2077,6 +2123,96 @@ function fillJikan(el) {
   el.setAttribute('aria-expanded', String(open));
   el.replaceChildren(...jikanRows(sec));
 }
+/* ---------- 時間割の設定（settings/jikanwari の1件だけ。梱包くんの朝礼画面も同じものを読む） ---------- */
+function readJikan(d) {
+  if (!d || !Array.isArray(d.rows)) return jikanDefault();
+  const table = d.rows.filter(x => x && jikanTime(x.start) && jikanTime(x.end) && x.start < x.end && x.what).map(x => [x.start, x.end, String(x.what)]);
+  if (!table.length) return jikanDefault();
+  return {
+    table,
+    checks: (Array.isArray(d.checks) ? d.checks : []).filter(x => x && jikanTime(x.time) && x.what).map(x => [x.time, String(x.what)]),
+    days: (Array.isArray(d.days) ? d.days : JIKAN_WORK_DAYS).map(Number)
+  };
+}
+const JKE = { stamp: '', openStamp: '', loaded: false };
+function watchJikan() {
+  onSnapshot(doc(db, 'settings', 'jikanwari'), snap => {
+    if (!snap.exists() && snap.metadata.fromCache) return;
+    const d = snap.exists() ? snap.data() : null;
+    JIKAN = readJikan(d); JKE.stamp = d?.updatedAt || ''; JKE.loaded = true;
+    document.querySelectorAll('[data-jikan]').forEach(fillJikan);
+  }, e => console.warn('jikanwari', e));   // 読めないときは最初の時間割のまま
+}
+function jkeRow(time, what, label) {
+  const row = h('div', { class: 'jke-row' },
+    h('input', { type: 'time', value: time, 'aria-label': label + 'の時刻' }),
+    h('input', { type: 'text', value: what, maxlength: '40', placeholder: 'やること', 'aria-label': label + 'の内容' }),
+    h('button', { type: 'button', class: 'icon-btn danger', 'aria-label': label + 'を消す', onclick: () => row.remove() }, '✕'));
+  return row;
+}
+function jkeFill(j) {
+  $('jkeRows').replaceChildren(...j.table.map(([a, , w]) => jkeRow(a, w, '行')));
+  $('jkeEnd').value = j.table[j.table.length - 1][1];
+  $('jkeChecks').replaceChildren(...j.checks.map(([t, w]) => jkeRow(t, w, '確認')));
+  $('jkeDays').replaceChildren(...['日', '月', '火', '水', '木', '金', '土'].map((n, i) =>
+    h('label', {}, h('input', { type: 'checkbox', value: String(i), checked: j.days.includes(i) }), n)));
+  jkeError('');
+}
+function jkeError(msg) { $('jkeError').textContent = msg; $('jkeError').hidden = !msg; }
+/* 入力を読み取る。間違いがあれば、その欄を赤くして null を返す */
+function jkeRead() {
+  $('jikanModal').querySelectorAll('.is-bad').forEach(x => x.classList.remove('is-bad'));
+  let msg = '';
+  const bad = (el, m) => { el.classList.add('is-bad'); if (!msg) { msg = m; el.focus(); } };
+  const read = id => [...$(id).children].map(row => {
+    const [t, w] = row.querySelectorAll('input');
+    return { t, w, time: t.value, what: w.value.trim() };
+  }).filter(x => x.time || x.what).map(x => {   // 空の行は無視する
+    if (!jikanTime(x.time)) bad(x.t, '時刻を入れてください');
+    if (!x.what) bad(x.w, 'やることを入れてください');
+    return x;
+  }).sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
+  const rows = read('jkeRows'), checks = read('jkeChecks'), end = $('jkeEnd').value;
+  rows.forEach((x, i) => { if (i && x.time && x.time === rows[i - 1].time) bad(x.t, `${x.time} の行が2つあります`); });
+  if (!msg && !rows.length) msg = '時間割を1行以上入れてください';
+  if (!jikanTime(end)) bad($('jkeEnd'), '1日の終わりの時刻を入れてください');
+  else if (rows.length && end <= rows[rows.length - 1].time) bad($('jkeEnd'), '1日の終わりは、最後の行の始まりより後にしてください');
+  jkeError(msg);
+  if (msg) return null;
+  return {
+    rows: rows.map((x, i) => ({ start: x.time, end: rows[i + 1]?.time || end, what: x.what })),
+    checks: checks.map(x => ({ time: x.time, what: x.what })),
+    days: [...$('jkeDays').querySelectorAll('input:checked')].map(x => Number(x.value))
+  };
+}
+$('jkEditBtn').onclick = () => {
+  if (!JKE.loaded) { toast('時間割を読み込み中です。少し待ってから押してください', 'error'); return; }
+  JKE.openStamp = JKE.stamp; jkeFill(JIKAN); $('jikanModal').hidden = false;
+};
+const jkeAddTo = (id, label) => { const row = jkeRow('', '', label); $(id).append(row); row.querySelector('input').focus(); };
+$('jkeAdd').onclick = () => jkeAddTo('jkeRows', '行');
+$('jkeAddCheck').onclick = () => jkeAddTo('jkeChecks', '確認');
+$('jkeReset').onclick = () => { jkeFill(jikanDefault()); jkeError('最初の時間割を入れました。「保存」を押すと決まります'); };
+$('jkeCancel').onclick = () => { $('jikanModal').hidden = true; };
+$('jkeSave').onclick = async () => {
+  const data = jkeRead();
+  if (!data) return;
+  if (JKE.stamp !== JKE.openStamp) {   // 開いているあいだに、ほかの端末で保存された
+    JKE.openStamp = JKE.stamp;
+    jkeError('ほかの端末で時間割が変更されました。この内容で上書きするなら、もう一度「保存」を押してください');
+    return;
+  }
+  $('jkeSave').disabled = true; $('jkeSave').textContent = '保存中…';
+  try {
+    await setDoc(doc(db, 'settings', 'jikanwari'), { ...data, updatedAt: new Date().toISOString(), updatedBy: CLIENT_ID });
+    $('jikanModal').hidden = true;
+    toast('時間割を保存しました');
+  } catch (e) {
+    console.error(e);
+    jkeError('保存できませんでした。通信状況を確認して、もう一度押してください');
+  } finally { $('jkeSave').disabled = false; $('jkeSave').textContent = '保存'; }
+};
+
 let jkMinute = '', jkSec = null;
 setInterval(() => {
   const m = todayJST() + hhmm();
@@ -3917,6 +4053,7 @@ function watchShip() {
   await ensureLogin();
   servicesReady = watchServices();
   watchFrozen();
+  watchJikan();
   watchBagQuotaSettings();
   let tab = 'checklist';
   try { const v = localStorage.getItem('checklist_active_tab'); tab = (v === 'shukka' || v === 'report') ? v : 'checklist'; } catch (e) {}
