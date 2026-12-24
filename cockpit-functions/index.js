@@ -49,6 +49,7 @@
  *   triageSub（要確認の種類：order=依頼（出荷・作業） / ship=出荷・追跡 / bill=請求・料金 / trouble=トラブル / system=システム / shopee=Shopee連携 / medicarry=Medicarry（link-shop様・株式会社Medi carry） / other=その他）
  *     ※ 以前の request（依頼）は order に、share（共有）は other に読み替える
  *   本文コレクションの triagePoint（相手の用件・確認すること。40文字ほど）
+ *   本文コレクションの triageTpl（おすすめ定型文 [{ id, name }]。最大3つ）
  *
  * ▼ Chatworkで直接送った返信（コックピットを使わずに送ったもの）
  *   ai_brushup_feedback/cw_{メッセージID} … AI添削ログに「Chatwork直接」として追加（source: "chatwork_direct"）
@@ -1348,9 +1349,41 @@ async function ptUpdate(change) {
     if (list.length > PT_MAX_ITEMS) throw new Error("定型文は" + PT_MAX_ITEMS + "件までです。使わないものを削除してください");
     const json = JSON.stringify(list);
     if (Buffer.byteLength(json, "utf8") > PT_MAX_BYTES) throw new Error("定型文の合計が大きすぎます。使わないものを削除してください");
-    tx.set(PT_REF(), { json, updatedAt: nowSec() });
+    tx.set(PT_REF(), { json, updatedAt: nowSec() }, { merge: true });   // starterV を消さないように追記
     return Object.assign({ items: list }, extra);
   });
+}
+
+// おすすめ定型文（prompt-templates-starter.json）を共有に入れる。1回だけ（消した・直した定型文を戻さないため）
+//   同じ名前の定型文があれば、そちらを残す
+const PT_STARTER_VER = 1;
+async function seedStarterTemplates(starter) {
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(PT_REF());
+    if (snap.exists && Number(snap.get("starterV") || 0) >= PT_STARTER_VER) return 0;
+    const list = ptItems(snap);
+    const key = s => String(s).normalize("NFKC").toLowerCase().trim();
+    const names = new Set(list.map(t => key(t.name)));
+    const add = starter.map(ptClean).filter(t => !names.has(key(t.name))).slice(0, Math.max(0, PT_MAX_ITEMS - list.length));
+    add.forEach(t => { t.id = ptNewId(); list.push(t); });
+    tx.set(PT_REF(), { json: JSON.stringify(list), updatedAt: nowSec(), starterV: PT_STARTER_VER }, { merge: true });
+    return add.length;
+  });
+}
+
+// 仕分けのAIに渡す定型文の一覧（番号・名前・内容の頭だけ）。「書き方」の定型文は、用件が決まらないので入れない
+const PT_AI_MAX = 120;
+function ptForAi(items) {
+  return items.filter(t => t.cat !== "書き方").slice(0, PT_AI_MAX).map(t => ({ id: t.id, name: t.name, text: t.text.replace(/\s+/g, " ").slice(0, 70) }));
+}
+// AIが選んだ番号を、定型文の { id, name } に直す（ない番号・重複は捨てる。最大3つ）
+function ptPick(nums, tpls) {
+  const out = [];
+  (Array.isArray(nums) ? nums : []).forEach(n => {
+    const t = tpls[Number(n) - 1];
+    if (t && out.length < 3 && !out.some(x => x.id === t.id)) out.push({ id: t.id, name: t.name });
+  });
+  return out;
 }
 
 async function getPromptTemplates() {
@@ -2077,6 +2110,7 @@ const wDel = (col, id) => ({ ref: db.collection(col).doc(id), del: true });
 //   サーバーは1台だけ（maxInstances: 1）にして、動いている間は次の回を休む。
 //   以前は Firestore で鍵をかけていたが、毎分の読み込みが増えるのでやめた
 let syncRunning = false;
+let starterSeeded = false;   // おすすめ定型文を入れたか（サーバーが起動するたびに1回だけ確認する）
 
 exports.syncChatworkToFirestore = onSchedule(
   { schedule: "every 1 minutes", timeZone: "Asia/Tokyo", region: REGION, secrets: ALL_SECRETS, timeoutSeconds: 240, memory: "512MiB", retryCount: 0, maxInstances: 1, concurrency: 1 },
@@ -2084,6 +2118,13 @@ exports.syncChatworkToFirestore = onSchedule(
     if (syncRunning) return;
     syncRunning = true;
     try {
+      if (!starterSeeded) {
+        try {
+          const n = await seedStarterTemplates(require("./prompt-templates-starter.json"));
+          starterSeeded = true;
+          if (n) console.log("おすすめ定型文を " + n + " 件登録しました");
+        } catch (e) { console.error("おすすめ定型文を登録できませんでした: " + e.message); }
+      }
       const myIds = await getMyIds();
       const learn = await buildLearn();
       for (const acc of Object.keys(ACCOUNTS)) {
@@ -2290,6 +2331,7 @@ async function syncAccount(acc, token, myIds, learn, opt = {}) {
         t.meta.triageFixed = false;
         t.meta.triageFor = t.meta.lastMsgId;
         t.msgDoc.triagePoint = res.point;
+        t.msgDoc.triageTpl = res.tpl;
         t.msgDoc.triageFor = t.meta.lastMsgId;
         newState[t.rid].tm = t.meta.lastMsgId;
       } else {
@@ -3011,6 +3053,12 @@ async function triageRooms(targets) {
     const qa = await loadQaRecent();
     examples.qa = qa.slice(0, QA_KEEP).map(x => "・" + String(x.q || "").replace(/\s+/g, " ").slice(0, 100)).join("\n");
   } catch (e) { examples.qa = ""; }
+  // おすすめ定型文の候補（10分キャッシュ。読めなくても仕分けは続ける）
+  examples.tpls = cacheGet("pt:ai");
+  if (!examples.tpls) {
+    try { examples.tpls = ptForAi(await getPromptTemplates()); cachePut("pt:ai", examples.tpls, 600); }
+    catch (e) { examples.tpls = []; console.error("定型文を読めませんでした: " + e.message); }
+  }
   const chunks = [];
   for (let i = 0; i < targets.length; i += TRIAGE_PER_CALL) chunks.push(targets.slice(i, i + TRIAGE_PER_CALL));
   await Promise.all(chunks.map(async list => {
@@ -3144,12 +3192,13 @@ async function triageChunk(list, examples) {
     + "共有・お知らせでも、自社がすることも伝えることも何もないもの（全員向けの周知など）は none にする。\n\n"
     + "【point】相手が求めていることを40文字以内で。check のときは、確認すべきことを入れる（例：「入荷予定日の確認。在庫数を確認して回答」）。none のときは空でよい。\n\n"
     + "【出力】次のJSONだけを返す\n"
-    + "{\"rooms\": [{\"id\": \"ルームID\", \"cat\": \"none|easy|check\", \"sub\": \"order|ship|bill|trouble|system|shopee|medicarry|other|\", \"who\": \"staff|watanabe|engineer|\", \"conf\": \"high|low\", \"point\": \"...\"}]}\n"
+    + "{\"rooms\": [{\"id\": \"ルームID\", \"cat\": \"none|easy|check\", \"sub\": \"order|ship|bill|trouble|system|shopee|medicarry|other|\", \"who\": \"staff|watanabe|engineer|\", \"conf\": \"high|low\", \"point\": \"...\", \"tpl\": [番号]}]}\n"
     + "conf：判定に自信があれば high、文が短い・意図があいまい・どちらとも取れるときは low";
 
   const g = examples && examples.global;
   const wg = examples && examples.who && examples.who.global;
   const qa = examples && examples.qa;
+  const tpls = (examples && examples.tpls) || [];
   const sys = system
     + "\n\n【who】check のときだけ、誰が答えられそうかを1つ選ぶ（check 以外は空文字）\n"
     + "staff：スタッフだけで返信できる。決まった手順の案内、受付・受領の返事、調べれば事実がわかるもの、"
@@ -3157,6 +3206,13 @@ async function triageChunk(list, examples) {
     + "watanabe：責任者の渡辺さんの判断が要る。料金・請求・補償・お断り・例外対応・新しい条件・約束が必要なもの。迷ったら watanabe\n"
     + "engineer：システムの不具合・仕様・連携のエラーなど、エンジニアに聞く必要があるもの\n"
     + "「実際に誰が対応したか」のお手本があれば、それを最優先で参考にする（ask=渡辺さんに聞いた / sent=聞かずに返した / discord=エンジニアに聞いた）"
+    + "\n\n【tpl】" + (tpls.length
+      ? "【未返信】への返信で使えそうな定型文を、下の一覧から番号で選ぶ（合う順に最大3つ）。\n"
+        + "・相手の用件に直接答えるものだけを選ぶ。話題が近いだけのもの、相手の質問の答えにならないものは選ばない\n"
+        + "・荷物の到着や出荷できるかなど、事実がわからない時は、ありえる返事を複数選んでよい（例：受領・本日発送 と 荷物が見当たらない）\n"
+        + "・合うものがなければ空の [] にする。none のときも []\n"
+        + tpls.map((t, i) => (i + 1) + "．" + t.name + "：" + t.text).join("\n")
+      : "いつも空の [] にする")
     + (qa ? "\n\n【渡辺さんが過去に答えた質問（同じような質問は staff で答えられる）】\n" + qa : "")
     + (wg ? "\n\n【お手本：実際に誰が対応したか】\n" + wg : "")
     + (g ? "\n\n【お手本：以前スタッフが手で直した仕分け（同じような連絡は同じように分ける）】\n" + g : "");
@@ -3181,7 +3237,7 @@ async function triageChunk(list, examples) {
     let who = String((x && x.who) || "").trim();
     if (cat !== "check") who = "";
     else if (TRIAGE_WHO.indexOf(who) === -1) who = "watanabe";
-    res[id] = { cat, sub, conf, who, point: String(x.point || "").replace(/\s+/g, " ").trim().slice(0, 60) };
+    res[id] = { cat, sub, conf, who, point: String(x.point || "").replace(/\s+/g, " ").trim().slice(0, 60), tpl: cat === "none" ? [] : ptPick(x.tpl, tpls) };
   });
   return res;
 }
@@ -3480,7 +3536,7 @@ async function syncLine() {
           const upd = { triage: r.cat, triageSub: r.sub, triageConf: r.conf, triageFixed: false, triageFor: t.forId };
           if (same) upd.needTriage = false;
           tx.set(roomRef, upd, { merge: true });
-          tx.set(msgRef, { triagePoint: r.point, triageFor: t.forId }, { merge: true });
+          tx.set(msgRef, { triagePoint: r.point, triageTpl: r.tpl, triageFor: t.forId }, { merge: true });
         });
       }));
     }
