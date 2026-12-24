@@ -355,7 +355,8 @@
             </div>
             <div id="ptNote" class="px-5 pt-3 text-xs text-slate-500" style="display:none"></div>
             <div id="promptTemplateList"></div>
-            <div class="p-5">
+            <div class="p-5 space-y-3">
+                <button type="button" onclick="addStarterTemplates(this)" class="btn btn-sub w-full">📦 おすすめ定型文をまとめて登録</button>
                 <button type="button" onclick="closeAllModals()" class="btn btn-sub w-full">閉じる</button>
             </div>
         </div>
@@ -5260,6 +5261,31 @@
         window.savePromptTemplateEdit = async function(btn) {
             if (!ptEdit.name.trim() || !ptEdit.text.trim()) { alert('名前と内容を入力してください'); return; }
             await ptSend(btn, "save_prompt_template", { item: ptEdit }, '定型文を保存しました');
+        };
+        // おすすめ定型文（prompt-templates-starter.json）をまとめて共有に入れる。同じ名前があるものは入れない（直した内容を残すため）
+        window.addStarterTemplates = async function(btn) {
+            const label = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = '確認中…';
+            try {
+                const res = await fetch('prompt-templates-starter.json', { cache: 'no-cache' });
+                if (!res.ok) throw new Error('おすすめ定型文を読み込めませんでした（' + res.status + '）');
+                const starter = await res.json();
+                ptSet((await callApi("get_prompt_templates", {}, { timeoutMs: 30000 })).items);
+                const names = new Set(ptItems.map(t => ptNorm(t.name).trim()));
+                const items = starter.filter(t => !names.has(ptNorm(t.name).trim()));
+                if (!items.length) { showToast('おすすめ定型文は、すべて登録済みです'); return; }
+                if (!confirm(`おすすめ定型文 ${items.length} 件を登録しますか？\n全員の画面で使えるようになります。\n（同じ名前の定型文は、そのまま残します）`)) return;
+                btn.textContent = '登録中…';
+                const d = await callApi("import_prompt_templates", { items }, { timeoutMs: 30000 });
+                ptSet(d.items);
+                showToast(`定型文 ${d.added} 件を登録しました`);
+            } catch (e) {
+                alert('登録できませんでした: ' + e.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = label;
+            }
         };
         window.removePromptTemplate = async function(btn) {
             const id = ptEdit.id;

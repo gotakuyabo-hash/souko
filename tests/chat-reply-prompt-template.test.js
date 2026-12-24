@@ -62,3 +62,28 @@ test('reply panel has a button that copies a Q&A doc for Claude proofreading', (
     assert.match(source, /const QA_DOC_GAS_URL = /);
     assert.match(source, /function buildQaDocForClaude\(m, replyText, customPrompt\)/);
 });
+
+test('starter templates are valid and only missing names are imported', async () => {
+    const starter = JSON.parse(fs.readFileSync(path.join(__dirname, '../public/prompt-templates-starter.json'), 'utf8'));
+    assert.equal(new Set(starter.map(t => t.name)).size, starter.length);
+    starter.forEach(t => assert.ok(t.name.length <= 60 && t.cat.length <= 20 && t.text && t.text.length <= 4000));
+
+    const source = fs.readFileSync(path.join(__dirname, '../public/chat-reply.html'), 'utf8');
+    const start = source.indexOf('window.addStarterTemplates');
+    const code = source.slice(start, source.indexOf('window.removePromptTemplate', start));
+    const run = async (existing, ok) => {
+        const calls = [], window = {};
+        new Function('window', 'fetch', 'callApi', 'confirm', 'showToast', 'alert',
+            'let ptItems; const ptSet = x => { ptItems = x; }; const ptNorm = s => String(s).normalize("NFKC").toLowerCase();' + code)(
+            window, async () => ({ ok: true, json: async () => starter }),
+            async (action, p) => { calls.push([action, p]); return { items: existing, added: (p.items || []).length }; },
+            () => ok, () => {}, m => { throw new Error(m); });
+        const btn = { textContent: 'x' };
+        await window.addStarterTemplates(btn);
+        assert.deepEqual([btn.disabled, btn.textContent], [false, 'x']);
+        return calls.filter(c => c[0] === 'import_prompt_templates');
+    };
+    assert.equal((await run([{ name: starter[0].name, text: '直した内容' }], true))[0][1].items.length, starter.length - 1);
+    assert.equal((await run(starter, true)).length, 0);
+    assert.equal((await run([], false)).length, 0);
+});
