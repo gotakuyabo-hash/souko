@@ -1051,7 +1051,7 @@ function bindHokanPanel(r) {
   sh.querySelectorAll('[data-printlabel]').forEach(b => b.onclick = () => {
     const lot = S.lots.get(b.dataset.printlabel);
     if (!lot) return;
-    printOrderIdLabels([{ product: lot.product, qtyIn: lot.qtyIn, orderId: lot.orderId }]);
+    printOrderIdLabels([{ product: lot.product, qtyIn: lot.qtyIn, orderId: lot.orderId }], lot.seller);
   });
 
   const doHokanIn = async () => {
@@ -1064,7 +1064,7 @@ function bindHokanPanel(r) {
       await addLots(r, items, date);
       if (!r.done) await writeAction(r, { done: true, doneDate: todayJST() });
       toast(`在庫に${sumQty(items)}点新規登録しました`);
-      printOrderIdLabels(items);
+      printOrderIdLabels(items, sellerKey(r));
       refill();
       promptSheetIfNone(r);
     } catch (e) { toast('保存できませんでした：' + e.message); }
@@ -1103,7 +1103,9 @@ function printPackSheets(sheets, heading){
   return PackQr.printSheets(sheets, heading, PACK_URL);
 }
 
-function printOrderIdLabels(items){
+// seller：セラーの管理番号（下3桁の上に印刷する）
+function printOrderIdLabels(items, seller){
+  const sellerNo = String(seller || '').trim();
   const labels = [];
   (items || []).forEach(it => {
     const orderId = String(it.orderId || '').trim();
@@ -1125,9 +1127,11 @@ function printOrderIdLabels(items){
     .label { width: 52mm; height: 29mm; box-sizing: border-box; padding: 1.5mm 3mm; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; page-break-after: always; break-after: page; overflow: hidden; }
     .label:last-child { page-break-after: auto; break-after: auto; }
     .small { font-size: 7pt; line-height: 1.1; height: 4mm; overflow: hidden; width: 100%; }
+    .seller { font-family: "BIZ UDPGothic", sans-serif; font-size: 14pt; font-weight: 700; line-height: 1.1; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .seller.long { font-size: 9pt; }
     .suffix { font-family: "BIZ UDPGothic", sans-serif; font-size: 28pt; font-weight: 700; line-height: 1; letter-spacing: 0.04em; }
     .full { font-size: 6pt; line-height: 1.1; height: 3.5mm; margin-top: 0.5mm; color: #555; overflow: hidden; width: 100%; }
-  </style></head><body>${labels.map(l => `<div class="label"><div class="small">${esc(l.product)}</div><div class="suffix">${esc(l.suffix)}</div><div class="full">${esc(l.full)}</div></div>`).join('')}</body></html>`);
+  </style></head><body>${labels.map(l => `<div class="label"><div class="small">${esc(l.product)}</div>${sellerNo ? `<div class="seller${sellerNo.length > 10 ? ' long' : ''}">${esc(sellerNo)}</div>` : ''}<div class="suffix">${esc(l.suffix)}</div><div class="full">${esc(l.full)}</div></div>`).join('')}</body></html>`);
   doc.close();
   setTimeout(() => {
     fr.contentWindow.focus();
@@ -1475,7 +1479,7 @@ function fillLotSheet(id, force) {
     </details>`;
   $('closeSheet').onclick = closeSheet;
   if ($('lotPrintLabel')) $('lotPrintLabel').onclick = () => {
-    printOrderIdLabels([{ product: l.product, qtyIn: l.qtyIn, orderId: l.orderId }]);
+    printOrderIdLabels([{ product: l.product, qtyIn: l.qtyIn, orderId: l.orderId }], l.seller);
   };
   $('leBox').ontoggle = () => { sh.dataset.edit = $('leBox').open ? '1' : ''; };
   $('lotEdit').onclick = () => { $('leBox').open = true; sh.dataset.edit = '1'; $('leBox').scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => $('leP').focus(), 300); };
@@ -1808,7 +1812,7 @@ function openNewLotSheet() {
     if (!inDate) { toast('保管日を入れてください'); return; }
     if (items.length >= 20 && !confirm(`${seller} に ${items.length}商品・合計${sumQty(items)}点を登録します。よろしいですか？`)) return;
     $('nlSave').disabled = true;
-    try { await addLots(null, items, inDate); printOrderIdLabels(items); closeSheet(); toast(`在庫に${sumQty(items)}点登録しました`); }
+    try { await addLots(null, items, inDate); printOrderIdLabels(items, seller); closeSheet(); toast(`在庫に${sumQty(items)}点登録しました`); }
     catch (e) { $('nlSave').disabled = false; toast('保存できませんでした：' + e.message); }
   };
   showSheet();
