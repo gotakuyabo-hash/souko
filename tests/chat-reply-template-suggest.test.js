@@ -38,23 +38,39 @@ test('triage returns only valid suggested templates', async () => {
     const api = loadPt({ doc: null });
     const tpls = api.ptForAi([{ id: 'w', cat: '書き方', name: '丁寧', text: 'x' }, { id: 'a', cat: '', name: 'A', text: 'x' }, { id: 'b', cat: '', name: 'B', text: 'y' }]);
     assert.deepEqual(tpls.map(t => t.id), ['a', 'b']);
-    let sys = '';
-    const chunk = new Function('callAI', 'ptPick', 'stripTags', 'normSub', 'isMedicarryRoom', 'TRIAGE_MSGS', 'TRIAGE_CHARS', 'TRIAGE_MODEL', 'TRIAGE_CATS', 'TRIAGE_WHO',
-        cut(server, 'async function triageChunk', '// ==============================\n// 合言葉ログイン') + ';return triageChunk;')(
-        async (p, o) => { sys = o.system; return JSON.stringify({ rooms: [
-            { id: '1', cat: 'easy', conf: 'high', point: 'p', tpl: [2, 2, 99, '1', null] }, { id: '2', cat: 'none', conf: 'high', tpl: [1] }, { id: '3', cat: 'check', conf: 'high' }] }); },
-        api.ptPick, s => s, s => s || 'other', () => false, 10, 600, 'm', ['none', 'easy', 'check'], ['staff', 'watanabe', 'engineer']);
+    let sys = '', fail = false;
+    const make = new Function('callAI', 'ptPick', 'stripTags', 'normSub', 'isMedicarryRoom', 'TRIAGE_MSGS', 'TRIAGE_CHARS', 'TRIAGE_MODEL', 'TRIAGE_CATS', 'TRIAGE_WHO', 'db',
+        cut(server, 'const PT_LOG_KEEP', '// ==============================\n// 合言葉ログイン') + ';return { triageChunk, loadPromptExamples };');
+    const log = (context, customPrompt, more) => ({ data: () => ({ mode: 'reply', status: 'generated', context, customPrompt, createdAt: 5, ...more }) });
+    const q = { where: () => q, orderBy: () => q, limit: () => q, get: async () => ({ docs: [
+        log('[To:1]届きましたか', '受領、本日発送'), log('[To:1]届きましたか', '古い指示'), log('新規', 'x', { mode: 'compose' }), log('送信', 'x', { status: 'sent' })] }) };
+    const { triageChunk: chunk, loadPromptExamples } = make(
+        async (p, o) => {
+            if (!o.system.includes('【定型文の一覧】')) return JSON.stringify({ rooms: [
+                { id: '1', cat: 'easy', conf: 'high', point: 'p' }, { id: '2', cat: 'none', conf: 'high' }, { id: '3', cat: 'check', conf: 'high' }] });
+            sys = o.system;
+            if (fail) throw new Error('x');
+            return JSON.stringify({ rooms: [{ id: '1', tpl: [2, 2, 99, '1', null] }, { id: '2', tpl: [1] }] });
+        },
+        api.ptPick, s => String(s || '').replace(/\[[^\]]*\]/g, ''), s => s || 'other', () => false, 10, 600, 'm', ['none', 'easy', 'check'], ['staff', 'watanabe', 'engineer'], { collection: () => q });
+    const used = await loadPromptExamples();
+    assert.equal(used, '・「届きましたか」→ 受領、本日発送');
     const rooms = ['1', '2', '3'].map(rid => ({ rid, name: 'r', mineIds: [], msgs: [{ body: 'x', send_time: 1 }] }));
-    const r = await chunk(rooms, { byRoom: {}, tpls });
+    const r = await chunk(rooms, { byRoom: {}, tpls, used });
     assert.match(sys, /1．A：x\n2．B：y/);
+    assert.match(sys, /→ 受領、本日発送/);
     assert.deepEqual(r['1'].tpl, [{ id: 'b', name: 'B' }, { id: 'a', name: 'A' }]);
     assert.deepEqual(r['2'].tpl, []);
     assert.deepEqual(r['3'].tpl, []);
     assert.deepEqual((await chunk(rooms, { byRoom: {} }))['1'].tpl, []);
+    fail = true;   // 定型文選びに失敗しても、仕分けは残る
+    const f = await chunk(rooms, { byRoom: {}, tpls });
+    assert.equal(f['1'].cat, 'easy');
+    assert.deepEqual(f['1'].tpl, []);
 });
 
-test('suggestions show only on the latest customer message, and tapping fills the prompt', async () => {
-    const window = { messageStore: { k: { roomId: '5', replyTo: { mid: '10' } }, old: { roomId: '5', replyTo: { mid: '9' } } } };
+test('suggestions show in card reply panels and on the latest message, and tapping fills the prompt', async () => {
+    const window = { messageStore: { k: { roomId: '5', replyTo: { mid: '10' } }, old: { roomId: '5', replyTo: { mid: '9' } }, card: { roomId: '5', inCard: true, replyTo: { mid: '9' } } } };
     const meta = { 5: { lastMsgId: '10', triageFor: '10' } };
     const cache = { 5: { pointFor: '10', tpl: [{ id: 'pt_ab-1', name: '<b>' }] } };
     const applied = [];
@@ -66,6 +82,7 @@ test('suggestions show only on the latest customer message, and tapping fills th
     assert.match(html('k'), /'k', 'pt_ab-1', this/);
     assert.match(html('k'), /&lt;b&gt;/);
     assert.equal(html('old'), '');
+    assert.match(html('card'), /'card', 'pt_ab-1', this/);
     await window.applySuggestedTemplate('k', 'pt_ab-1', {});
     await window.applySuggestedTemplate('k', 'gone', {});
     assert.deepEqual(applied, [['k', 'pt_ab-1']]);
