@@ -175,6 +175,8 @@ details ul{margin:10px 0 0;padding-left:20px;font-size:14px}
 
 /* ダイアログ */
 dialog{border:none;border-radius:14px;padding:0;width:min(560px,94vw);background:var(--surface);color:var(--ink);box-shadow:0 20px 60px rgba(0,0,0,.35)}
+dialog:has(#boPrev){width:min(820px,94vw)}
+#boPrev table{min-width:520px}#boPrev th,#boPrev td:not(:nth-child(2)){white-space:nowrap}#boPrev .tag{margin:0 4px 0 0}
 dialog::backdrop{background:rgba(20,30,32,.45)}
 .dlg{padding:20px}
 .dlg h2{margin-bottom:6px}
@@ -325,6 +327,7 @@ dialog::backdrop{background:rgba(20,30,32,.45)}
       <input id="sq" type="search" placeholder="商品名・商品コードで探す">
       <button id="sqCam" class="btn" type="button" aria-label="カメラでJANを読んで探す">📷</button>
       <button id="manOutBtn" class="btn primary" type="button">手動出庫</button>
+      <button id="bulkOutBtn" class="btn" type="button">まとめて出庫</button>
       <button id="addStock" class="btn" type="button" hidden></button>
     </div>
     <div id="smOut" class="panel" hidden></div>
@@ -583,8 +586,8 @@ function syncNote(){
   const n = Q.list.filter(j => j.sheet === S.sheetId).length + (Q.busy && Q.busy.sheet === S.sheetId ? 1 : 0);
   return n ? '・シートに反映中（' + n + '件）' : S.checking ? '・最新を確認中…' : '';
 }
-function queueWrite(fn, args, after){
-  Q.list.push({ sheet:S.sheetId, fn, args, after });
+function queueWrite(fn, args, after, fail){
+  Q.list.push({ sheet:S.sheetId, fn, args, after, fail });
   pump();
   if (D) render();
 }
@@ -602,6 +605,7 @@ async function pump(){
     Q.busy = null;
     toast('シートに書き込めませんでした：' + (e.message || e) + '　シートの内容を読み直します', true);
     Q.reload.add(j.sheet);
+    if (j.fail){ try { j.fail(e); } catch(x){ console.warn(x); } }
   }
   if (Q.reload.has(S.sheetId) && !pendingFor(S.sheetId)){ Q.reload.delete(S.sheetId); load(); }
   if (D) render();
@@ -1126,9 +1130,9 @@ async function openDomestic(rows){
     const d = DOMESTIC_DESTS[k];
     $('domDestView').innerHTML = d ? '<b>'+esc(d.company)+'</b>　'+esc(d.person)+'<br>〒'+esc(d.zip)+' '+esc(d.addr1)+' '+esc(d.addr2)+'<br>TEL '+esc(d.tel)
       : '送り先を選んでください';
-    if (d && !form.elements.item.dataset.touched) form.elements.item.value = d.item;
+    if (d && !form.elements.namedItem('item').dataset.touched) form.elements.namedItem('item').value = d.item;
   };
-  form.elements.item.addEventListener('input', e => e.target.dataset.touched = '1');
+  form.elements.namedItem('item').addEventListener('input', e => e.target.dataset.touched = '1');
   form.elements.boxes.value = store('domBoxes') || '1';
   form.addEventListener('change', e => { if (e.target.name === 'dest') showDest(); });
   showDest();
@@ -1483,7 +1487,7 @@ function openManOut(presetKey){
   );
   const f = $('dlgBody').querySelector('form');
   const hint = () => {
-    const r = list.find(x => x.key === f.elements.item.value);
+    const r = list.find(x => x.key === f.elements.namedItem('item').value);
     const h = $('moHint');
     if (!r){ h.textContent = ''; return; }
     h.style.color = '';
@@ -1494,21 +1498,141 @@ function openManOut(presetKey){
     if (f.elements.code.value !== c) f.elements.code.value = c;
     if (!c) return false;
     const r = list.find(x => x.code === c);
-    if (r){ f.elements.item.value = r.key; hint(); return true; }
+    if (r){ f.elements.namedItem('item').value = r.key; hint(); return true; }
     $('moHint').textContent = 'このコードの商品が見つかりません'; $('moHint').style.color = 'var(--wait)';
     return false;
   };
   f.elements.code.addEventListener('input', byCode);
-  $('moCam').addEventListener('click', () => openCamera(code => { f.elements.code.value = code; (byCode() ? f.elements.qty : f.elements.item).focus(); }));
+  $('moCam').addEventListener('click', () => openCamera(code => { f.elements.code.value = code; (byCode() ? f.elements.qty : f.elements.namedItem('item')).focus(); }));
   // バーコードリーダーは最後にEnterを送るので、登録はせずに出庫数へ進める
   f.elements.code.addEventListener('keydown', e => {
     if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault();
-    (byCode() ? f.elements.qty : f.elements.item).focus();
+    (byCode() ? f.elements.qty : f.elements.namedItem('item')).focus();
   });
-  f.elements.item.addEventListener('change', hint);
+  f.elements.namedItem('item').addEventListener('change', hint);
   hint();
   (presetKey ? f.elements.qty : f.elements.code).focus();
+}
+
+/* ===== まとめて出庫（エクセルから貼り付けて、手動出庫をまとめて登録） =====
+   1行＝1商品。見出し（商品コード・数量）があればその列を使う。なければ「商品コード」と、その右にある最初の数字を数量として読む。
+   在庫が足りない行・すでに同じ内容の登録がある行（備考が同じ、または日付・出庫先・数量が同じ）は、はじめはチェックを外しておく（二重の出庫を防ぐため） */
+function parseBulkCells(text){
+  const out = []; let row = [], cur = '', inQ = false;
+  const s = String(text || '').replace(/\r\n?/g, '\n');
+  for (let i = 0; i < s.length; i++){
+    const ch = s[i];
+    if (inQ){ if (ch === '"'){ if (s[i+1] === '"'){ cur += '"'; i++; } else inQ = false; } else cur += ch; }
+    else if (ch === '"' && cur === '') inQ = true;
+    else if (ch === '\t'){ row.push(cur); cur = ''; }
+    else if (ch === '\n'){ row.push(cur); out.push(row); row = []; cur = ''; }
+    else cur += ch;
+  }
+  row.push(cur); out.push(row);
+  // タブがない行は、カンマ・空白・×で区切る（例：4514254201510 10）
+  return out.map(r => (r.length === 1 ? r[0].trim().split(/[,，、\s]+|[×✕]/) : r).map(c => String(c).trim())).filter(r => r.some(Boolean));
+}
+function parseBulk(text, rows){
+  const exact = new Map(rows.filter(r => r.code).map(r => [r.code, r]));
+  const lower = new Map(); // 大文字・小文字だけ違うコード（1つに決まるときだけ使う）
+  rows.forEach(r => { if (r.code){ const k = r.code.toLowerCase(); lower.set(k, lower.has(k) ? null : r); } });
+  const find = c => { const k = normCode(c); return k ? exact.get(k) || lower.get(k.toLowerCase()) || null : null; };
+  const num = v => { const t = normCode(v).replace(/,/g, '').replace(/[個点]$/, ''); return /^\d{1,5}$/.test(t) ? Number(t) : 0; };
+  const items = new Map(), bad = [];
+  let col = null;
+  parseBulkCells(text).forEach(cells => {
+    const hc = cells.findIndex(c => /^(商品コード|コード|JAN(コード)?|バーコード)$/i.test(c)), hq = cells.findIndex(c => /(数量|個数|出庫数|点数)$/.test(c));
+    if (hc >= 0 && hq >= 0){ col = { code:hc, qty:hq }; return; }
+    let ci = col ? col.code : cells.findIndex(find);
+    if (ci < 0) ci = cells.findIndex(c => /^[0-9A-Za-z][0-9A-Za-z\-_]{4,}$/.test(normCode(c)));
+    const code = ci >= 0 ? normCode(cells[ci]) : '';
+    if (!code){ bad.push(cells.filter(Boolean).join(' ').slice(0, 40)); return; }
+    const qty = col ? num(cells[col.qty]) : num(cells.slice(ci + 1).find(c => num(c) > 0));
+    const r = find(code), k = r ? r.key : '?' + code;
+    if (!items.has(k)) items.set(k, { key:k, code: r ? r.code : code, row:r, qty:0, noQty:false });
+    const x = items.get(k);
+    if (qty > 0) x.qty += qty; else x.noQty = true;
+  });
+  return { items:[...items.values()], bad };
+}
+function openBulkOut(){
+  if (!D.hasManualApi){ toast('GASが手動出庫に対応していません。新しいGASのコードを貼り付けて「新バージョン」でデプロイしてください', true); return; }
+  let plan = { items:[], bad:[] };
+  const picked = new Map(); // 手でチェックを変えた行
+  openDlg(
+    '<form><h2>まとめて出庫</h2>' +
+    '<p class="sub">エクセルの表を、見出しの行ごとコピーして貼り付けてください（「商品コード」と「数量」があれば、ほかの列が混ざっていても大丈夫です）。</p>' +
+    '<label>貼り付ける場所<textarea name="src" rows="4" placeholder="4514254201510　10" autocomplete="off"></textarea></label>' +
+    '<div class="two" style="margin-top:10px"><label>出庫先・用途<input name="dest" list="dlManDest" value="返送" autocomplete="off" required></label>' +
+    '<label>出庫日<input name="date" type="date" value="'+today()+'" required></label></div>' +
+    '<div class="two"><label>備考<input name="note" autocomplete="off" placeholder="例：一括返送依頼 12/25"></label>' +
+    '<label>担当者<input name="staff" list="dlStaff" value="'+esc(store('lastStaff'))+'" autocomplete="off"></label></div>' +
+    '<p class="sub" id="boSum" aria-live="polite"></p>' +
+    '<div class="tablewrap" id="boPrev" style="max-height:38vh;overflow:auto"></div>' +
+    '<div class="acts"><button type="button" class="btn ghost" data-close>やめる</button><button class="btn primary" type="submit" id="boGo" disabled>出庫する</button></div></form>',
+    async () => {
+      const go = chosen();
+      if (!go.length){ toast('出庫する商品が選ばれていません', true); return false; }
+      const nQty = go.reduce((a, x) => a + x.qty, 0);
+      const warn = go.filter(x => x.short || x.dup);
+      if (warn.length && !confirm('確認が必要な商品が' + warn.length + '品目入っています（在庫不足・登録済みの可能性）。\n' + warn.slice(0, 8).map(x => '・' + x.row.name + ' ×' + x.qty).join('\n') + '\n\nこのまま出庫しますか？')) return false;
+      const date = val('date') || today(), dest = val('dest'), staff = val('staff'), note = val('note');
+      if (staff) store('lastStaff', staff);
+      const recs = go.map(x => ({ code:x.row.code, name:x.row.name, qty:x.qty, date, dest, staff, note }));
+      D.manual = (D.manual || []).concat(recs.map(rec => ({ row:tempRow(), id:'', ...rec })));
+      let left = recs.length; const ng = [], skip = new Set();
+      const done = () => { if (--left) return; bulkResult(recs, ng, [...skip]); };
+      recs.forEach(rec => queueWrite('addManualOut', [rec],
+        res => { ((res && res.fix && res.fix.skipped) || []).forEach(s => skip.add(s)); if (res && res.errors && res.errors.length) ng.push(rec); done(); },
+        () => { ng.push(rec); done(); }));
+      toast(recs.length + '品目・' + nQty + '点を出庫しました。シートへの書き込みが終わるまで、画面を閉じないでください');
+    }
+  );
+  const f = $('dlgBody').querySelector('form');
+  const val = n => String(f.elements.namedItem(n).value || '').trim();
+  const isOn = x => x.can && (picked.has(x.key) ? picked.get(x.key) : !x.short && !x.dup);
+  const check = () => {
+    const rows = stockRows().rows, now = new Map(rows.map(r => [r.key, r])), note = val('note'), date = val('date'), dest = val('dest');
+    plan.items.forEach(x => {
+      x.row = now.get(x.key) || null;
+      x.can = !!x.row && x.qty > 0 && !x.noQty;
+      x.short = x.can && x.qty > x.row.stock;
+      x.resv = x.can && !x.short && x.qty > x.row.avail;
+      x.dup = x.can && (D.manual || []).some(m => normCode(m.code) === x.row.code &&
+        ((note && String(m.note || '').trim() === note) || (m.date === date && String(m.dest || '').trim() === dest && Number(m.qty) === x.qty)));
+    });
+  };
+  const chosen = () => { check(); return plan.items.filter(isOn); };
+  const draw = () => {
+    check();
+    const on = plan.items.filter(isOn), ng = plan.items.filter(x => !x.can);
+    const state = x => !x.row ? '<span class="tag">在庫にないコード</span>' : !x.can ? '<span class="tag">数量が読めません</span>'
+      : (x.dup ? '<span class="tag">登録済みの可能性</span>' : '') + (x.short ? '<span class="tag">在庫不足</span>' : '') + (x.resv ? '<span class="tag">未出荷の注文あり</span>' : '') || 'OK';
+    $('boSum').innerHTML = !val('src') ? '' : '<b>出庫する：' + on.length + '品目・' + on.reduce((a, x) => a + x.qty, 0) + '点</b>　／　読み取り ' + plan.items.length + '品目' +
+      (plan.items.length - on.length ? '　／　<b style="color:var(--danger)">出庫しない ' + (plan.items.length - on.length) + '品目</b>' : '') +
+      (plan.bad.length ? '<br><span class="muted">商品として読めなかった行（' + plan.bad.length + '行）：' + esc(plan.bad.slice(0, 5).join(' ／ ')) + (plan.bad.length > 5 ? ' ほか' : '') + '</span>' : '');
+    const order = x => !x.can ? 0 : x.short || x.dup ? 1 : x.resv ? 2 : 3; // 確認がいる行を上に出す
+    $('boPrev').innerHTML = !plan.items.length ? '' : '<table><thead><tr><th>出庫</th><th>商品</th><th>棚番</th><th class="n">数量</th><th class="n">在庫</th><th>確認</th></tr></thead><tbody>' +
+      plan.items.slice().sort((a, b) => order(a) - order(b)).map(x => '<tr' + (order(x) < 2 ? ' class="neg"' : '') + '><td><input type="checkbox" data-bo="' + esc(x.key) + '" aria-label="' + esc((x.row ? x.row.name : x.code) + ' を出庫する') + '"' + (isOn(x) ? ' checked' : '') + (x.can ? '' : ' disabled') + '></td>' +
+        '<td>' + (x.row ? esc(x.row.name) : '') + '<div class="muted" style="font-size:12px">' + esc(x.code) + '</div></td><td>' + esc(x.row ? x.row.shelf || '未設定' : '－') + '</td>' +
+        '<td class="n"><b>' + (x.noQty ? '－' : x.qty) + '</b></td><td class="n">' + (x.row ? x.row.stock : '－') + '</td><td>' + state(x) + '</td></tr>').join('') + '</tbody></table>';
+    $('boGo').disabled = !on.length;
+    $('boGo').textContent = on.length ? on.length + '品目を出庫する' : '出庫する';
+  };
+  f.elements.namedItem('src').addEventListener('input', () => { picked.clear(); plan = parseBulk(val('src'), stockRows().rows); draw(); });
+  ['note', 'date', 'dest'].forEach(n => f.elements.namedItem(n).addEventListener('input', draw));
+  $('boPrev').addEventListener('change', e => { const k = e.target.dataset.bo; if (k){ picked.set(k, e.target.checked); draw(); } });
+  f.elements.namedItem('src').focus();
+}
+// シートへの書き込みがすべて終わったら結果を知らせる（失敗した商品は閉じるまで残す）
+function bulkResult(recs, ng, skip){
+  if (!ng.length && !skip.length){ toast('まとめて出庫：' + recs.length + '品目すべてシートに記録しました'); return; }
+  const html = '<h2>まとめて出庫の結果</h2><p class="sub">' + recs.length + '品目のうち、' + (recs.length - ng.length) + '品目をシートに記録しました。</p>' +
+    (ng.length ? '<p><b style="color:var(--danger)">記録を確認できなかった商品（' + ng.length + '品目）</b></p><ul>' + ng.map(r => '<li>' + esc((r.code ? r.code + '　' : '') + r.name) + ' ×' + r.qty + '</li>').join('') + '</ul><p class="hint">「最新にする」を押して「手動出庫の履歴」を見て、入っていない商品だけもう一度登録してください。</p>' : '') +
+    (skip.length ? '<p class="hint">在庫シートの出庫数が手入力の商品（シートの在庫数には入っていません）：' + esc(skip.join('、')) + '</p>' : '') +
+    '<div class="acts"><button type="button" class="btn primary" data-close>閉じる</button></div>';
+  if ($('dlg').open) $('dlg').addEventListener('close', () => openDlg(html), { once:true }); else openDlg(html); // 入力中の画面は消さない
 }
 
 async function removeManOut(row){
@@ -1741,6 +1865,7 @@ document.addEventListener('click', e => {
   if (t.dataset.del){ removeSeller(t.dataset.del); return; }
   if (t.id === 'more'){ S.limit += 300; renderOrders(); return; }
   if (t.id === 'selAll'){ visibleOrders().slice(0, S.limit).forEach(o => S.sel.add(o.row)); renderOrders(); renderBar(); return; }
+  if (t.id === 'bulkOutBtn'){ if (D) openBulkOut(); return; }
   if (t.id === 'manOutBtn'){ if (D) openManOut(''); return; }
   if (t.dataset.manOut){ if (D) openManOut(t.dataset.manOut); return; }
   if (t.dataset.smOut){ if (D) smOutDo(t.dataset.smOut); return; }
