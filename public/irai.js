@@ -662,7 +662,7 @@ function renderReq(recs) {
   if (S.type !== 'all' && !types[S.type]) S.type = 'all';
   $('chips').innerHTML = `<button class="chip" data-t="all" aria-pressed="${S.type === 'all'}">すべての種別<span>${base.length}</span></button>` +
     Object.keys(types).sort((a, b) => types[b] - types[a]).map(t =>
-      `<button class="chip" data-t="${esc(t)}" aria-pressed="${S.type === t}">${esc(t)}<span>${types[t]}</span></button>`).join('');
+      `<button class="chip" data-t="${esc(t)}" data-k="${kindOf(t)}" aria-pressed="${S.type === t}">${esc(t)}<span>${types[t]}</span></button>`).join('');
 
   document.querySelectorAll('#status button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === S.status));
 
@@ -694,17 +694,28 @@ function hokanTag(r) {
   return '';
 }
 
+// 依頼の種別ごとの色分け（色は irai.css の [data-k]）。in=保管 out=出荷・配送 ret=返品 cx=キャンセル etc=その他
+function kindOf(type) {
+  const t = half(type || '');
+  if (/返品|返送/.test(t)) return 'ret';
+  if (/出荷|発送|出庫/.test(t)) return 'out';
+  if (/保管|入庫/.test(t)) return 'in';
+  if (/キャンセル|取消|取り消/.test(t)) return 'cx';
+  if (/配送|転送/.test(t)) return 'out';
+  return 'etc';
+}
+
 function itemHtml(r) {
   const a = ageText(r.t);
-  const who = [r.user, r.name].filter(Boolean).join(' ');
+  const tags = statusTag(r) + hokanTag(r);
   const doneTag = r.canceled ? `<span class="cxl">取消 ${esc(r.cancelDate)}</span>` : r.done ? `<span>済 ${esc(r.doneDate)}</span>` : '';
-  return `<div class="item ${r.done ? 'is-done' : ''} ${r.canceled ? 'is-cancel' : ''}" data-f="${r.form}">
-    <div class="strip"></div>
+  return `<div class="item ${r.done ? 'is-done' : ''} ${r.canceled ? 'is-cancel' : ''}" data-f="${r.form}" data-k="${kindOf(r.type)}">
+    <div class="band"><span class="type">${esc(r.type)}</span><span class="age ${!r.done && a.late ? 'late' : ''}">${a.txt}</span></div>
     <button class="body" data-open="${esc(r.id)}">
-      <div class="l1"><span class="type">${esc(r.type)}</span><span>${esc(r.formLabel)}</span>
-        <span class="age ${!r.done && a.late ? 'late' : ''}">${a.txt}</span>${doneTag}${statusTag(r)}${hokanTag(r)}</div>
-      <div class="l2">${esc(who || '（名前なし）')}</div>
-      <div class="l3">${r.canceled && r.cancelReason ? `理由：${esc(r.cancelReason)} ` : ''}${r.order ? `<b>${esc(r.order)}</b> ` : ''}${esc(r.product)}</div>
+      <div class="l2">${r.user ? `<span class="no">${esc(r.user)}</span>` : ''}${esc(r.name || (r.user ? '' : '（名前なし）'))}</div>
+      ${r.order ? `<div class="ord">${esc(r.order)}</div>` : ''}
+      <div class="l3">${r.canceled && r.cancelReason ? `理由：${esc(r.cancelReason)} ` : ''}${esc(r.product)}</div>
+      <div class="l1"><span class="form">${esc(r.formLabel)}</span>${doneTag}${tags}</div>
     </button>
     <button class="quick ${r.done ? '' : 'do'}" data-quick="${esc(r.id)}">${r.done ? '戻す' : '完了'}</button>
   </div>`;
@@ -732,9 +743,10 @@ function fillSheet(r, force) {
   const isUrl = v => /^https?:\/\//.test(v);
   const val = v => isUrl(v) ? `<a href="${esc(v)}" target="_blank" rel="noopener">ファイルを開く</a>` : esc(v);
   $('sheet').dataset.f = r.form;
+  $('sheet').dataset.k = kindOf(r.type);
   $('sheet').innerHTML = `
     <div class="sheet-h">
-      <div><h2>${esc(r.type)}</h2><div class="sub">${esc(r.formLabel)} ${r.canceled ? '<span class="cxl">取消 ' + esc(r.cancelDate) + '</span>' : r.done ? '対応済 ' + r.doneDate : '未対応・' + ageText(r.t).txt} ${statusTag(r)}</div></div>
+      <div><h2><span class="kind">${esc(r.type)}</span></h2><div class="sub">${esc(r.formLabel)} ${r.canceled ? '<span class="cxl">取消 ' + esc(r.cancelDate) + '</span>' : r.done ? '対応済 ' + r.doneDate : '未対応・' + ageText(r.t).txt} ${statusTag(r)}</div></div>
       <button class="close" id="closeSheet" aria-label="閉じる">×</button>
     </div>
     ${r.canceled ? `<div class="cxl-box"><b>この依頼は取り消し済みです</b><br>
