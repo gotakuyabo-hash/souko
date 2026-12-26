@@ -1,6 +1,6 @@
 // 依頼まとめ管理（irai.html）の「zaico在庫」タブ。共通の部品は irai.js から読み込む
 import { doc, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, showSheet, toNum, toast, ymd } from "./irai.js";
+import { $, EXPORT_URL, S, SG, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, sgCount, sgHide, showSheet, toNum, toast, ymd } from "./irai.js";
 import { lzStore } from "./irai-lazada.js";
 
 // ========== zaicoの在庫（ショップごと）を見る・出庫指示を登録する ==========
@@ -261,12 +261,12 @@ function openZcIn(presetCode) {
   const sh = $('sheet');
   sh.dataset.id = 'zcin'; sh.dataset.kind = 'zcin'; sh.dataset.dirty = '1'; sh.dataset.f = 'zc';
   sh.innerHTML = `
-    <div class="sheet-h"><div><h2>zaicoに入庫を登録</h2><div class="sub">JANを読むと、zaicoにある商品なら入庫、ない商品なら新しく登録します</div></div>
+    <div class="sheet-h"><div><h2>zaicoに入庫を登録</h2><div class="sub">JANを読むか商品名で探すと、zaicoにある商品なら入庫、ない商品なら新しく登録します</div></div>
       <button class="close" id="closeSheet" aria-label="閉じる">×</button></div>
     <div class="lotform">
-      <label class="field"><span>バーコード（JAN）</span>
-        <div class="hk-code"><input id="zciC" autocomplete="off" inputmode="numeric" placeholder="読むか入力してEnter" value="${esc(presetCode || '')}"><button class="mini" id="zciCam" aria-label="カメラでJANを読む">📷</button></div></label>
-      <div id="zciBody"><p class="hint">バーコードを読むか入力すると、zaicoの商品を探します。</p></div>
+      <label class="field"><span>バーコード（JAN）または商品名</span>
+        <div class="hk-code"><input id="zciC" autocomplete="off" placeholder="読むか、入力して候補から選ぶ" value="${esc(presetCode || '')}"><button class="mini" id="zciCam" aria-label="カメラでJANを読む">📷</button></div></label>
+      <div id="zciBody"><p class="hint">バーコードを読むか、商品名の一部を入れると、zaicoにある商品が候補に出ます。</p></div>
       <div class="actions" style="margin-top:14px"><button class="mini" id="zciNew">＋新しい商品を登録（バーコードを手で入れる・バーコードなし）</button></div>
     </div>`;
   $('closeSheet').onclick = closeSheet;
@@ -279,7 +279,7 @@ function openZcIn(presetCode) {
     body.innerHTML = `
       <div class="hk" style="border-color:var(--zc)">
         <div class="pimg-wrap">${imgTag(x.code)}<b>${esc(x.title)}</b>
-          <div class="hint" style="margin:2px 0 0">JAN ${esc(x.code)}${x.shop ? '・' + esc(x.shop) : ''}${x.place ? '・保管場所 ' + esc(x.place) : ''}・今の在庫 <b>${esc(zcFmt(q0))}</b>${esc(x.unit || '')}</div></div>
+          <div class="hint" style="margin:2px 0 0">${x.code ? 'JAN ' + esc(x.code) : 'バーコードなし'}${x.shop ? '・' + esc(x.shop) : ''}${x.place ? '・保管場所 ' + esc(x.place) : ''}・今の在庫 <b>${esc(zcFmt(q0))}</b>${esc(x.unit || '')}</div></div>
       </div>
       <label class="field"><span>入庫する数</span><input id="zciQ" class="num-in" inputmode="numeric"></label>
       <p class="hint" id="zciDiff"></p>
@@ -390,7 +390,25 @@ function openZcIn(presetCode) {
     else setTimeout(() => $('zcnC').focus(), 50);
   };
 
+  // 候補：zaicoの商品（上で選んでいるショップの商品を先に出す）
+  const zcSuggest = {
+    list: () => { const mine = x => ZC.shop && ZC.shop !== '*' && zcKey(x) === ZC.shop;
+      return ZC.items.slice().sort((a, b) => mine(b) - mine(a) || a.title.localeCompare(b.title, 'ja'))
+        .map(x => ({ name: x.title, code: x.code, extra: x.shop, qty: zcFmt(zcQty(x)), data: x,
+          sub: [x.code ? 'JAN ' + x.code : 'バーコードなし', zcKeyLabel(zcKey(x)), x.place].filter(Boolean).join('・') })); },
+    head: 'zaicoにある商品', needText: true
+  };
+  SG.set('zciC', { ...zcSuggest, pick: x => { $('zciC').value = x.code || ''; showAdd(x); } });
+  SG.set('zcnT', { ...zcSuggest, head: 'zaicoにある商品（選ぶと、その商品への入庫に切り替わります）', quiet: true,
+    pick: x => { $('zciC').value = x.code || ''; toast('zaicoにある商品への入庫に切り替えました'); showAdd(x); } });
+
   const lookup = () => {
+    // 商品名を入れてEnterを押したとき、商品名をバーコードとして登録しないようにする
+    const raw = $('zciC').value.trim();
+    if (/[^\x20-\x7e０-９Ａ-Ｚａ-ｚ　]/.test(raw) || (sgCount() && !/^[0-9０-９\s]+$/.test(raw) && !ZC.items.some(x => x.code === half(raw).replace(/\s/g, '')))) {
+      toast(sgCount() ? '候補から商品を選んでください' : '当てはまる商品がありません。「＋新しい商品を登録」から登録できます'); return;
+    }
+    sgHide();
     const c = half($('zciC').value).replace(/\s/g, '');
     if ($('zciC').value !== c) $('zciC').value = c;
     if (!c) return;

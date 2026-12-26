@@ -337,6 +337,122 @@ async function undoReqIns(lots, reqId) {
   });
 }
 
+// ========== 入庫・出庫の入力欄に出す「候補」 ==========
+// 社内の在庫データ（読み込み済みのもの）から探すので、Firestoreやzaicoの読み取りは増えない。
+// SG に「入力欄のid（または .hk-p／.hk-c）」→ 候補の出し方 を登録しておくと、その欄に入力したときに下に候補が出る。
+const SG = new Map();
+const sgText = v => String(v ?? '').normalize('NFKC').toLowerCase().replace(/[\u3041-\u3096]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));   // 全角半角・ひらがなカタカナの違いをなくす
+const sgKey = v => sgText(v).replace(/\s/g, '');
+// 名前がどれくらい似ているか（0〜1）。2文字ずつに区切って、短いほうの何割が重なるかを見る
+function sgSim(a, b) {
+  a = sgKey(a).replace(/[^\p{L}\p{N}]/gu, ''); b = sgKey(b).replace(/[^\p{L}\p{N}]/gu, '');
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const grams = s => { const g = new Set(); for (let i = 0; i < s.length - 1; i++) g.add(s.slice(i, i + 2)); return g; };
+  const x = grams(a), y = grams(b);
+  let n = 0; x.forEach(g => { if (y.has(g)) n++; });
+  return n / Math.min(x.size, y.size);
+}
+// list … { name, code, sub, qty, extra, data } の一覧。似た名前は、ぴったり含む商品がないときだけ出す
+function sgSearch(list, text) {
+  const words = sgText(text).split(/\s+/).filter(Boolean), q = sgKey(text);
+  if (!words.length) return { hits: list, similar: false };
+  const hits = [];
+  list.forEach(x => {
+    const hay = sgKey(`${x.name} ${x.code || ''} ${x.extra || ''}`);
+    if (!words.every(w => hay.includes(w))) return;
+    hits.push({ x, s: (x.code && sgKey(x.code) === q) || sgKey(x.name) === q ? 3 : sgKey(x.name).startsWith(q) || (x.code && sgKey(x.code).startsWith(q)) ? 2 : 1 });
+  });
+  if (hits.length) return { hits: hits.sort((a, b) => b.s - a.s).map(h => h.x), similar: false };
+  if (/^[\d\-]+$/.test(q)) return { hits: [], similar: false };
+  const near = list.map(x => ({ x, s: sgSim(text, x.name) })).filter(h => h.s >= 0.5).sort((a, b) => b.s - a.s);
+  return { hits: near.map(h => h.x), similar: true };
+}
+const SG_MAX = 20;
+const sg = { box: null, el: null, cfg: null, hits: [], cur: -1 };
+const sgCfg = el => !el || !el.classList ? null : SG.get(el.id) || (el.classList.contains('hk-p') ? SG.get('.hk-p') : el.classList.contains('hk-c') ? SG.get('.hk-c') : null) || null;
+const sgCount = () => sg.hits.length;
+function sgHide() { if (sg.box) sg.box.remove(); Object.assign(sg, { box: null, el: null, cfg: null, hits: [], cur: -1 }); }
+function sgShow(el) {
+  const cfg = sgCfg(el);
+  sgHide();
+  if (!cfg) return;
+  const text = el.value.trim();
+  if (!text && cfg.needText) return;
+  const list = cfg.list(el, text);
+  if (!list) return;
+  let { hits, similar } = typeof list === 'string' ? { hits: [], similar: false } : sgSearch(list, text);
+  if (cfg.hideExact && hits.length === 1 && sgKey(hits[0].code) === sgKey(text)) return;   // コードがぴったり合えば、欄の側で自動で選ばれる
+  if (!hits.length && typeof list !== 'string' && (!text || cfg.quiet)) return;
+  const host = el.closest('.hk-row, .field'); if (!host) return;
+  const box = document.createElement('div');
+  box.className = 'sg'; box.setAttribute('role', 'listbox'); box.setAttribute('aria-label', '候補');
+  const head = typeof list === 'string' ? list : !hits.length ? '当てはまる候補がありません' : similar ? '似ている商品' : (cfg.head || '候補') ;
+  box.innerHTML = `<div class="sg-h">${esc(head)}</div>` +
+    hits.slice(0, SG_MAX).map((x, i) => `<button type="button" class="sg-i" role="option" tabindex="-1" data-i="${i}"><span>${esc(x.name || '（商品名なし）')}<small>${esc(x.sub || '')}</small></span>${x.qty == null ? '' : `<b class="${Number(x.qty) > 0 ? '' : 'zero'}"><small>在庫</small>${esc(x.qty)}</b>`}</button>`).join('') +
+    (hits.length > SG_MAX ? `<div class="sg-h">ほか${hits.length - SG_MAX}件（続けて入力すると絞り込めます）</div>` : '');
+  const h = host.getBoundingClientRect(), r = el.getBoundingClientRect();
+  box.style.top = (r.bottom - h.top + 3) + 'px';
+  box.onmousedown = e => e.preventDefault();   // 候補を押したときに、先に入力欄から外れて閉じてしまうのを防ぐ
+  box.onclick = e => { e.preventDefault(); e.stopPropagation(); const b = e.target.closest('.sg-i'); if (b) sgPick(+b.dataset.i); };
+  host.appendChild(box);
+  Object.assign(sg, { box, el, cfg, hits: hits.slice(0, SG_MAX), cur: -1 });
+}
+function sgPick(i) {
+  const { el, cfg } = sg, x = sg.hits[i];
+  if (!x) return;
+  sgHide();
+  $('sheet').dataset.dirty = '1';
+  cfg.pick(x.data, el);
+}
+function sgMove(d) {
+  const n = sg.hits.length; if (!n) return;
+  sg.cur = (sg.cur + d + (sg.cur < 0 && d < 0 ? 1 : 0) + n) % n;
+  sg.box.querySelectorAll('.sg-i').forEach((b, i) => { b.setAttribute('aria-selected', i === sg.cur); if (i === sg.cur) b.scrollIntoView({ block: 'nearest' }); });
+}
+document.addEventListener('focusin', e => { if (sgCfg(e.target)) sgShow(e.target); else if (sg.box && !sg.box.contains(e.target)) sgHide(); });
+document.addEventListener('focusout', e => { if (e.target === sg.el) sgHide(); });
+document.addEventListener('input', e => { if (sgCfg(e.target)) sgShow(e.target); }, true);
+document.addEventListener('keydown', e => {
+  if (!sg.box || e.target !== sg.el || e.isComposing) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (sg.hits.length) { e.preventDefault(); sgMove(e.key === 'ArrowDown' ? 1 : -1); } return; }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); sgHide(); return; }
+  if (e.key === 'Enter' && sg.cur >= 0) { e.preventDefault(); e.stopPropagation(); sgPick(sg.cur); }
+}, true);
+
+// ---- 保管在庫の入庫：同じセラーが前に預けた商品を候補に出す ----
+function hokanProducts(seller) {
+  const m = new Map();
+  lotsOf(seller).forEach(l => {   // 保管日の古い順なので、最後に残るのがいちばん新しい情報
+    const code = janOf(l) || String(l.model || '').trim(), k = (code || '') + '\t' + norm(l.product);
+    const p = m.get(k) || { left: 0, shelf: '' };
+    m.delete(k);
+    m.set(k, { product: l.product, jan: janOf(l), model: l.model || '', left: p.left + remain(l), shelf: lotShelf(l) || p.shelf, inDate: l.inDate });
+  });
+  return [...m.values()].reverse();
+}
+const rowSuggest = {
+  list: (el, text) => {
+    const seller = ($('nlS') || $('hkSeller') || { value: '' }).value.trim();
+    if (!seller) return '先に管理番号（セラー）を入れると、候補が出ます';
+    return hokanProducts(seller).map(p => ({ name: p.product, code: p.jan || p.model, qty: p.left, data: p,
+      sub: [p.jan ? 'JAN ' + p.jan : p.model, p.shelf && '棚番 ' + p.shelf, '前回 ' + p.inDate].filter(Boolean).join('・') }));
+  },
+  head: '前に預かった商品', quiet: true,
+  pick: (p, el) => {
+    const row = el.closest('.hk-row'), ci = row.querySelector('.hk-c'), sh = row.querySelector('.hk-shelf');
+    row.querySelector('.hk-p').value = p.product;
+    if (p.jan || p.model) { ci.value = p.jan || p.model; ci.dataset.jan = p.jan || ''; }
+    if (!sh.value.trim()) sh.value = p.shelf;
+    row.querySelector('.hk-hits').innerHTML = '';
+    rowsTotal();
+    row.querySelector('.hk-q').focus();
+  }
+};
+SG.set('.hk-p', rowSuggest);
+SG.set('.hk-c', { ...rowSuggest, needText: true });
+
 function parsePaste(text) {
   const merged = new Map();
   const put = (product, jan, qty, orderId = '', expiry = '') => {
@@ -894,6 +1010,7 @@ async function lookupProduct(code, box, onSelect) {
 async function findProduct(row, btn) {
   const ci = row.querySelector('.hk-c'), code = half(ci.value).trim(), box = row.querySelector('.hk-hits');
   if (!code) { toast('JANか型番を入れてください'); ci.focus(); return; }
+  sgHide();
   btn.disabled = true; btn.textContent = '検索中…';
   try {
     await lookupProduct(code, box, h => {
@@ -1011,19 +1128,25 @@ function hokanPanelBody(r) {
 
   const want = parseItems(r);
   const lots = lotsOf(sellerKey(r)).filter(l => remain(l) > 0);
-  const groups = groupOutLots(lots);
   const plan = new Map((planOut(r, want) || []).map(p => [p.id, p.qty]));
+  // 依頼の商品名（またはOrder ID・JAN）に近い在庫を「候補」として上に出す。数量は自動では入れない
+  const oid = reqOrderId(r), scoreOf = g => Math.max(0,
+    g.lots.some(l => l.orderId && (norm(l.orderId) === norm(oid) || want.some(w => norm(w.orderId) === norm(l.orderId)))) ? 1 : 0,
+    ...want.map(w => (g.jan && half(w.product).includes(g.jan)) ? 1 : Math.max(...g.lots.map(l => sgSim(w.product, l.product)))));
+  const groups = groupOutLots(lots).map(g => ({ ...g, score: scoreOf(g), planned: g.lotIds.reduce((sum, id) => sum + (plan.get(id) || 0), 0) }))
+    .sort((a, b) => (b.planned > 0) - (a.planned > 0) || (b.score >= 0.5 ? b.score : 0) - (a.score >= 0.5 ? a.score : 0));
   return `<div class="hk lotform-req">
     <h3>出庫処理</h3>
     <label class="field"><span>セラーを選択</span><select id="hkSeller">${hokanSellerOptions(r)}</select></label>
     <h3>どの在庫品を出荷しますか？（${who}）</h3>
     ${want.length ? `<p>依頼内容：${want.map(i => esc(i.product) + (i.qty ? ' ×' + i.qty : '')).join('、')}</p>` : ''}
+    ${groups.length > 5 ? '<input id="hkOutQ" type="search" autocomplete="off" placeholder="商品名・JAN・棚番・Order IDで絞り込む" style="margin:4px 0 8px">' : ''}
     ${groups.length ? groups.map(g => {
-      const planned = g.lotIds.reduce((sum, id) => sum + (plan.get(id) || 0), 0);
+      const planned = g.planned;
       const dates = [...new Set(g.lots.map(l => l.inDate).filter(Boolean))].join('・');
       const expiry = g.lots.map(l => expBadge(l.expiry)).filter(Boolean).join('');
-      return `<div class="hk-row out">
-        <div class="lbl">${esc(g.product)}<small>${g.jan ? 'JAN ' + esc(g.jan) + '・' : '<b>JANなし（目視）</b>・'}${g.shelf ? '棚番 ' + esc(g.shelf) + '・' : ''}保管日 ${esc(dates)}${expiry ? '・' + expiry : ''}・残り${g.remain}点</small></div>
+      return `<div class="hk-row out" data-find="${esc(sgKey([g.jan, g.shelf, ...g.lots.flatMap(l => [l.product, l.model, l.orderId])].join(' ')))}">
+        <div class="lbl">${g.score >= 0.5 || planned > 0 ? '<span class="sg-tag">候補</span>' : ''}${esc(g.product)}<small>${g.jan ? 'JAN ' + esc(g.jan) + '・' : '<b>JANなし（目視）</b>・'}${g.shelf ? '棚番 ' + esc(g.shelf) + '・' : ''}保管日 ${esc(dates)}${expiry ? '・' + expiry : ''}・残り${g.remain}点</small></div>
         <input class="hk-o num-in" data-lots="${esc(g.lotIds.join(','))}" inputmode="numeric" value="${planned}" aria-label="${esc(g.product)}の出庫数"></div>`;
     }).join('')
       : '<p>このセラーの保管在庫がありません。管理番号が間違っていないか確認してください（上の「管理番号を直す」で直せます）。</p>'}
@@ -1084,6 +1207,13 @@ function bindHokanPanel(r) {
   if ($('hkRegIn')) $('hkRegIn').onclick = doHokanIn;
 
   bindRows(() => { sh.dataset.dirty = '1'; });
+  if ($('hkOutQ')) {
+    $('hkOutQ').oninput = () => {
+      const words = sgText($('hkOutQ').value).split(/\s+/).filter(Boolean);
+      // 数量を入れた商品は、絞り込んでも隠さない（気づかずに出庫しないように）
+      sh.querySelectorAll('.hk-row.out[data-find]').forEach(x => { x.hidden = !words.every(w => x.dataset.find.includes(w)) && !toNum(x.querySelector('.hk-o').value); });
+    };
+  }
   if ($('hkOut')) $('hkOut').onclick = async () => {
     const short = [];
     const plan = [...document.querySelectorAll('.hk-o')].reduce((out, x) => {
@@ -1806,8 +1936,7 @@ function openNewLotSheet() {
     <div class="sheet-h"><div><h2>手動で入庫</h2><div class="sub">依頼フォームを通さずに預かった在庫を登録します</div></div>
       <button class="close" id="closeSheet" aria-label="閉じる">×</button></div>
     <div class="lotform">
-      <label class="field"><span>管理番号（セラー）</span><input id="nlS" list="nlSellers" autocomplete="off"></label>
-      <datalist id="nlSellers">${[...sellers].map(([k, n]) => `<option value="${esc(k)}">${esc(n)}</option>`).join('')}</datalist>
+      <label class="field"><span>管理番号（セラー）</span><input id="nlS" autocomplete="off" placeholder="管理番号かセラー名で探す"></label>
       <label class="field"><span>セラー名</span><input id="nlN"></label>
       <div class="hk" style="margin-top:12px">${pasteBox()}${oidToggle()}<div id="hkRows">${itemRow()}</div><div class="total" id="hkTotal"></div><button class="mini" id="hkAdd">＋商品を追加</button></div>
       <label class="field"><span>保管日（入庫した日）</span><input type="date" id="nlD" value="${todayYmd()}"></label>
@@ -1815,6 +1944,11 @@ function openNewLotSheet() {
     </div>`;
   $('closeSheet').onclick = closeSheet;
   $('nlS').oninput = () => { const n = sellers.get($('nlS').value.trim()); if (n && !$('nlN').value) $('nlN').value = n; };
+  SG.set('nlS', {
+    list: () => [...sellers].sort((a, b) => a[0].localeCompare(b[0], 'ja')).map(([k, n]) => ({ name: k, extra: n, sub: n, data: { k, n } })),
+    head: 'セラー', quiet: true,
+    pick: ({ k, n }) => { $('nlS').value = k; if (n) $('nlN').value = n; document.querySelector('#hkRows .hk-p')?.focus(); }
+  });
   bindRows();
   $('nlSave').onclick = async () => {
     const seller = $('nlS').value.trim(), sellerName = $('nlN').value.trim(), inDate = $('nlD').value;
@@ -2159,4 +2293,4 @@ $('sheet').onclick = e => {
 $('bg').onclick = closeSheet;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('cam').hidden) closeCamera(); else closeSheet(); } });
 
-export { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, showSheet, toNum, toast, todayYmd, ymd };
+export { $, EXPORT_URL, S, SG, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, sgCount, sgHide, showSheet, toNum, toast, todayYmd, ymd };
