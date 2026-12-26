@@ -1373,8 +1373,10 @@ async function seedStarterTemplates(starter) {
 
 // 仕分けのAIに渡す定型文の一覧（番号・名前・内容の頭だけ）。「書き方」の定型文は、用件が決まらないので入れない
 const PT_AI_MAX = 120;
+const PT_AI_CHARS = 160;
 function ptForAi(items) {
-  return items.filter(t => t.cat !== "書き方").slice(0, PT_AI_MAX).map(t => ({ id: t.id, name: t.name, text: t.text.replace(/\s+/g, " ").slice(0, 70) }));
+  // 上限を超えた時は、新しく追加したものを優先して残す
+  return items.filter(t => t.cat !== "書き方").slice(-PT_AI_MAX).map(t => ({ id: t.id, name: t.name, text: t.text.replace(/\s+/g, " ").slice(0, PT_AI_CHARS) }));
 }
 // AIが選んだ番号を、定型文の { id, name } に直す（ない番号・重複は捨てる。最大3つ）
 function ptPick(nums, tpls) {
@@ -3059,6 +3061,7 @@ async function triageRooms(targets) {
     try { examples.tpls = ptForAi(await getPromptTemplates()); cachePut("pt:ai", examples.tpls, 600); }
     catch (e) { examples.tpls = []; console.error("定型文を読めませんでした: " + e.message); }
   }
+  examples.used = examples.tpls.length ? await loadPromptExamples() : "";
   const chunks = [];
   for (let i = 0; i < targets.length; i += TRIAGE_PER_CALL) chunks.push(targets.slice(i, i + TRIAGE_PER_CALL));
   await Promise.all(chunks.map(async list => {
@@ -3132,6 +3135,67 @@ async function fixTriage(p) {
   return { ok: true };
 }
 
+// ===== おすすめ定型文 =====
+//   仕分けと同じ呼び出しで選ばせると、判定することが多すぎて定型文選びが雑になるので、別の呼び出しにする
+//   （同時に進めるので、仕分けの表示は遅くならない）
+//   お手本：過去の返信で、スタッフが「伝えたいこと」に実際に入れた内容（ai_reply_logs）
+const PT_LOG_KEEP = 40;
+const PT_LOG_REFRESH_MS = 30 * 60 * 1000;   // 30分に1回、新しい記録だけ読む（読み取り回数を抑える）
+const ptLogCache = { at: 0, docs: null, lastAt: null };
+async function loadPromptExamples() {
+  const c = ptLogCache;
+  try {
+    if (!c.docs || Date.now() - c.at >= PT_LOG_REFRESH_MS) {
+      let q = db.collection("ai_reply_logs");
+      if (c.lastAt) q = q.where("createdAt", ">", c.lastAt);
+      const snap = await q.orderBy("createdAt", "desc").limit(PT_LOG_KEEP * 2).get();
+      c.docs = snap.docs.map(d => d.data()).concat(c.docs || []).slice(0, PT_LOG_KEEP * 2);
+      if (c.docs[0]) c.lastAt = c.docs[0].createdAt;
+      c.at = Date.now();
+    }
+  } catch (e) {
+    console.error("返信の記録を読めませんでした: " + e.message);
+    if (!c.docs) return "";
+  }
+  const seen = {}, out = [];
+  c.docs.forEach(x => {
+    if (x.mode !== "reply" || x.status !== "generated" || out.length >= PT_LOG_KEEP) return;
+    const said = stripTags(x.context).replace(/\s+/g, " ").slice(-160);   // 返信した相手のメッセージは会話の最後にある
+    const prompt = String(x.customPrompt || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    if (!said || !prompt || seen[said]) return;   // 作り直した時は、最後に使った指示だけ
+    seen[said] = 1;
+    out.push("・「" + said + "」→ " + prompt);
+  });
+  return out.join("\n");
+}
+
+async function suggestTemplates(blocks, tpls, used) {
+  if (!tpls.length) return {};
+  const system = "あなたは物流倉庫（発送代行）のカスタマーサポートの補佐です。届いたチャットへの返信で、担当者が使う定型文を選びます。\n"
+    + "定型文は、担当者がAIに渡す「返信で伝える内容」のメモです。担当者は、おすすめの中から1つをタップして返信を作ります。\n\n"
+    + "【選び方】\n"
+    + "・ルームごとに、【未返信】の発言をまとめて読み、相手が何を求めているかをつかんでから、返信の内容に近い定型文を1〜3個、合う順に選ぶ\n"
+    + "・担当者がまだ事実を確認していなくてよい。荷物の到着・在庫・出荷できるかなど、答えが分かれる用件は、ありえる返事をそれぞれ選ぶ（例：受領・本日発送／受領次第発送／荷物が見当たらない）\n"
+    + "・〇〇などの空欄があっても、内容が合えば選んでよい\n"
+    + "・すぐに答えられない質問・相談で、直接答える定型文がない時は、「確認して改めて連絡する」という内容の定型文を選ぶ\n"
+    + "・会話の中で自社がすでに伝え終わっている内容は選ばない\n"
+    + "・同じ単語が出てくるだけで、相手の用件と関係のない定型文は選ばない。お礼や了解だけで返信がいらない時は []\n"
+    + (used ? "・【過去の返信】は、相手の発言と、その時に担当者が伝えた内容。似た用件があれば、その時の内容にいちばん近い定型文を先頭にする\n" : "")
+    + "\n【定型文の一覧】\n" + tpls.map((t, i) => (i + 1) + "．" + t.name + "：" + t.text).join("\n")
+    + (used ? "\n\n【過去の返信】\n" + used : "")
+    + "\n\n【出力】次のJSONだけを返す。need は相手が求めていること（30文字以内）\n"
+    + "{\"rooms\": [{\"id\": \"ルームID\", \"need\": \"...\", \"tpl\": [番号]}]}";
+  const out = {};
+  try {
+    const text = await callAI("次のルームの返信に使う定型文を選んでください。\n\n" + blocks, { system, json: true, timeoutMs: 40000, tries: 1, model: TRIAGE_MODEL });
+    const data = JSON.parse(String(text).replace(/^```(?:json)?\s*|\s*```$/g, ""));
+    (Array.isArray(data.rooms) ? data.rooms : []).forEach(x => {
+      out[String((x && x.id) || "").replace(/[^0-9]/g, "")] = ptPick(x && x.tpl, tpls);
+    });
+  } catch (e) { console.error("おすすめ定型文を選べませんでした: " + e.message); }   // 仕分けは続ける
+  return out;
+}
+
 async function triageChunk(list, examples) {
   const fmt = t => new Date((t || 0) * 1000).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const blocks = list.map(t => {
@@ -3192,7 +3256,7 @@ async function triageChunk(list, examples) {
     + "共有・お知らせでも、自社がすることも伝えることも何もないもの（全員向けの周知など）は none にする。\n\n"
     + "【point】相手が求めていることを40文字以内で。check のときは、確認すべきことを入れる（例：「入荷予定日の確認。在庫数を確認して回答」）。none のときは空でよい。\n\n"
     + "【出力】次のJSONだけを返す\n"
-    + "{\"rooms\": [{\"id\": \"ルームID\", \"cat\": \"none|easy|check\", \"sub\": \"order|ship|bill|trouble|system|shopee|medicarry|other|\", \"who\": \"staff|watanabe|engineer|\", \"conf\": \"high|low\", \"point\": \"...\", \"tpl\": [番号]}]}\n"
+    + "{\"rooms\": [{\"id\": \"ルームID\", \"cat\": \"none|easy|check\", \"sub\": \"order|ship|bill|trouble|system|shopee|medicarry|other|\", \"who\": \"staff|watanabe|engineer|\", \"conf\": \"high|low\", \"point\": \"...\"}]}\n"
     + "conf：判定に自信があれば high、文が短い・意図があいまい・どちらとも取れるときは low";
 
   const g = examples && examples.global;
@@ -3206,17 +3270,13 @@ async function triageChunk(list, examples) {
     + "watanabe：責任者の渡辺さんの判断が要る。料金・請求・補償・お断り・例外対応・新しい条件・約束が必要なもの。迷ったら watanabe\n"
     + "engineer：システムの不具合・仕様・連携のエラーなど、エンジニアに聞く必要があるもの\n"
     + "「実際に誰が対応したか」のお手本があれば、それを最優先で参考にする（ask=渡辺さんに聞いた / sent=聞かずに返した / discord=エンジニアに聞いた）"
-    + "\n\n【tpl】" + (tpls.length
-      ? "【未返信】への返信で使えそうな定型文を、下の一覧から番号で選ぶ（合う順に最大3つ）。\n"
-        + "・相手の用件に直接答えるものだけを選ぶ。話題が近いだけのもの、相手の質問の答えにならないものは選ばない\n"
-        + "・荷物の到着や出荷できるかなど、事実がわからない時は、ありえる返事を複数選んでよい（例：受領・本日発送 と 荷物が見当たらない）\n"
-        + "・合うものがなければ空の [] にする。none のときも []\n"
-        + tpls.map((t, i) => (i + 1) + "．" + t.name + "：" + t.text).join("\n")
-      : "いつも空の [] にする")
     + (qa ? "\n\n【渡辺さんが過去に答えた質問（同じような質問は staff で答えられる）】\n" + qa : "")
     + (wg ? "\n\n【お手本：実際に誰が対応したか】\n" + wg : "")
     + (g ? "\n\n【お手本：以前スタッフが手で直した仕分け（同じような連絡は同じように分ける）】\n" + g : "");
-  const text = await callAI("次のルームを仕分けてください。\n\n" + blocks, { system: sys, json: true, timeoutMs: 40000, tries: 1, model: TRIAGE_MODEL });
+  const [text, picked] = await Promise.all([
+    callAI("次のルームを仕分けてください。\n\n" + blocks, { system: sys, json: true, timeoutMs: 40000, tries: 1, model: TRIAGE_MODEL }),
+    suggestTemplates(blocks, tpls, examples && examples.used)
+  ]);
   let data;
   try { data = JSON.parse(String(text).replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch (e) { throw new Error("仕分け結果を読み取れませんでした"); }
   const ids = new Set(list.map(t => t.rid));
@@ -3237,7 +3297,7 @@ async function triageChunk(list, examples) {
     let who = String((x && x.who) || "").trim();
     if (cat !== "check") who = "";
     else if (TRIAGE_WHO.indexOf(who) === -1) who = "watanabe";
-    res[id] = { cat, sub, conf, who, point: String(x.point || "").replace(/\s+/g, " ").trim().slice(0, 60), tpl: cat === "none" ? [] : ptPick(x.tpl, tpls) };
+    res[id] = { cat, sub, conf, who, point: String(x.point || "").replace(/\s+/g, " ").trim().slice(0, 60), tpl: cat === "none" ? [] : picked[id] || [] };
   });
   return res;
 }
