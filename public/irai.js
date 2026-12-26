@@ -27,7 +27,7 @@ const PALLET_RATE = 3500;
 const HOKAN_FORMS = ['shopee'];
 
 const FORM_ORDER = [['shopee', 'Shopee'], ['domestic', '国内EC'], ['rs', '注文配送']];
-const S = { cancels: {}, sellers: new Map(), lots: new Map(), skip: {}, lotsErr: '', view: 'req', sq: '', sfilter: 'have', openSellers: new Set(), billMonth: '', reqs: new Map(), acts: new Map(), form: 'all', status: 'open', type: 'all', q: '', limit: 100, user: null, unsubs: [], loaded: { reqs: false, acts: false } };
+const S = { cancels: {}, sellers: new Map(), lots: new Map(), lotsErr: '', view: 'req', sq: '', sfilter: 'have', openSellers: new Set(), billMonth: '', reqs: new Map(), acts: new Map(), form: 'all', status: 'open', type: 'all', q: '', limit: 100, user: null, unsubs: [], loaded: { reqs: false, acts: false } };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DAY = 86400000;
@@ -499,7 +499,7 @@ onAuthStateChanged(auth, user => {
   S.unsubs.forEach(u => u()); S.unsubs = [];
   S.loaded = { reqs: false, acts: false };
   S.reqs.clear(); S.acts.clear(); S.narrow = false; S.allLoaded = false;
-  S.lots.clear(); S.sellers.clear(); S.cancels = {}; S.skip = {}; S.lotsErr = ''; IDX = null;
+  S.lots.clear(); S.sellers.clear(); S.cancels = {}; S.lotsErr = ''; IDX = null;
   S.user = user;
   lzReset();
   $('loginView').hidden = !!user;
@@ -529,7 +529,6 @@ function listen() {
   S.unsubs.push(onSnapshot(doc(db, 'settings', 'jan_images'), d => {
     IMG.map = Object.assign({}, IMG.map, (d.data() || {}).codes || {}); IMG.loaded = true; render();
   }, () => { IMG.loaded = true; }));
-  S.unsubs.push(onSnapshot(doc(db, 'settings', 'hokan_skip'), d => { S.skip = (d.data() || {}).ids || {}; render(); }, () => {}));
   S.unsubs.push(onSnapshot(doc(db, 'settings', 'irai_cancel'), d => { S.cancels = (d.data() || {}).ids || {}; render(); }, () => {}));
   S.unsubs.push(onSnapshot(doc(db, 'irai_meta', 'status'), d => {
     const m = d.data() || {};
@@ -639,7 +638,7 @@ function render() {
   $('zcView').hidden = S.view !== 'zc';
   $('zcBar').hidden = !(S.view === 'zc' && ZC.cart.size && !ZC.editMode);
   if (S.view === 'req') renderReq(recs);
-  else if (S.view === 'stock') renderStock(recs);
+  else if (S.view === 'stock') renderStock();
   else if (S.view === 'lz') renderLz();
   else if (S.view === 'zc') renderZc();
   else renderBill();
@@ -1367,14 +1366,9 @@ function closeCamera() {
 }
 $('camClose').onclick = closeCamera;
 
-function renderStock(recs) {
+function renderStock() {
   const al = [];
   if (S.lotsErr) al.push(`<div class="alert">${esc(S.lotsErr)}</div>`);
-  const miss = recs.filter(r => r.done && !r.canceled && !S.skip[r.id] &&
-    ((isHokanIn(r) && !lotsIn(r.id).length) || (isHokanOut(r) && !outsOf(r.id).length))).sort((a, b) => a.t - b.t);
-  if (miss.length) al.push(`<div class="alert"><b>完了済みなのに在庫に反映していない依頼が${miss.length}件あります。</b>開いて登録・出庫するか、反映不要なら「対象外」を押してください。
-    ${miss.slice(0, 30).map(r => `<div class="pend-row"><button class="open" data-req="${esc(r.id)}">${esc(r.type)} ${esc([r.user, r.name].filter(Boolean).join(' '))} <small>${esc(r.doneDate || '')}</small></button>
-      <button class="mini" data-skip="${esc(r.id)}">対象外</button></div>`).join('')}</div>`);
   const mis = janNameMismatches();
   if (mis.length) al.push(`<div class="alert"><b>同じJANなのに商品名が違う在庫が${mis.length}組あります。</b>セラー様のシートで別の商品に見えるので、開いてキラッと光る「この商品名にそろえる」を押してください。
     ${mis.slice(0, 30).map(ls => `<div class="pend-row"><button class="open" data-lot="${esc(ls[0].id)}">${esc(ls[0].sellerName || ls[0].seller)} JAN ${esc(janOf(ls[0]))} <small>${ls.map(l => esc(l.product)).join(' ／ ')}</small></button></div>`).join('')}</div>`);
@@ -2126,11 +2120,7 @@ $('newShare').onclick = () => {
   if (k) openShareSheet(k);
 };
 $('stockAlerts').onclick = async e => {
-  const o = e.target.closest('[data-req]'); if (o) { const r = find(o.dataset.req); if (r) openSheet(r); else toast('依頼が表示期間外です（依頼タブで「それより前も読み込む」）'); return; }
   const lt = e.target.closest('[data-lot]'); if (lt) { openLotSheet(lt.dataset.lot); return; }
-  const k = e.target.closest('[data-skip]');
-  if (k) setDoc(doc(db, 'settings', 'hokan_skip'), { ids: { [k.dataset.skip]: true } }, { merge: true })
-    .then(() => toast('対象外にしました')).catch(err => toast('保存できませんでした：' + err.message));
 };
 $('billMonth').onchange = e => { S.billMonth = e.target.value; render(); };
 $('billCopy').onclick = billCopy;
