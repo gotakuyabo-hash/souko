@@ -2,7 +2,7 @@
 import { collection, doc, getDoc, getDocs, onSnapshot, serverTimestamp, setDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
-import { $, EXPORT_URL, S, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, showSheet, toNum, toast, todayYmd } from "./irai.js";
+import { $, EXPORT_URL, S, SG, closeSheet, db, esc, half, imgTag, openCamera, printPackSheets, render, sgHide, showSheet, toNum, toast, todayYmd } from "./irai.js";
 
 // ========== ラザダくん（配送管理シート shopeesheet.html）の在庫を見る・手動出庫する ==========
 // ラザダくんと同じGAS（getData／addManualOut／deleteManualOut）と、同じFirestoreの保存（delivery_cache）を使う。
@@ -421,7 +421,7 @@ function openLzOut(presetKey, opt = {}) {
     <div class="sheet-h"><div><h2>ラザダくん 手動出庫</h2><div class="sub">${esc(seller.name || D.title || '')}${seller.platform ? '（' + esc(seller.platform) + '）' : ''}　注文シートにない出庫を在庫から引きます</div></div>
       <button class="close" id="closeSheet" aria-label="閉じる">×</button></div>
     <div class="lotform">
-      <label class="field"><span>商品コード（バーコード可）</span><div class="hk-code"><input id="lzoC" autocomplete="off" placeholder="読むと下の商品が選ばれます"><button class="mini" id="lzoCam" aria-label="カメラでJANを読む">📷</button></div></label>
+      <label class="field"><span>商品を探す（商品名・コード・バーコード）</span><div class="hk-code"><input id="lzoC" autocomplete="off" placeholder="入力すると候補が出ます"><button class="mini" id="lzoCam" aria-label="カメラでJANを読む">📷</button></div></label>
       <label class="field"><span>商品</span><select id="lzoI"><option value="">選んでください</option>
         ${list.map(r => `<option value="${esc(r.key)}" ${r.key === presetKey ? 'selected' : ''}>${esc((r.code ? r.code + '　' : '') + r.name)}（在庫 ${r.stock}）</option>`).join('')}</select></label>
       <p class="hint" id="lzoHint"></p>
@@ -446,11 +446,13 @@ function openLzOut(presetKey, opt = {}) {
     h.textContent = r ? `在庫 ${r.stock}点・未出荷の注文 ${r.resv || 0}点・引当後 ${r.avail}点` : '';
   };
   const byCode = () => {
-    const c = lzCode($('lzoC').value);
-    if ($('lzoC').value !== c) $('lzoC').value = c;
+    const raw = $('lzoC').value, c = lzCode(raw), digits = /^[0-9０-９\s]+$/.test(raw);
+    if (digits && raw !== c) $('lzoC').value = c;   // 商品名を日本語で入力している途中は書き換えない
     if (!c) return false;
     const r = list.find(x => x.code === c);
     if (r) { $('lzoI').value = r.key; hint(); return true; }
+    $('lzoI').value = ''; hint();   // 前に選んだ商品のまま出庫しないように、選び直してもらう
+    if (!digits) return false;
     $('lzoHint').textContent = 'このコードの商品が見つかりません'; $('lzoHint').style.color = '#B35C00';
     return false;
   };
@@ -459,8 +461,17 @@ function openLzOut(presetKey, opt = {}) {
   $('lzoC').onkeydown = e => {   // バーコードリーダーのEnterでは登録せず、出庫数へ進む
     if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault();
-    (byCode() ? $('lzoQ') : $('lzoI')).focus();
+    if (byCode()) $('lzoQ').focus();
+    else if (/^[0-9０-９\s]*$/.test($('lzoC').value)) $('lzoI').focus();
+    else toast('候補から商品を選んでください');
   };
+  SG.set('lzoC', {
+    list: (el, text) => list.filter(r => text || r.stock > 0).sort((a, b) => (b.stock > 0) - (a.stock > 0))
+      .map(r => ({ name: r.name, code: r.code, qty: r.stock, data: r,
+        sub: [r.code, r.shelf && '棚 ' + r.shelf, r.resv && `未出荷の注文 ${r.resv}`].filter(Boolean).join('・') })),
+    hideExact: true,
+    pick: r => { $('lzoC').value = r.code || r.name; $('lzoI').value = r.key; hint(); $('lzoQ').focus(); }
+  });
   $('lzoI').onchange = hint;
   hint();
   $('lzoGo').onclick = async () => {
@@ -525,7 +536,7 @@ function openLzIn(opt = {}) {
         <div class="hk-code"><input id="lziC" autocomplete="off" inputmode="numeric" placeholder="読むか入力"><button class="mini" id="lziCam" aria-label="カメラでJANを読む">📷</button><button class="mini" id="lziFind">🔍 検索</button></div></label>
       <p class="hint" id="lziHint"></p>
       <div class="hk-hits" id="lziHits"></div>
-      <label class="field"><span>商品名</span><input id="lziN" autocomplete="off"></label>
+      <label class="field"><span>商品名</span><input id="lziN" autocomplete="off" placeholder="入力すると登録済みの商品が候補に出ます"></label>
       <label class="field"><span>賞味期限（任意）</span><input id="lziE" autocomplete="off" placeholder="2026/06"></label>
       <div class="two">
         <label class="field"><span>入荷予定数</span><input id="lziP" class="num-in" inputmode="numeric"></label>
@@ -550,7 +561,20 @@ function openLzIn(opt = {}) {
     hint('はじめてのコードです。🔍で商品名を探すか、手で入れてください');
     return false;
   };
+  const inSuggest = {
+    list: () => lzStock(D).rows.filter(r => r.name).map(r => ({ name: r.name, code: r.code, qty: r.stock, data: r, sub: [r.code, r.shelf && '棚 ' + r.shelf].filter(Boolean).join('・') })),
+    head: '登録済みの商品', hideExact: true, quiet: true,
+    pick: r => {
+      if (r.code) $('lziC').value = r.code;
+      $('lziN').value = r.name; $('lziHits').innerHTML = '';
+      hint('登録済みの商品です：' + r.name, true);
+      $('lziQ').focus();
+    }
+  };
+  SG.set('lziN', inSuggest);
+  SG.set('lziC', { ...inSuggest, needText: true });
   const find = async () => {
+    sgHide();
     const code = lzCode($('lziC').value), box = $('lziHits'), btn = $('lziFind');
     if (!code) { toast('先に商品コードを入れてください'); $('lziC').focus(); return; }
     btn.disabled = true; btn.textContent = '検索中…';
