@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getFirestore, collection, doc, getDoc, getDocs, setDoc, deleteDoc, writeBatch, query, orderBy, limit, arrayUnion, where, onSnapshot, deleteField, runTransaction, documentId } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, deleteDoc, writeBatch, query, orderBy, limit, arrayUnion, where, onSnapshot, deleteField, runTransaction, documentId, getDocsFromServer, getCountFromServer } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 // 品名・記事の欄から受注番号を取り出す：「No:受注番号」は短くても記号（#など）があってもそのまま（例：No:#1163）。それ以外は欄まるごとが番号のときだけ
 // 送り状の照合キー：中身は ship-keys.js（まとまるくん・USくん・梱包くん・依頼くんで共通）
@@ -40,6 +40,7 @@ function checkRequiredScripts() {
   const need = [
     ['ShipKeys', 'ship-keys.js', '佐川CSV・出荷通知の照合'],
     ['ShukkaAuto', 'shukka-auto.js', 'チェックリストの出荷件数'],
+    ['MasterCache', 'shipping-format-master.js', '商品マスタの読み取りを減らす機能（ないときは毎回全件を読みます）'],
     ['ZaicoCache', 'zaico-cache.js', 'zaicoの在庫の写し（ないときはzaicoから直接読みます）'],
     ['AddressCheck', 'address-check.js', '英語住所の変換・住所の確認'],
     ['IssuedCsv', 'issued-csv.js', '発行済みデータの保存'],
@@ -209,6 +210,19 @@ let pickGroups = [];        // バーコード単位でまとめたピック行
 let masterMapCache = null;  // 商品マスタ（SKU → マスタ）。ピック数算出か検品シート印刷で1回だけ読む
 let masterMapCacheAt = 0;   // 商品マスタを読んだ時刻（直前に読んだものは読み直さない）
 const MASTER_FRESH_MS = 2 * 60 * 1000;
+// 商品マスタの読み取り：中身は shipping-format-master.js（端末に保存した分＋変わった分だけ読む）
+const masterCol = () => collection(db, 'product_masters');
+const masterRows = snap => snap.docs.map(d => [d.id, d.data()]);
+const masterCache = typeof MasterCache !== 'undefined' ? MasterCache.create({
+  readAll: async () => masterRows(await getDocsFromServer(masterCol())),
+  readSince: async since => masterRows(await getDocsFromServer(query(masterCol(), where('updatedAt', '>', since)))),
+  count: async () => (await getCountFromServer(masterCol())).data().count
+}) : null;
+async function loadMasterMap(force) {
+  masterMapCache = masterCache ? await masterCache.load(force) : new Map(masterRows(await getDocs(masterCol())));
+  masterMapCacheAt = Date.now();
+  return masterMapCache;
+}
 let pickMeta = null;
 let pickStale = false;
 let dataLoadGeneration = 0;
@@ -1070,10 +1084,7 @@ async function calculateStockAllocation(version) {
   let masterMap = masterMapCache;
   if (!masterMap) {
     try {
-      const snap = await getDocs(collection(db, "product_masters"));
-      masterMap = new Map();
-      snap.forEach(d => masterMap.set(d.id, d.data()));
-      masterMapCache = masterMap; masterMapCacheAt = Date.now();
+      masterMap = await loadMasterMap();
     } catch (e) {
       if (version !== stockAllocationVersion) return;
       throw new Error('商品マスタを読み込めませんでした: ' + (e && e.message ? e.message : String(e)));
@@ -1447,10 +1458,7 @@ window.processOrderPickCalculation = (opts = {}) => withActionLock('calcPickBtn'
     // 直前（2分以内）に読んだ商品マスタがあれば、それを使う（引当とあわせて2回読んでいた）
     let masterMap = masterMapCache;
     if (!masterMap || Date.now() - masterMapCacheAt > MASTER_FRESH_MS) {
-      const snap = await getDocs(collection(db, "product_masters"));
-      masterMap = new Map();
-      snap.forEach(d => masterMap.set(d.id, d.data()));
-      masterMapCache = masterMap; masterMapCacheAt = Date.now();
+      masterMap = await loadMasterMap();
     }
 
     // バーコード → 棚番（セットの中身の棚番が空のとき、単品マスタから拾う）
@@ -1799,12 +1807,12 @@ async function fixChangedZaicoCodes(items) {
       comps[s.compIndex] = { ...comps[s.compIndex], barcode: x.code };
       setUpdates.set(s.setCode, comps);
     } else {
-      try { await setDoc(doc(db, 'product_masters', s.skuCode), { barcode: x.code, barcodeFrom: bc, barcodeFixedAt: new Date().toISOString(), barcodeFixedBy: 'zaicoのコード変更に合わせて自動' }, { merge: true }); }
+      try { await setDoc(doc(db, 'product_masters', s.skuCode), { barcode: x.code, barcodeFrom: bc, barcodeFixedAt: new Date().toISOString(), barcodeFixedBy: 'zaicoのコード変更に合わせて自動', updatedAt: new Date() }, { merge: true }); }
       catch (err) { console.warn('商品マスタのバーコードを直せませんでした', s.skuCode, err); }
     }
   }
   for (const [code, comps] of setUpdates) {
-    try { await setDoc(doc(db, 'product_masters', code), { components: comps }, { merge: true }); }
+    try { await setDoc(doc(db, 'product_masters', code), { components: comps, updatedAt: new Date() }, { merge: true }); }
     catch (err) { console.warn('セットの中身のバーコードを直せませんでした', code, err); }
   }
   if (fixes.length) masterMapCache = null;
@@ -1841,13 +1849,13 @@ async function learnZaicoIds(map) {
         setUpdates.set(s.setCode, comps);
       } else if (s.skuCode && !done.has(s.skuCode)) {
         done.add(s.skuCode);
-        try { await setDoc(doc(db, 'product_masters', s.skuCode), { zaicoItemId: String(id) }, { merge: true }); }
+        try { await setDoc(doc(db, 'product_masters', s.skuCode), { zaicoItemId: String(id), updatedAt: new Date() }, { merge: true }); }
         catch (err) { console.warn('zaico商品IDを保存できませんでした', s.skuCode, err); }
       }
     }
   }
   for (const [code, comps] of setUpdates) {
-    masterMapCache = null; try { await setDoc(doc(db, 'product_masters', code), { components: comps }, { merge: true }); }
+    masterMapCache = null; try { await setDoc(doc(db, 'product_masters', code), { components: comps, updatedAt: new Date() }, { merge: true }); }
     catch (err) { console.warn('セットのzaico商品IDを保存できませんでした', code, err); }
   }
 }
@@ -2737,9 +2745,9 @@ window.loadZaicoInvForMaster = async (force = false) => {
   area.innerHTML = '<p class="empty">zaicoの在庫一覧と商品マスタを読み込んでいます…</p>';
   zaicoInvProgress = n => { area.innerHTML = `<p class="empty">zaicoの在庫一覧を読み込んでいます…（${n.toLocaleString()}件）</p>`; };
   try {
-    const [, snap] = await Promise.all([loadZaicoInventories(force), getDocs(collection(db, 'product_masters')), loadShelfStores()]); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()])); masterMapCacheAt = Date.now();
+    const [, masterMap] = await Promise.all([loadZaicoInventories(force), loadMasterMap(), loadShelfStores()]);
     zaicoInvMasters = [];
-    snap.forEach(d => zaicoInvMasters.push({ id: d.id, ...d.data() }));
+    masterMap.forEach((d, id) => zaicoInvMasters.push({ id, ...d }));
     renderZaicoInvTable();
   } catch (err) {
     area.innerHTML = `<div class="notice warn">読み込めませんでした：${escapeHtml(err.message)}</div>`;
@@ -2978,7 +2986,7 @@ window.editSetMaster = (sku) => {
 window.deleteSetMaster = async (sku) => {
   if (!confirm(`セット品「${sku}」を削除しますか？`)) return;
   try {
-    masterMapCache = null; await deleteDoc(doc(db, 'product_masters', sku));
+    masterMapCache = null; await deleteDoc(doc(db, 'product_masters', sku)); if (masterCache) masterCache.forget(sku);
     masterItemsCache = masterItemsCache.filter(it => (it.skuCode || it.id) !== sku);
     renderSetList();
     onMasterChanged();
@@ -3050,8 +3058,7 @@ window.resendZaicoProblems = async (id) => {
   // 商品マスタを読み直して、あとから入れたバーコード・棚番を拾う
   let masters = [];
   try {
-    const snap = await getDocs(collection(db, 'product_masters')); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()])); masterMapCacheAt = Date.now();
-    snap.forEach(d => masters.push({ sku: d.id, ...d.data() }));
+    (await loadMasterMap()).forEach((d, id) => masters.push({ sku: id, ...d }));
   } catch (err) {
     console.warn('商品マスタを読めませんでした', err);
   }
@@ -4130,11 +4137,7 @@ function sagawaDataHeader() {
    セット品は中身に分解し、入数（multiplier）も掛ける。マスタ未登録・バーコードなしは「!SKU*数量」で入れる */
 async function getMasterMapCached() {
   if (masterMapCache) return masterMapCache;
-  const snap = await getDocs(collection(db, "product_masters"));
-  const m = new Map();
-  snap.forEach(d => m.set(d.id, d.data()));
-  masterMapCache = m; masterMapCacheAt = Date.now();
-  return m;
+  return loadMasterMap();
 }
 // おまけ扱いにする商品名のキーワード（必要に応じて足してください）
 const PACK_OMAKE_RE = /おまけ|オマケ|ノベルティ|特典|プレゼント|サンプル|試供品|同梱|チラシ|ステッカー/;
@@ -4696,13 +4699,13 @@ window.autoShelfMaster = (i) => {
 };
 
 /* ---------- 商品マスタ ---------- */
-window.loadMasterItems = async () => {
+window.loadMasterItems = async (force) => {
   const area = document.getElementById('masterResultArea');
   if (area) area.innerHTML = '<p class="empty">マスタデータを取得しています…</p>';
   try {
-    const [snap] = await Promise.all([getDocs(collection(db, "product_masters")), loadPackMaterials(true), loadShelfStores()]); masterMapCache = new Map(snap.docs.map(d => [d.id, d.data()])); masterMapCacheAt = Date.now();
+    const [masterMap] = await Promise.all([loadMasterMap(force === true), loadPackMaterials(true), loadShelfStores()]);
     masterItemsCache = [];
-    snap.forEach(d => masterItemsCache.push({ id: d.id, ...d.data() }));
+    masterMap.forEach((d, id) => masterItemsCache.push({ id, ...d }));
     document.getElementById('masterSearch').value = '';
     document.getElementById('shelfFilter').value = '';
     renderMasterTable(masterItemsCache);
@@ -4941,7 +4944,7 @@ window.deleteMaster = async (i) => {
   const m = masterRendered[i];
   if (!confirm(`「${m.name}（${m.skuCode}）」をマスタから削除しますか？`)) return;
   try {
-    masterMapCache = null; await deleteDoc(doc(db, "product_masters", m.skuCode));
+    masterMapCache = null; await deleteDoc(doc(db, "product_masters", m.skuCode)); if (masterCache) masterCache.forget(m.skuCode);
     masterItemsCache = masterItemsCache.filter(it => (it.skuCode || it.id) !== m.skuCode);
     filterMasterTable();
     onMasterChanged();
