@@ -211,7 +211,7 @@ dialog::backdrop { background: rgba(2,6,23,.7); }
   <form id="rackForm" method="dialog">
     <h2 id="rackTitle" class="text-lg font-bold"></h2>
     <label class="block mt-4 text-sm font-bold" for="rackKeys">棚番（棚まで）</label>
-    <textarea id="rackKeys" rows="2" class="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm read-only:text-slate-400" placeholder="例：1F-08, 1F-09"></textarea>
+    <textarea id="rackKeys" rows="2" class="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm read-only:text-slate-400" placeholder="例：1F-08, BF4-01"></textarea>
     <p id="rackHint" class="mt-1 text-xs text-slate-400">カンマか改行で区切ると、まとめて追加できます。段（T01など）は書かなくて大丈夫です。</p>
     <label class="block mt-3 text-sm font-bold" for="rackLevels">段数</label>
     <input id="rackLevels" type="number" min="1" max="12" class="mt-1 w-24 h-9 rounded-lg bg-slate-950 border border-slate-700 px-3 text-sm">
@@ -226,7 +226,7 @@ dialog::backdrop { background: rgba(2,6,23,.7); }
 
 <dialog id="checkDialog" class="m-auto w-[min(1000px,calc(100vw-32px))] max-h-[88vh] rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-5">
   <h2 class="text-lg font-bold">棚番の書き方チェック</h2>
-  <p class="mt-2 text-sm text-slate-300">そろえる形：<b class="text-amber-200">ストア記号-1F（地上）/BF1〜BF3（地下の部屋）-棚-T段2けた-並び順</b>　例：<code>RS-BF3-03-T02-5</code>、ストア記号なしは <code>1F-08-T01-2</code><br>mediの地下はBF1・BF2、それ以外の地下はBF3です。「案どおりに直す」を押すまで、棚番は変わりません。</p>
+  <p class="mt-2 text-sm text-slate-300">そろえる形：<b class="text-amber-200">ストア記号-1F（地上）/BF1〜BF9（地下の部屋）-棚-T段2けた-並び順</b>　例：<code>RS-BF3-03-T02-5</code>、ストア記号なしは <code>1F-08-T01-2</code><br>今はmediの地下がBF1・BF2、それ以外の地下がBF3です。部屋が増えたらBF4から使えます。「案どおりに直す」を押すまで、棚番は変わりません。</p>
   <div id="checkSum" class="seg mt-3 flex flex-wrap gap-2 text-sm" role="group" aria-label="表示する結果"></div>
   <div class="mt-3 max-h-[52vh] overflow-auto border border-slate-700 rounded-lg">
     <table class="w-full text-sm"><thead class="sticky top-0 bg-slate-800 text-left"><tr><th class="px-3 py-2">ツール</th><th class="px-3 py-2">商品</th><th class="px-3 py-2">今の棚番</th><th class="px-3 py-2">そろえた棚番（案）</th><th class="px-3 py-2">理由</th></tr></thead><tbody id="checkRows"></tbody></table>
@@ -255,7 +255,7 @@ const fold = v => String(v ?? "").normalize("NFKC").toLowerCase();
 const hash = s => [...String(s)].reduce((h, c) => ((h << 5) + h + c.codePointAt(0)) >>> 0, 5381);
 
 const FLOOR = /^(\d+F|BF\d*|B\d+F)$/;
-const FLOOR_NAMES = { "1F": "地上", BF: "地下", BF1: "地下の部屋1", BF2: "地下の部屋2", BF3: "地下の部屋3" };
+const FLOOR_NAMES = { "1F": "地上", BF: "地下", ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`BF${i + 1}`, `地下の部屋${i + 1}`])) };
 
 function normShelf(raw) {
   const v = String(raw ?? "").normalize("NFKC").replace(/[‐‑‒–—―−]/g, "-").replace(/\s+/g, "").toUpperCase();
@@ -451,7 +451,7 @@ function lazadaRows(D) {
 }
 
 /* 棚番の書き方をそろえた形にする。kind：ok＝そろっている／auto＝案どおりに直せる／confirm＝案はあるが確認が必要／manual＝人が決める
-   そろえる形：ストア記号-1F（地上）/BF1〜BF3（地下の部屋）-棚-T段-並び順。地下はmediがBF1・BF2、それ以外はBF3 */
+   そろえる形：ストア記号-1F（地上）/BF1〜BF9（地下の部屋）-棚-T段-並び順。今はmediの地下がBF1・BF2、それ以外の地下がBF3 */
 function checkShelf(raw, src, sku) {
   const own = ownRule(String(raw ?? "").normalize("NFKC").trim().toUpperCase(), src, sku);
   if (own) return { kind: "auto", to: own, reason: "決めたルールで直します" };
@@ -469,12 +469,12 @@ function checkShelf(raw, src, sku) {
   let f = t.slice(0, 2).findIndex(x => FLOOR.test(x));
   if (f < 0) {
     const s = t.length > 1 && state.stores.find(x => x.code && x.code === t[0]);
-    if (!s) return manual("地上（1F）か地下（BF1〜BF3）かがわかりません");
+    if (!s) return manual("地上（1F）か地下（BF1〜BF9）かがわかりません");
     t = [t[0], s.floor, ...t.slice(1)]; f = 1;
     confirm = `ストア「${s.name}」の設定から${FLOOR_NAMES[s.floor] || s.floor}としました`;
   }
   if (t[f] === "BF") {
-    if (src === "medi") return manual("地下のどの部屋か（BF1・BF2）がわかりません");
+    if (src === "medi") return manual("地下のどの部屋か（BF1・BF2など）がわかりません");
     t[f] = "BF3";
   }
   const [rack, level, pos, ...rest] = t.slice(f + 1);

@@ -4502,7 +4502,7 @@ function materialSelectHtml(id, cur) {
 
 /* ---------- ストアと棚の設定（新商品の棚番を自動で振る） ----------
    settings/shelf_stores に { stores: [{ name, code, floor, shelves, pickOrder }] } で保存。
-   自動で振るのは棚まで：ストア記号-地上(1F)/地下の部屋(BF1・BF2・BF3)-棚(2桁)　例：RS-BF3-03
+   自動で振るのは棚まで：ストア記号-地上(1F)/地下の部屋(BF1〜BF9)-棚(2桁)　例：RS-BF3-03
    段と並び順（-T02-5 など）は、あとで手で付け足す。
    棚が複数あるときは、今そのストアの商品がいちばん後ろの棚に入っている棚（まだなければ1つ目の棚）。
    pickOrder：ピックの順番（小さいほど先）。空欄は 50 として扱い、ストア記号のない棚番も 50。
@@ -4519,8 +4519,8 @@ async function loadShelfStores(force) {
   } catch (e) { console.warn('ストア設定を読めませんでした', e); }
   return shelfStores;
 }
-// 地下は部屋ごとに分ける（BF1・BF2はmedi、BF3はそれ以外）。部屋を分ける前の「地下」は地下3として読む
-const FLOORS = ['地上', '地下1', '地下2', '地下3'];
+// 地下は部屋ごとに分ける（BF1・BF2はmedi、BF3はそれ以外。4つ目からは増えた部屋）。部屋を分ける前の「地下」は地下3として読む
+const FLOORS = ['地上', ...Array.from({ length: 9 }, (_, i) => '地下' + (i + 1))];
 const normFloor = f => f === '地下' ? '地下3' : FLOORS.includes(f) ? f : '地上';
 // 部屋番号のない前の棚番（RS-BF-03）を、今の書き方（RS-BF3-03）にして比べる
 const roomShelf = v => String(v || '').replace(/(^|-)BF(?=-)/, '$1BF3');
