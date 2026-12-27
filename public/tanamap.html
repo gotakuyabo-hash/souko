@@ -113,6 +113,15 @@ button { cursor: pointer; }
 .view-shelf .book-body { flex: 1; min-height: 0; display: flex; }
 .ucard { --h: 210; --s: 40%; border-left: 6px solid hsl(var(--h) var(--s) 45%); cursor: grab; user-select: none; -webkit-user-select: none; }
 .ucard:hover { border-color: #fbbf24; }
+/* 商品画像：一覧・拡大・未設定に小さく出す。本棚の表示ではマウスを乗せたときに出す */
+.thumb { flex: 0 0 auto; width: 40px; height: 40px; padding: 0; border-radius: 5px; background: #fff; overflow: hidden; cursor: zoom-in; }
+.thumb img { width: 100%; height: 100%; object-fit: contain; }
+.thumb:hover { box-shadow: 0 0 0 2px #38bdf8; }
+.view-shelf .thumb { display: none; }
+.view-card .thumb { align-self: center; }
+.zoomed .book .thumb { width: 46px; height: 46px; }
+.ucard .thumb { float: right; margin: 0 0 4px 8px; }
+.tip img { width: 150px; height: 150px; margin-bottom: 6px; border-radius: 6px; background: #fff; object-fit: contain; }
 /* 棚を1つだけ大きく見る */
 .zoomed header > :not(h1):not(#search) { display: none; }
 .zoomed #index, .zoomed #syncBar { display: none; }
@@ -127,7 +136,7 @@ button { cursor: pointer; }
 .zoomed .books { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 235px), 1fr)); gap: 5px; padding: 4px 12px 8px; overflow: visible; }
 .zoomed .book { align-items: center; gap: 7px; padding: 5px 8px 5px 12px; }
 .zoomed .book-pos { font-size: 14px; }
-.zoomed .book-name { font-size: 13.5px; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.zoomed .book-name { font-size: 13.5px; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .zoomed .book-meta { font-size: 11.5px; line-height: 1.35; }
 .zoomed .book .qty { font-size: 14px; line-height: 20px; padding: 1px 7px; }
 .zoomed .book .qty-word { display: none; }
@@ -192,6 +201,11 @@ dialog::backdrop { background: rgba(2,6,23,.7); }
 <div id="selBar" hidden class="fixed z-30 bottom-4 right-5 max-w-xl rounded-xl border border-sky-500 bg-slate-900 shadow-2xl px-4 py-3 text-sm"></div>
 <div id="toasts" class="fixed z-50 bottom-4 left-1/2 -translate-x-1/2 w-[min(560px,calc(100vw-32px))] space-y-2" role="status" aria-live="polite"></div>
 <div id="tip" hidden class="tip rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-xs shadow-xl"></div>
+
+<dialog id="photoDialog" class="m-auto max-w-[calc(100vw-32px)] rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-4">
+  <img id="photoBig" alt="" referrerpolicy="no-referrer" class="block mx-auto w-[min(560px,80vw)] h-[min(560px,65vh)] object-contain bg-white rounded-lg">
+  <div class="mt-3 flex items-start gap-3 max-w-[min(560px,80vw)]"><div id="photoName" class="flex-1 min-w-0 text-sm break-words"></div><button type="button" id="photoClose" class="shrink-0 h-9 px-4 rounded-lg border border-slate-700 text-sm">閉じる</button></div>
+</dialog>
 
 <dialog id="rackDialog" class="m-auto w-[min(440px,calc(100vw-32px))] rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-5">
   <form id="rackForm" method="dialog">
@@ -314,11 +328,22 @@ const itemKey = (barcode, fallback) => { const b = String(barcode ?? "").trim();
 const nameKey = v => String(v ?? "").normalize("NFKC").replace(/\(?\s*JAN\s*:?\s*\d+\s*\)?/gi, "").replace(/\d{13}/g, "").replace(/\s+/g, "").toLowerCase();
 const looseCode = v => String(v ?? "").normalize("NFKC").replace(/[^0-9A-Z]/gi, "").toUpperCase();
 
+// 商品画像のURL（httpsのものだけ使う）
+const safeUrl = u => typeof u === "string" && /^https:\/\//.test(u) ? u : "";
+const zaicoImage = x => safeUrl(x.img || x.item_image?.url || x.imageUrl || x.image_url);
+// 画像を探す順番：商品マスタの画像 → zaico → 依頼くんがJANで調べた画像
+function imageOf(c) {
+  if (c.img) return c.img;
+  for (const v of c.src ? [c.barcode] : [c.barcode, ...c.skus]) { const x = v && state.stock?.get(looseCode(v)); if (x?.img) return x.img; }
+  return safeUrl(state.extras.photos?.codes?.[String(c.barcode || "").trim()]);
+}
+const thumbHtml = c => c.photo ? `<button type="button" class="thumb" data-photo tabindex="-1" aria-label="画像を大きく見る"><img src="${esc(c.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer"></button>` : "";
+
 function stockMap(items) {
   const map = new Map();
   items.forEach(x => {
     const code = looseCode(x.code), raw = String(x.quantity ?? "").replace(/[^0-9.\-]/g, "");
-    if (code && !map.has(code)) map.set(code, { qty: raw === "" || !Number.isFinite(Number(raw)) ? null : Number(raw), unit: String(x.unit || "") });
+    if (code && !map.has(code)) map.set(code, { qty: raw === "" || !Number.isFinite(Number(raw)) ? null : Number(raw), unit: String(x.unit || ""), img: zaicoImage(x) });
   });
   return map;
 }
@@ -384,7 +409,7 @@ function extraItems(fn, all) {
     const sku = String(key).replace(/^NAME:/, "");
     // mediはSKUがJANのとき、吉原はJANの欄があるときだけバーコードとして扱う
     const barcode = String(it.jan || (items.length === 1 && isJanCode(key) ? key : "")).trim();
-    one({ id: key, sku, name: String(it.jpName || "").trim() || sku, shelf: String(it.shelf || "").trim(), barcode }, client);
+    one({ id: key, sku, name: String(it.jpName || "").trim() || sku, shelf: String(it.shelf || "").trim(), barcode, img: it.img || "" }, client);
   }));
   each(E.medi?.docs, it => fn(srcById.medi, { ...it, stock: { off: true } }));
   const index = {};
@@ -400,7 +425,7 @@ function extraItems(fn, all) {
   (E.teisha?.rows || []).forEach(x => (all ? [x.shelf] : String(x.shelf || "").split(/\s*[/、,]\s*/)).forEach(shelf => fn(srcById.teisha, { sku: x.code || "コードなし", name: x.name, shelf, barcode: x.code, stock: { qty: x.stock, unit: "" } })));
   (E.hokan?.rows || []).forEach(x => fn(srcById.hokan, { sku: x.model || x.jan || "型番なし", name: x.name, shelf: x.shelf, barcode: x.jan, store: x.seller, stock: { qty: x.qty, unit: "" }, own: true }));
 }
-const slimExtra = d => (Array.isArray(d.items) ? d.items : []).map(({ jpName, shelf, jan }) => ({ jpName: jpName || "", shelf: shelf || "", ...(jan ? { jan: String(jan) } : {}) }));
+const slimExtra = d => (Array.isArray(d.items) ? d.items : []).map(({ jpName, shelf, jan, imageUrl, img }) => ({ jpName: jpName || "", shelf: shelf || "", ...(safeUrl(imageUrl || img) ? { img: imageUrl || img } : {}), ...(jan ? { jan: String(jan) } : {}) }));
 
 // 依頼くんの保管在庫：残り＝入庫数−出庫数（追加入庫は入庫数に入っている。依頼くんと同じ数え方）
 function hokanRow(l) {
@@ -519,11 +544,13 @@ function buildCards() {
   extraItems((x, it) => {
     const shelf = normShelf(it.shelf), item = `${x.id}:${it.store || ""}:${it.barcode || it.name}`;
     const card = take(item, shelf, { name: it.name, barcode: it.barcode, store: it.store || "", src: x, extraStock: it.stock, own: !!it.own });
+    card.img ||= it.img || "";
     if (it.own && card.docs.length) card.extraStock = { ...card.extraStock, qty: card.extraStock.qty + it.stock.qty };
     if (!card.docs.some(d => d.sku === it.sku)) card.docs.push({ id: it.sku, sku: it.sku, name: it.name });
   });
   cards.forEach(c => {
     c.skus = c.docs.length ? c.docs.map(x => x.sku) : [];
+    c.photo = imageOf(c);
     c.stock = stockOf(c);
     c.hay = fold([c.name, c.barcode, c.shelf, c.store, c.src ? c.src.tool : "", ...c.docs.flatMap(x => [x.sku, x.name]), ...c.comps.map(x => x.setId)].join(" "));
   });
@@ -603,11 +630,15 @@ const srcHit = c => state.src === "all" || (c.src ? c.src.id : "main") === state
 const cardAttrs = c => `data-card="${esc(c.key)}" draggable="${!c.src && !state.saving.has(c.key)}" tabindex="0" role="button" aria-pressed="${state.selected.has(c.key)}"`;
 const cardClass = c => `${c.src ? " is-ro" : ""}${state.saving.has(c.key) ? " is-saving" : ""}${state.selected.has(c.key) ? " is-selected" : ""}`;
 
+// 拡大モードでは、商品名の最後に付いた番号（JANなど）を外して下の行に出す（色やサイズが切れないように）
+const TAIL_CODE = /[\s　]*(\d{12,13}|tw\d{15,})$/;
+const shortName = n => String(n).trim().replace(TAIL_CODE, "") || n;
+const tailCode = n => { const m = String(n).trim().match(TAIL_CODE); return m && shortName(n) !== n ? m[1] : ""; };
 function bookHtml(c, ts) {
   const mark = !state.zoom && !srcHit(c) ? " is-dim" : ts.length ? (hit(c.hay, ts) ? " is-hit" : " is-dim") : !state.zoom && state.filter === "zero" && !isZero(c) ? " is-dim" : "";
   return `<div class="book${cardClass(c)}${mark}" ${cardAttrs(c)} style="${hueStyle(c)};--bh:${164 + hash(c.item) % 20}px" aria-label="${esc(`${c.name} 棚番 ${c.shelf} ${qtyText(c)}`)}">
-    <span class="book-pos">${esc(c.place.pos || "・")}</span>${srcTag(c)}${codeTag(c)}
-    <div class="book-body"><div class="book-name">${esc(c.name)}</div><div class="book-meta">${esc(metaText(c))}${state.zoom ? `${c.barcode && !c.name.includes(c.barcode) && !c.skus.includes(c.barcode) ? `　${esc(c.barcode)}` : ""}` : ""}</div></div>${qtyHtml(c)}</div>`;
+    <span class="book-pos">${esc(c.place.pos || "・")}</span>${thumbHtml(c)}${srcTag(c)}${codeTag(c)}
+    <div class="book-body"><div class="book-name">${esc(state.zoom ? shortName(c.name) : c.name)}</div><div class="book-meta">${esc(metaText(c))}${state.zoom ? `${tailCode(c.name) && !c.skus.includes(tailCode(c.name)) ? `　${esc(tailCode(c.name))}` : ""}${c.barcode && !c.name.includes(c.barcode) && !c.skus.includes(c.barcode) ? `　${esc(c.barcode)}` : ""}` : ""}</div></div>${qtyHtml(c)}</div>`;
 }
 
 function levelHtml(rack, row, ts) {
@@ -697,7 +728,7 @@ function renderUnset() {
   $("unsetList").innerHTML = list.map(c => {
     const same = others.get(c.item);
     return `<div class="ucard rounded-lg bg-slate-900 border border-slate-700 px-3 py-2${cardClass(c)}" ${cardAttrs(c)} style="${hueStyle(c)}">
-      <div class="text-sm font-semibold leading-snug">${srcTag(c)} ${esc(c.name)}</div>
+      ${thumbHtml(c)}<div class="text-sm font-semibold leading-snug">${srcTag(c)} ${esc(c.name)}</div>
       <div class="mt-0.5 text-xs text-slate-400 break-all">${esc(metaText(c))}</div>
       ${qtyHtml(c)}
       ${same && !c.src ? `<button type="button" data-same="${esc(same)}" class="mt-1.5 text-xs rounded-md border border-amber-700 text-amber-200 px-2 py-0.5">同じ商品がある ${esc(same)} へ入れる</button>` : ""}</div>`;
@@ -880,6 +911,12 @@ document.addEventListener("click", e => {
   if (put) { const l = put.closest(".level"); moveCards([...state.selected], l.dataset.rack, l.dataset.level); return; }
   if (t.closest("[data-clear-shelf]")) { clearCards([...state.selected]); return; }
   if (t.closest("[data-unselect]")) { state.selected.clear(); renderSelection(); return; }
+  const photo = t.closest("[data-photo]");
+  if (photo) {
+    const c = state.cards.get(photo.closest("[data-card]").dataset.card);
+    if (c) { $("tip").hidden = true; $("photoBig").src = c.photo; $("photoName").textContent = `${c.name}　${c.shelf || "棚番なし"}`; $("photoDialog").showModal(); }
+    return;
+  }
   const zoom = t.closest("[data-zoom]");
   if (zoom) { if (zoom.dataset.zoom) openZoom(zoom.dataset.zoom); return; }
   if (t.closest("[data-zoom-close]")) { closeZoom(); return; }
@@ -934,6 +971,15 @@ function jumpTo(area) {
   [...document.querySelectorAll("[data-area]")].find(s => s.dataset.area === area)?.scrollIntoView({ block: "start", behavior: "smooth" });
 }
 
+// 読めない画像は枠ごと消す（errorは伝わらないので、先に受け取る形で拾う）
+document.addEventListener("error", e => {
+  if (e.target.tagName !== "IMG") return;
+  if (e.target.id === "photoBig") return;
+  (e.target.closest(".thumb") || e.target).remove();
+}, true);
+$("photoClose").onclick = () => $("photoDialog").close();
+$("photoDialog").onclick = e => { if (e.target === $("photoDialog")) $("photoDialog").close(); };
+
 let overEl = null, jumpTimer = 0, jumpArea = "";
 function setOver(el) {
   if (overEl === el) return;
@@ -987,7 +1033,7 @@ document.addEventListener("mouseover", e => {
   const c = el && state.cards.get(el.dataset.card);
   $("tip").hidden = !c;
   if (!c) return;
-  $("tip").innerHTML = `<div class="text-sm font-bold">${esc(c.name)}</div><div class="mt-1 text-slate-300 break-all">${esc(metaText(c))}${c.src ? `<br>ツール：${esc(c.src.tool)}（見るだけ）` : ""}<br>棚番：${esc(c.shelf)}<br>${esc(qtyText(c))}${c.store ? `<br>ストア：${esc(c.store)}` : ""}</div>`;
+  $("tip").innerHTML = `${c.photo ? `<img src="${esc(c.photo)}" alt="" referrerpolicy="no-referrer">` : ""}<div class="text-sm font-bold">${esc(c.name)}</div><div class="mt-1 text-slate-300 break-all">${esc(metaText(c))}${c.src ? `<br>ツール：${esc(c.src.tool)}（見るだけ）` : ""}<br>棚番：${esc(c.shelf)}<br>${esc(qtyText(c))}${c.store ? `<br>ストア：${esc(c.store)}` : ""}</div>`;
   const r = el.getBoundingClientRect(), w = $("tip").offsetWidth, h = $("tip").offsetHeight;
   $("tip").style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left)) + "px";
   $("tip").style.top = (r.top - h - 14 > 8 ? r.top - h - 14 : r.bottom + 8) + "px";
@@ -1189,11 +1235,11 @@ async function firebaseBackend() {
       const snap = await fs.getDocFromServer(ref);
       const meta = snap.data();
       if (!meta) throw new Error("在庫の写しがまだありません。まとまるくんを一度開いてください。");
-      if (!stockBase || stockBase.v !== meta.v) {
+      if (!stockBase || !stockBase.img || stockBase.v !== meta.v) {   // img：画像のURLも入れて保存した写し
         const parts = (await fs.getDocsFromServer(fs.collection(ref, "parts"))).docs.map(d => d.data()).filter(p => p.v === meta.v).sort((a, b) => a.i - b.i);
         if (parts.length !== meta.parts) throw new Error("在庫の写しを作り直している途中です。少し待ってから「在庫数を更新」を押してください。");
-        const items = JSON.parse(parts.map(p => p.s).join("")).map(({ id: k, code, quantity, unit }) => ({ id: String(k), code, quantity, unit }));
-        stockBase = { v: meta.v, items };
+        const items = JSON.parse(parts.map(p => p.s).join("")).map(x => ({ id: String(x.id), code: x.code, quantity: x.quantity, unit: x.unit, img: zaicoImage(x) }));
+        stockBase = { v: meta.v, img: 1, items };
         writeStockCache(stockBase);
       }
       const items = new Map(stockBase.items.map(x => [x.id, x]));
@@ -1224,6 +1270,7 @@ async function firebaseBackend() {
 
   // まとまるくん以外の商品と在庫：hours は読み直す間隔。前に読んだ分はこの端末に保存して、先に表示する
   const jobs = [
+    { id: "photos", name: "画像", hours: CONFIG.masterHours, load: async () => { const m = (await fs.getDoc(fs.doc(db, "settings", "jan_images"))).data()?.codes || {}; return { codes: Object.fromEntries(Object.entries(m).filter(([, x]) => x && x.u).map(([k, x]) => [k, x.u])) }; } },
     { id: "medi", name: "medi", hours: CONFIG.masterHours, load: async () => ({ docs: (await fs.getDocsFromServer(fs.collection(db, "medicarry_products_master"))).docs.map(d => [d.id, slimExtra(d.data())]) }) },
     { id: "yoshi", name: "吉原・今別府の商品", hours: CONFIG.masterHours, load: async () => ({ docs: (await fs.getDocsFromServer(fs.collection(db, "products_master"))).docs.map(d => [d.id, slimExtra(d.data()), d.data().client || ""]) }) },
     { id: "hokan", name: "保管在庫", hours: CONFIG.hokanHours, load: async () => ({ rows: (await fs.getDocsFromServer(fs.collection(db, "hokan_lots"))).docs.map(d => hokanRow(d.data())).filter(Boolean) }) },
@@ -1249,11 +1296,11 @@ async function firebaseBackend() {
       scheduleRender();
       await Promise.all(jobs.map(async j => {
         const old = state.extras[j.id];
-        if (!force && old && Date.now() - old.at < j.hours * 3600000) return;
+        if (!force && old && old.img && Date.now() - old.at < j.hours * 3600000) return;
         try {
           const got = await j.load();
           if (id !== run) return;
-          state.extras[j.id] = { at: Date.now(), ...got };
+          state.extras[j.id] = { at: Date.now(), img: 1, ...got };
           scheduleRender();
         } catch (e) { console.warn(j.name, e); errors[j.id] = e; }
       }));
