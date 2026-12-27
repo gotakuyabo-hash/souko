@@ -38,7 +38,8 @@ const CONFIG = {
   toastMs: 10000,
   // 「実際の棚ごと」の表示でも、ほかのストアの棚とまとめないストア記号（番号が同じでも別の棚のもの）
   separateCodes: ["LZ"],
-  // まとまるくん以外の商品（この画面では見るだけ。書き込みはしない）
+  // まとまるくん以外の商品。job があるものは、この画面で棚番を変えられる（元のツールのデータを書き換える）
+  // code：棚番の頭に付けるストア記号（今の棚番に記号がないとき）
   // 吉原建設様・今別府様の在庫シートを読むGAS（棚マップ在庫.gs）のURL。空のままだと在庫数だけ出ません
   sheetGasUrl: "https://script.google.com/macros/s/AKfycbwKkKqblNoLv3dpIF1y7Yiopt4rg94FYrzydw2IAvAHCcB4Zrv_S_a2rT_CYhIXPA/exec",
   // 定者様の在庫：ラザダくんと同じGASを使う
@@ -47,12 +48,12 @@ const CONFIG = {
   masterHours: 12,   // 分割くんの商品マスタを読み直す間隔
   hokanHours: 2,     // 依頼くんの保管在庫を読み直す間隔
   sources: [
-    { id: "medi", label: "medi", tool: "分割くんmedi", where: "分割くんmediの商品マスタ", noStock: true },
-    { id: "yoshi", label: "吉原", tool: "吉原建設様", where: "分割くん吉原の商品マスタ", client: "yoshihara" },
-    { id: "imabe", label: "今別府", tool: "今別府様", where: "分割くん吉原の商品マスタ", client: "imabeppu" },
-    { id: "noclient", label: "取引先?", tool: "分割くん吉原（取引先が未設定）", where: "分割くん吉原の商品マスタ" },
+    { id: "medi", label: "medi", tool: "分割くんmedi", where: "分割くんmediの商品マスタ", job: "medi", code: "MD" },
+    { id: "yoshi", label: "吉原", tool: "吉原建設様", where: "分割くん吉原の商品マスタ", client: "yoshihara", job: "yoshi", code: "YO" },
+    { id: "imabe", label: "今別府", tool: "今別府様", where: "分割くん吉原の商品マスタ", client: "imabeppu", job: "yoshi", code: "IM" },
+    { id: "noclient", label: "取引先?", tool: "分割くん吉原（取引先が未設定）", where: "分割くん吉原の商品マスタ", job: "yoshi" },
     { id: "teisha", label: "定者", tool: "定者様", where: "ラザダくんの在庫シート" },
-    { id: "hokan", label: "保管", tool: "依頼くんの保管在庫", where: "依頼くんの保管在庫" }
+    { id: "hokan", label: "保管", tool: "依頼くんの保管在庫", where: "依頼くんの保管在庫", job: "hokan" }
   ]
 };
 </script>
@@ -409,7 +410,7 @@ function extraItems(fn, all) {
     const sku = String(key).replace(/^NAME:/, "");
     // mediはSKUがJANのとき、吉原はJANの欄があるときだけバーコードとして扱う
     const barcode = String(it.jan || (items.length === 1 && isJanCode(key) ? key : "")).trim();
-    one({ id: key, sku, name: String(it.jpName || "").trim() || sku, shelf: String(it.shelf || "").trim(), barcode, img: it.img || "" }, client);
+    one({ id: key, ref: { id: key, name: String(it.jpName || "").trim(), raw: String(it.shelf || "").trim() }, sku, name: String(it.jpName || "").trim() || sku, shelf: String(it.shelf || "").trim(), barcode, img: it.img || "" }, client);
   }));
   each(E.medi?.docs, it => fn(srcById.medi, { ...it, stock: { off: true } }));
   const index = {};
@@ -423,16 +424,16 @@ function extraItems(fn, all) {
   // 在庫シートにだけあって、商品マスタに見つからない商品（在庫0は出さない）
   CONFIG.sources.filter(x => index[x.client]).forEach(x => index[x.client].list.filter(r => !r.used && r.stock.qty).forEach(r => fn(x, { sku: "在庫シートのみ", name: r.name || r.name2, shelf: "", barcode: r.jan, stock: r.stock })));
   (E.teisha?.rows || []).forEach(x => (all ? [x.shelf] : String(x.shelf || "").split(/\s*[/、,]\s*/)).forEach(shelf => fn(srcById.teisha, { sku: x.code || "コードなし", name: x.name, shelf, barcode: x.code, stock: { qty: x.stock, unit: "" } })));
-  (E.hokan?.rows || []).forEach(x => fn(srcById.hokan, { sku: x.model || x.jan || "型番なし", name: x.name, shelf: x.shelf, barcode: x.jan, store: x.seller, stock: { qty: x.qty, unit: "" }, own: true }));
+  (E.hokan?.rows || []).forEach(x => fn(srcById.hokan, { sku: x.model || x.jan || "型番なし", name: x.name, shelf: x.shelf, barcode: x.jan, store: x.seller, stock: { qty: x.qty, unit: "" }, own: true, ref: x.id ? { id: x.id, name: "", raw: x.raw } : null }));
 }
 const slimExtra = d => (Array.isArray(d.items) ? d.items : []).map(({ jpName, shelf, jan, imageUrl, img }) => ({ jpName: jpName || "", shelf: shelf || "", ...(safeUrl(imageUrl || img) ? { img: imageUrl || img } : {}), ...(jan ? { jan: String(jan) } : {}) }));
 
 // 依頼くんの保管在庫：残り＝入庫数−出庫数（追加入庫は入庫数に入っている。依頼くんと同じ数え方）
-function hokanRow(l) {
+function hokanRow(l, id) {
   const qty = (Number(l.qtyIn) || 0) - (l.outs || []).reduce((n, o) => n + (Number(o.qty) || 0), 0);
   if (l.deleted || qty <= 0) return null;
-  const jan = String(l.jan || "").normalize("NFKC").replace(/\s/g, ""), shelf = String(l.shelf ?? l.shelfNumber ?? l.place ?? l.location ?? "").trim();
-  return { name: [l.product, l.model].filter(Boolean).join(" ") || "（商品名なし）", model: l.model || "", jan: isJanCode(jan) ? jan : "", shelf: shelf === "-" ? "" : shelf, seller: l.sellerName || l.seller || "", qty };
+  const jan = String(l.jan || "").normalize("NFKC").replace(/\s/g, ""), shelf = lotShelfRaw(l);
+  return { id, raw: shelf, name: [l.product, l.model].filter(Boolean).join(" ") || "（商品名なし）", model: l.model || "", jan: isJanCode(jan) ? jan : "", shelf: shelf === "-" ? "" : shelf, seller: l.sellerName || l.seller || "", qty };
 }
 
 // 定者様の在庫：ラザダくんの「在庫」と同じ数え方（入庫−出荷済み−手動出庫）
@@ -540,10 +541,11 @@ function buildCards() {
     const card = take(item, shelf, { name: c.productName || c.barcode || "（商品名なし）", barcode: String(c.barcode ?? "").trim(), store: d[F.store] || "" });
     if (!card.comps.some(x => x.setId === id)) card.comps.push({ setId: id, setName: d[F.name] || id });
   }));
-  // まとまるくん以外の商品（見るだけ）。まとまるくんの商品とは混ぜず、別の1冊として出す
+  // まとまるくん以外の商品。まとまるくんの商品とは混ぜず、別の1冊として出す
   extraItems((x, it) => {
     const shelf = normShelf(it.shelf), item = `${x.id}:${it.store || ""}:${it.barcode || it.name}`;
-    const card = take(item, shelf, { name: it.name, barcode: it.barcode, store: it.store || "", src: x, extraStock: it.stock, own: !!it.own });
+    const card = take(item, shelf, { name: it.name, barcode: it.barcode, store: it.store || "", src: x, extraStock: it.stock, own: !!it.own, refs: [], locked: false });
+    it.ref ? card.refs.push(it.ref) : card.locked = true;
     card.img ||= it.img || "";
     if (it.own && card.docs.length) card.extraStock = { ...card.extraStock, qty: card.extraStock.qty + it.stock.qty };
     if (!card.docs.some(d => d.sku === it.sku)) card.docs.push({ id: it.sku, sku: it.sku, name: it.name });
@@ -624,11 +626,13 @@ function metaText(c) {
   return skus || `セット品 ${c.comps.map(x => x.setId).join("、")} の中身`;
 }
 
+// この画面で動かせる商品か（定者様のシートと、在庫シートにだけある商品は見るだけ）
+const movable = c => !c.src || (!c.locked && c.refs.length > 0);
 const srcTag = c => c.src ? `<span class="src src-${c.src.id}">${esc(c.src.label)}</span>` : "";
 const codeTag = c => { const code = !c.src && state.group === "real" ? codeOfShelf(c.shelf) : ""; return code ? `<span class="src src-code">${esc(code)}</span>` : ""; };
 const srcHit = c => state.src === "all" || (c.src ? c.src.id : "main") === state.src;
-const cardAttrs = c => `data-card="${esc(c.key)}" draggable="${!c.src && !state.saving.has(c.key)}" tabindex="0" role="button" aria-pressed="${state.selected.has(c.key)}"`;
-const cardClass = c => `${c.src ? " is-ro" : ""}${state.saving.has(c.key) ? " is-saving" : ""}${state.selected.has(c.key) ? " is-selected" : ""}`;
+const cardAttrs = c => `data-card="${esc(c.key)}" draggable="${movable(c) && !state.saving.has(c.key)}" tabindex="0" role="button" aria-pressed="${state.selected.has(c.key)}"`;
+const cardClass = c => `${movable(c) ? "" : " is-ro"}${state.saving.has(c.key) ? " is-saving" : ""}${state.selected.has(c.key) ? " is-selected" : ""}`;
 
 // 拡大モードでは、商品名の最後に付いた番号（JANなど）を外して下の行に出す（色やサイズが切れないように）
 const TAIL_CODE = /[\s　]*(\d{12,13}|tw\d{15,})$/;
@@ -731,7 +735,7 @@ function renderUnset() {
       ${thumbHtml(c)}<div class="text-sm font-semibold leading-snug">${srcTag(c)} ${esc(c.name)}</div>
       <div class="mt-0.5 text-xs text-slate-400 break-all">${esc(metaText(c))}</div>
       ${qtyHtml(c)}
-      ${same && !c.src ? `<button type="button" data-same="${esc(same)}" class="mt-1.5 text-xs rounded-md border border-amber-700 text-amber-200 px-2 py-0.5">同じ商品がある ${esc(same)} へ入れる</button>` : ""}</div>`;
+      ${same && movable(c) ? `<button type="button" data-same="${esc(same)}" class="mt-1.5 text-xs rounded-md border border-amber-700 text-amber-200 px-2 py-0.5">同じ商品がある ${esc(same)} へ入れる</button>` : ""}</div>`;
   }).join("") || `<p class="py-8 text-center text-sm text-slate-400">${!state.loaded ? "読み込み中…" : all.length ? "見つかりませんでした。" : "未設定の商品はありません。"}</p>`;
 }
 
@@ -792,6 +796,7 @@ function toast(message, { undo, error } = {}) {
 }
 
 function changesFor(card, next) {
+  if (card.src) return card.refs.map(x => ({ type: "ext", job: card.src.job, id: x.id, name: x.name, item: card.item, from: x.raw, to: next }));
   return [
     ...card.docs.map(d => ({ type: "doc", id: d.id, from: String(state.docs.get(d.id)[F.shelf] || state.docs.get(d.id)[F.legacyShelf] || ""), to: next })),
     ...card.comps.map(c => ({ type: "comp", id: c.setId, item: card.item, from: card.shelf, to: next }))
@@ -813,6 +818,42 @@ function patchDoc(data, changes) {
   return patch;
 }
 
+// まとまるくん以外のデータの棚番を書き換える。job ごとに、Firestoreの場所と中身の形が違う
+const EXT_COL = { medi: "medicarry_products_master", yoshi: "products_master", hokan: "hokan_lots" };
+const EXT_CHANGED = "ほかの画面で棚番が変わっていたため、中止しました。いちばん下の「まとまるくん以外を読み直す」を押してから、もう一度お試しください。";
+const lotShelfRaw = l => String(l.shelf ?? l.shelfNumber ?? l.place ?? l.location ?? "").trim();
+function patchItems(items, changes) {
+  let next = items;
+  for (const ch of changes) {
+    const same = it => String(it.jpName || "").trim() === ch.name && String(it.shelf || "").trim() === ch.from;
+    if (!next.some(same)) throw new Error(EXT_CHANGED);
+    next = next.map(it => same(it) ? { ...it, shelf: ch.to } : it);
+  }
+  return next;
+}
+function patchExt(data, changes) {
+  if (changes[0].job !== "hokan") return { items: patchItems(data.items || [], changes) };
+  if (changes.some(ch => lotShelfRaw(data) !== ch.from)) throw new Error(EXT_CHANGED);
+  return { shelf: changes[0].to };
+}
+// 画面が持っているデータも同じように書き換える。戻り値は、失敗したときに元へ戻す関数
+function patchExtLocal(changes) {
+  const undoList = [];
+  const by = new Map();
+  changes.forEach(c => { const k = c.job + "\u0000" + c.id; if (!by.has(k)) by.set(k, []); by.get(k).push(c); });
+  const plan = [...by.values()].map(list => {
+    const { job, id } = list[0], e = state.extras[job], rows = job === "hokan" ? e?.rows : e?.docs;
+    const i = (rows || []).findIndex(x => (job === "hokan" ? x.id : x[0]) === id);
+    if (i < 0) throw new Error(EXT_CHANGED);
+    const prev = rows[i];
+    if (job === "hokan") { if (list.some(c => c.from !== prev.raw)) throw new Error(EXT_CHANGED); return { rows, prev, next: { ...prev, raw: list[0].to, shelf: list[0].to === "-" ? "" : list[0].to } }; }
+    return { rows, prev, next: [prev[0], patchItems(prev[1], list), ...prev.slice(2)] };
+  });
+  const swap = (rows, a, b) => { const i = rows.indexOf(a); if (i >= 0) rows[i] = b; };
+  plan.forEach(({ rows, prev, next }) => { swap(rows, prev, next); undoList.push(() => swap(rows, next, prev)); });
+  return () => undoList.forEach(f => f());
+}
+
 function groupById(changes) {
   const m = new Map();
   changes.forEach(c => { if (!m.has(c.id)) m.set(c.id, []); m.get(c.id).push(c); });
@@ -821,14 +862,16 @@ function groupById(changes) {
 
 async function commit(changes, busyKeys, message, undoable) {
   const before = new Map();
-  const locks = new Set(busyKeys);
+  const locks = new Set(busyKeys), ext = changes.filter(c => c.type === "ext");
+  let backExt = () => {};
   try {
-    groupById(changes).forEach((list, id) => {
+    groupById(changes.filter(c => c.type !== "ext")).forEach((list, id) => {
       const cur = state.docs.get(id);
       if (!cur) throw new Error("商品マスタから削除された商品が含まれています。");
       const next = { ...cur, ...patchDoc(cur, list) };
       before.set(id, [cur, next]);
     });
+    if (ext.length) backExt = patchExtLocal(ext);
     before.forEach(([, next], id) => state.docs.set(id, next));
     locks.forEach(k => state.saving.add(k));
     render();
@@ -836,6 +879,7 @@ async function commit(changes, busyKeys, message, undoable) {
     toast(message, undoable ? { undo: () => undo(changes) } : {});
   } catch (e) {
     before.forEach(([prev, next], id) => { if (state.docs.get(id) === next) state.docs.set(id, prev); });
+    backExt();
     toast("棚番を更新できませんでした。" + errorText(e), { error: true });
   } finally {
     locks.forEach(k => state.saving.delete(k));
@@ -845,7 +889,7 @@ async function commit(changes, busyKeys, message, undoable) {
 
 function undo(changes) {
   const back = changes.map(c => ({ ...c, from: c.to, to: c.from }));
-  const keys = back.map(c => `${c.type === "comp" ? c.item : itemKey(state.docs.get(c.id)?.[F.barcode], "d:" + c.id)}|${normShelf(c.to)}`);
+  const keys = back.map(c => `${c.type !== "doc" ? c.item : itemKey(state.docs.get(c.id)?.[F.barcode], "d:" + c.id)}|${normShelf(c.to)}`);
   return commit(back, keys, "元の棚番に戻しました", false);
 }
 
@@ -853,15 +897,15 @@ function moveCards(keys, rack, level) {
   const target = state.rackMap.get(rack);
   const here = target ? target.levels.get(level) || [] : [];
   // 同じバーコードの商品がその段にもうあれば、その棚番にそろえる（1冊にまとまる）
-  const twinOf = c => c.barcode && !c.src ? here.find(x => !x.src && x.item === c.item && x.key !== c.key && !keys.includes(x.key)) : null;
-  const cards = keys.map(k => state.cards.get(k)).filter(c => c && !c.src && !state.saving.has(c.key) && (twinOf(c) || !(c.place && c.place.rack === rack && c.place.level === level)));
+  const twinOf = c => c.barcode || c.src ? here.find(x => movable(x) && x.item === c.item && x.key !== c.key && !keys.includes(x.key)) : null;
+  const cards = keys.map(k => state.cards.get(k)).filter(c => c && movable(c) && !state.saving.has(c.key) && (twinOf(c) || !(c.place && c.place.rack === rack && c.place.level === level)));
   if (!cards.length || !target) { if (keys.length) toast("もうその棚に入っています"); return; }
   const next = shelfForDrop(rack, level, here), given = new Map();
   // 実際の棚にまとめて表示しているときは、商品のストア記号を付けて棚番にする（今の棚番 → ストア → その棚がストア1つだけならその記号）
   const inRack = [...new Set([...target.levels.values()].flat().map(x => codeOfShelf(x.shelf)))];
   const prefix = c => {
     if (rackKeyOf(rack) !== rack || codeOfShelf(rack + "-0") || state.group !== "real") return "";
-    const code = codeOfShelf(c.shelf) || state.stores.find(x => x.name && x.name === c.store)?.code || (inRack.length === 1 ? inRack[0] : "");
+    const code = codeOfShelf(c.shelf) || (c.src ? c.src.code || "" : state.stores.find(x => x.name && x.name === c.store)?.code || (inRack.length === 1 ? inRack[0] : ""));
     return code && !CONFIG.separateCodes.includes(code) ? code + "-" : "";
   };
   assign(cards.map(c => {
@@ -871,7 +915,7 @@ function moveCards(keys, rack, level) {
 }
 
 function clearCards(keys) {
-  const cards = keys.map(k => state.cards.get(k)).filter(c => c && c.place && !state.saving.has(c.key));
+  const cards = keys.map(k => state.cards.get(k)).filter(c => c && c.place && movable(c) && !state.saving.has(c.key));
   if (cards.length) assign(cards.map(c => [c, ""]));
 }
 
@@ -881,8 +925,8 @@ function assign(pairs) {
   const [first, to] = pairs[0];
   const place = to ? parseShelf(to) : null;
   const store = place && storeOfArea(place.area);
-  const mismatch = store && pairs.some(([c]) => c.store && c.store !== store.name) ? "（商品マスタのストア名は変わっていません）" : "";
-  const extra = pairs.length === 1 && first.docs.length > 1 ? `（同じバーコードの${first.docs.length} SKUをまとめて）` : "";
+  const mismatch = store && pairs.some(([c]) => !c.src && c.store && c.store !== store.name) ? "（商品マスタのストア名は変わっていません）" : "";
+  const extra = pairs.length === 1 && first.docs.length > 1 ? `（同じ${first.src ? "商品" : "バーコード"}の${first.docs.length} SKUをまとめて）` : "";
   const what = pairs.length > 1 ? `${pairs.length}件` : `「${first.name}」`;
   const dest = !to ? "未設定に戻しました" : pairs.length > 1 ? `を「${levelKeyOf(place.rack, place.level)}」へ移動しました` : `を「${to}」へ移動しました`;
   state.selected.clear();
@@ -896,8 +940,8 @@ function errorText(e) {
 }
 
 function toggleSelect(key) {
-  const src = state.cards.get(key)?.src;
-  if (src) { toast(`これは「${src.tool}」の商品なので、ここでは見るだけです。棚番は「${src.where}」で変えてください。`); return; }
+  const c = state.cards.get(key);
+  if (c && !movable(c)) { toast(c.src.job ? `この商品は${c.src.tool}の在庫シートにだけあり、商品マスタに見つかりません。「${c.src.where}」に登録すると動かせます。` : `これは「${c.src.tool}」の商品なので、ここでは見るだけです。棚番は「${c.src.where}」で変えてください。`); return; }
   if (state.saving.has(key)) return;
   state.selected.has(key) ? state.selected.delete(key) : state.selected.add(key);
   renderSelection();
@@ -997,7 +1041,7 @@ function endDrag() {
 
 document.addEventListener("dragstart", e => {
   const el = e.target.closest?.("[data-card]");
-  if (!el || state.cards.get(el.dataset.card)?.src || state.saving.has(el.dataset.card)) { if (el) e.preventDefault(); return; }
+  if (!el || !movable(state.cards.get(el.dataset.card) || {}) || state.saving.has(el.dataset.card)) { if (el) e.preventDefault(); return; }
   const key = el.dataset.card;
   state.drag = state.selected.has(key) ? [...state.selected] : [key];
   e.dataTransfer.effectAllowed = "move";
@@ -1033,7 +1077,7 @@ document.addEventListener("mouseover", e => {
   const c = el && state.cards.get(el.dataset.card);
   $("tip").hidden = !c;
   if (!c) return;
-  $("tip").innerHTML = `${c.photo ? `<img src="${esc(c.photo)}" alt="" referrerpolicy="no-referrer">` : ""}<div class="text-sm font-bold">${esc(c.name)}</div><div class="mt-1 text-slate-300 break-all">${esc(metaText(c))}${c.src ? `<br>ツール：${esc(c.src.tool)}（見るだけ）` : ""}<br>棚番：${esc(c.shelf)}<br>${esc(qtyText(c))}${c.store ? `<br>ストア：${esc(c.store)}` : ""}</div>`;
+  $("tip").innerHTML = `${c.photo ? `<img src="${esc(c.photo)}" alt="" referrerpolicy="no-referrer">` : ""}<div class="text-sm font-bold">${esc(c.name)}</div><div class="mt-1 text-slate-300 break-all">${esc(metaText(c))}${c.src ? `<br>ツール：${esc(c.src.tool)}${movable(c) ? "" : "（見るだけ）"}` : ""}<br>棚番：${esc(c.shelf)}<br>${esc(qtyText(c))}${c.store ? `<br>ストア：${esc(c.store)}` : ""}</div>`;
   const r = el.getBoundingClientRect(), w = $("tip").offsetWidth, h = $("tip").offsetHeight;
   $("tip").style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left)) + "px";
   $("tip").style.top = (r.top - h - 14 > 8 ? r.top - h - 14 : r.bottom + 8) + "px";
@@ -1273,7 +1317,7 @@ async function firebaseBackend() {
     { id: "photos", name: "画像", hours: CONFIG.masterHours, load: async () => { const m = (await fs.getDoc(fs.doc(db, "settings", "jan_images"))).data()?.codes || {}; return { codes: Object.fromEntries(Object.entries(m).filter(([, x]) => x && x.u).map(([k, x]) => [k, x.u])) }; } },
     { id: "medi", name: "medi", hours: CONFIG.masterHours, load: async () => ({ docs: (await fs.getDocsFromServer(fs.collection(db, "medicarry_products_master"))).docs.map(d => [d.id, slimExtra(d.data())]) }) },
     { id: "yoshi", name: "吉原・今別府の商品", hours: CONFIG.masterHours, load: async () => ({ docs: (await fs.getDocsFromServer(fs.collection(db, "products_master"))).docs.map(d => [d.id, slimExtra(d.data()), d.data().client || ""]) }) },
-    { id: "hokan", name: "保管在庫", hours: CONFIG.hokanHours, load: async () => ({ rows: (await fs.getDocsFromServer(fs.collection(db, "hokan_lots"))).docs.map(d => hokanRow(d.data())).filter(Boolean) }) },
+    { id: "hokan", name: "保管在庫", hours: CONFIG.hokanHours, load: async () => ({ rows: (await fs.getDocsFromServer(fs.collection(db, "hokan_lots"))).docs.map(d => hokanRow(d.data(), d.id)).filter(Boolean) }) },
     { id: "sheets", name: "吉原・今別府の在庫数", hours: CONFIG.stockMinutes / 60, load: async () => {
       if (!CONFIG.sheetGasUrl) throw Object.assign(new Error("GASのURLがまだ入っていません"), { quiet: true });
       return { clients: (await callGas(CONFIG.sheetGasUrl, {})).clients };
@@ -1296,11 +1340,11 @@ async function firebaseBackend() {
       scheduleRender();
       await Promise.all(jobs.map(async j => {
         const old = state.extras[j.id];
-        if (!force && old && old.img && Date.now() - old.at < j.hours * 3600000) return;
+        if (!force && old && old.img === 2 && Date.now() - old.at < j.hours * 3600000) return;
         try {
           const got = await j.load();
           if (id !== run) return;
-          state.extras[j.id] = { at: Date.now(), img: 1, ...got };
+          state.extras[j.id] = { at: Date.now(), img: 2, ...got };
           scheduleRender();
         } catch (e) { console.warn(j.name, e); errors[j.id] = e; }
       }));
@@ -1383,15 +1427,23 @@ async function firebaseBackend() {
       return { done, skipped };
     },
     apply(changes) {
-      const groups = [...groupById(changes)];
+      const groups = [...groupById(changes.filter(c => c.type !== "ext"))];
+      const exts = new Map();
+      changes.filter(c => c.type === "ext").forEach(c => { const k = c.job + "\u0000" + c.id; if (!exts.has(k)) exts.set(k, { ref: fs.doc(db, EXT_COL[c.job], c.id), list: [] }); exts.get(k).list.push(c); });
+      const extList = [...exts.values()];
       return fs.runTransaction(db, async tx => {
-        const snaps = await Promise.all(groups.map(([id]) => tx.get(ref(id))));
+        const [snaps, extSnaps] = await Promise.all([Promise.all(groups.map(([id]) => tx.get(ref(id)))), Promise.all(extList.map(x => tx.get(x.ref)))]);
+        const extPatches = extSnaps.map((d, i) => {
+          if (!d.exists()) throw new Error("元のツールで削除された商品が含まれています。いちばん下の「まとまるくん以外を読み直す」を押してください。");
+          return patchExt(d.data(), extList[i].list);
+        });
         const patches = snaps.map((s, i) => {
           if (!s.exists()) throw new Error("商品マスタから削除された商品が含まれています。");
           return patchDoc(s.data(), groups[i][1]);
         });
         patches.forEach((p, i) => tx.update(ref(groups[i][0]), { ...p, [F.updatedAt]: fs.serverTimestamp() }));
-      });
+        extPatches.forEach((p, i) => tx.update(extList[i].ref, p));
+      }).then(() => { if (extList.length) writeExtraCache(state.extras); });
     },
     saveRacks(map) {
       const racks = Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v || fs.deleteField()]));
@@ -1424,7 +1476,7 @@ function demoBackend() {
     yoshi: { at, docs: [["YS-1", [{ jpName: "サンプル工具", shelf: "AB-2-1", jan: "4900000000062" }], "yoshihara"], ["YS-2", [{ jpName: "サンプルねじ", shelf: "C-3" }], "yoshihara"], ["IM-1", [{ jpName: "サンプル抹茶", shelf: "1F-02-T01-2", jan: "4900000000063" }], "imabeppu"]] },
     sheets: { at, clients: { yoshihara: [{ name: "工具（別の名前）", name2: "工具（JAN：0062）", stock: "227" }, { name: "サンプルねじ", name2: "", stock: "0" }, { name: "シートだけの商品", name2: "", stock: "5" }], imabeppu: [{ code: "4900000000063", name: "抹茶", name2: "", stock: "1,153" }] } },
     teisha: { at, rows: lazadaRows({ stock: [{ code: "4900000000064", name: "サンプルお菓子", shelfNumber: "1F-02-T02-1" }], inbound: [{ code: "4900000000064", name: "サンプルお菓子", inQty: 30 }], orders: [{ code: "4900000000064", item: "x", qty: 4, shipped: true }, { code: "4900000000064", item: "x", qty: 2 }], manual: [{ code: "4900000000064", qty: 1 }] }) },
-    hokan: { at, rows: [{ product: "サンプル保管品", qtyIn: 10, outs: [{ qty: 3 }], shelf: "1F-02-T01-3", seller: "a", sellerName: "サンプル様" }, { product: "サンプル保管品", qtyIn: 5, shelf: "1F-02-T01-3", seller: "a", sellerName: "サンプル様" }, { product: "出庫済み", qtyIn: 1, outs: [{ qty: 1 }] }].map(hokanRow).filter(Boolean) }
+    hokan: { at, rows: [{ product: "サンプル保管品", qtyIn: 10, outs: [{ qty: 3 }], shelf: "1F-02-T01-3", seller: "a", sellerName: "サンプル様" }, { product: "サンプル保管品", qtyIn: 5, shelf: "1F-02-T01-3", seller: "a", sellerName: "サンプル様" }, { product: "出庫済み", qtyIn: 1, outs: [{ qty: 1 }] }].map((l, i) => hokanRow(l, "lot" + i)).filter(Boolean) }
   };
   return {
     async fixShelves() { return { done: [], skipped: [], error: new Error("サンプル表示では書き換えません") }; },
