@@ -184,13 +184,13 @@ dialog::backdrop { background: rgba(2,6,23,.7); }
 
 <dialog id="checkDialog" class="m-auto w-[min(1000px,calc(100vw-32px))] max-h-[88vh] rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-5">
   <h2 class="text-lg font-bold">棚番の書き方チェック</h2>
-  <p class="mt-2 text-sm text-slate-300">そろえる形：<b class="text-amber-200">ストア記号-1F（地上）/BF（地下）-棚2けた-T段2けた-並び順</b>　例：<code>RS-BF-03-T02-5</code>、ストア記号なしは <code>1F-08-T01-2</code><br>この画面は確認だけです。棚番は変わりません。</p>
+  <p class="mt-2 text-sm text-slate-300">そろえる形：<b class="text-amber-200">ストア記号-1F（地上）/BF1〜BF3（地下の部屋）-棚-T段2けた-並び順</b>　例：<code>RS-BF3-03-T02-5</code>、ストア記号なしは <code>1F-08-T01-2</code><br>mediの地下はBF1・BF2、それ以外の地下はBF3です。「案どおりに直す」を押すまで、棚番は変わりません。</p>
   <div id="checkSum" class="seg mt-3 flex flex-wrap gap-2 text-sm" role="group" aria-label="表示する結果"></div>
   <div class="mt-3 max-h-[52vh] overflow-auto border border-slate-700 rounded-lg">
     <table class="w-full text-sm"><thead class="sticky top-0 bg-slate-800 text-left"><tr><th class="px-3 py-2">ツール</th><th class="px-3 py-2">商品</th><th class="px-3 py-2">今の棚番</th><th class="px-3 py-2">そろえた棚番（案）</th><th class="px-3 py-2">理由</th></tr></thead><tbody id="checkRows"></tbody></table>
   </div>
   <p id="checkMore" class="mt-2 text-xs text-slate-400"></p>
-  <div class="mt-4 flex gap-2"><button type="button" id="checkCsv" class="h-9 px-4 rounded-lg bg-blue-600 text-white text-sm font-bold">一覧をCSVで書き出す</button><button type="button" id="checkClose" class="ml-auto h-9 px-4 rounded-lg border border-slate-700 text-sm">閉じる</button></div>
+  <div class="mt-4 flex gap-2"><button type="button" id="checkCsv" class="h-9 px-4 rounded-lg border border-slate-600 text-sm">一覧をCSVで書き出す</button><button type="button" id="checkApply" class="h-9 px-4 rounded-lg bg-blue-600 text-white text-sm font-bold"></button><button type="button" id="checkUndo" hidden class="h-9 px-4 rounded-lg bg-amber-400 text-stone-900 text-sm font-bold">さっきの変更を元に戻す</button><button type="button" id="checkClose" class="ml-auto h-9 px-4 rounded-lg border border-slate-700 text-sm">閉じる</button></div>
 </dialog>
 
 <div id="gate" class="fixed inset-0 z-40 grid place-items-center bg-slate-950/95 p-5">
@@ -212,11 +212,12 @@ const natural = (a, b) => String(a).localeCompare(String(b), "ja", { numeric: tr
 const fold = v => String(v ?? "").normalize("NFKC").toLowerCase();
 const hash = s => [...String(s)].reduce((h, c) => ((h << 5) + h + c.codePointAt(0)) >>> 0, 5381);
 
-const FLOOR = /^(\d+F|BF|B\d+F)$/;
-const FLOOR_NAMES = { "1F": "地上", BF: "地下" };
+const FLOOR = /^(\d+F|BF\d*|B\d+F)$/;
+const FLOOR_NAMES = { "1F": "地上", BF: "地下", BF1: "地下の部屋1", BF2: "地下の部屋2", BF3: "地下の部屋3" };
 
 function normShelf(raw) {
-  return String(raw ?? "").normalize("NFKC").replace(/[‐‑‒–—―−]/g, "-").replace(/\s+/g, "").toUpperCase();
+  const v = String(raw ?? "").normalize("NFKC").replace(/[‐‑‒–—―−]/g, "-").replace(/\s+/g, "").toUpperCase();
+  return v === "未設定" ? "" : v;   // 分割くんmediは、棚番がない商品に「未設定」と入っている
 }
 
 function parseShelf(raw) {
@@ -330,14 +331,18 @@ function sheetIndex(rows) {
   };
 }
 
+// mediのマスタにある、SKUの欄に棚番（1-I-1 など）が入った行。商品ではなさそうなので棚には出さない
+const isMediNote = (client, rows, key) => rows === state.extras.medi?.docs && /^\d-[A-Z]-\d+$/.test(key);
+
 // まとまるくん以外の商品を1つずつ渡す：fn(どこの商品か, { sku, name, shelf, barcode, store, stock, own })
-function extraItems(fn) {
+function extraItems(fn, all) {
   const E = state.extras;
   const each = (rows, one) => (rows || []).forEach(([key, items, client]) => items.forEach(it => {
+    if (!all && isMediNote(client, rows, key)) return;
     const sku = String(key).replace(/^NAME:/, "");
     // mediはSKUがJANのとき、吉原はJANの欄があるときだけバーコードとして扱う
     const barcode = String(it.jan || (items.length === 1 && isJanCode(key) ? key : "")).trim();
-    one({ sku, name: String(it.jpName || "").trim() || sku, shelf: String(it.shelf || "").trim(), barcode }, client);
+    one({ id: key, sku, name: String(it.jpName || "").trim() || sku, shelf: String(it.shelf || "").trim(), barcode }, client);
   }));
   each(E.medi?.docs, it => fn(srcById.medi, { ...it, stock: { off: true } }));
   const index = {};
@@ -350,7 +355,7 @@ function extraItems(fn) {
   });
   // 在庫シートにだけあって、商品マスタに見つからない商品（在庫0は出さない）
   CONFIG.sources.filter(x => index[x.client]).forEach(x => index[x.client].list.filter(r => !r.used && r.stock.qty).forEach(r => fn(x, { sku: "在庫シートのみ", name: r.name || r.name2, shelf: "", barcode: r.jan, stock: r.stock })));
-  (E.teisha?.rows || []).forEach(x => fn(srcById.teisha, { sku: x.code || "コードなし", name: x.name, shelf: x.shelf, barcode: x.code, stock: { qty: x.stock, unit: "" } }));
+  (E.teisha?.rows || []).forEach(x => (all ? [x.shelf] : String(x.shelf || "").split(/\s*[/、,]\s*/)).forEach(shelf => fn(srcById.teisha, { sku: x.code || "コードなし", name: x.name, shelf, barcode: x.code, stock: { qty: x.stock, unit: "" } })));
   (E.hokan?.rows || []).forEach(x => fn(srcById.hokan, { sku: x.model || x.jan || "型番なし", name: x.name, shelf: x.shelf, barcode: x.jan, store: x.seller, stock: { qty: x.qty, unit: "" }, own: true }));
 }
 const slimExtra = d => (Array.isArray(d.items) ? d.items : []).map(({ jpName, shelf, jan }) => ({ jpName: jpName || "", shelf: shelf || "", ...(jan ? { jan: String(jan) } : {}) }));
@@ -378,46 +383,70 @@ function lazadaRows(D) {
   return [...map.values()].filter(x => x.name && (x.stock || x.shelf));
 }
 
-/* 棚番の書き方をそろえた形にする。kind：ok＝そろっている／auto＝形を整えるだけ／confirm＝案はあるが確認が必要／manual＝人が決める */
-function checkShelf(raw) {
-  const v = normShelf(raw).replace(/[ー_]/g, "-").replace(/地上/g, "1F").replace(/地下/g, "BF");
+/* 棚番の書き方をそろえた形にする。kind：ok＝そろっている／auto＝案どおりに直せる／confirm＝案はあるが確認が必要／manual＝人が決める
+   そろえる形：ストア記号-1F（地上）/BF1〜BF3（地下の部屋）-棚-T段-並び順。地下はmediがBF1・BF2、それ以外はBF3 */
+function checkShelf(raw, src, sku) {
+  const own = ownRule(String(raw ?? "").normalize("NFKC").trim().toUpperCase(), src, sku);
+  if (own) return { kind: "auto", to: own, reason: "決めたルールで直します" };
+  if (/[/、,]/.test(raw) && src === "teisha") {
+    const parts = String(raw).split(/\s*[/、,]\s*/).filter(Boolean).map(x => checkShelf(x, src, sku));
+    const to = parts.map(x => x.to).join(" / ");
+    if (parts.every(x => x.kind === "ok" || x.kind === "auto")) return to === String(raw) ? { kind: "ok", to, reason: "" } : { kind: "auto", to, reason: "決めたルールで直します（2か所）" };
+  }
   const manual = reason => ({ kind: "manual", to: "", reason });
+  if (src === "medi" && /^\d-[A-Z]-\d+$/.test(sku)) return manual("商品ではなさそうな行です（SKUの欄に棚番が入っています）");
+  if (/^\d{6}[0-9A-Z]{6,10}$/i.test(String(raw).trim())) return manual("注文番号が入っているようです");
+  const v = normShelf(raw).replace(/[ー_]/g, "-").replace(/地上/g, "1F").replace(/地下/g, "BF");
   if (/[,、/・&+]/.test(v)) return manual("棚番が2つ以上入っているようです");
   let t = v.split("-").filter(Boolean), confirm = "";
   let f = t.slice(0, 2).findIndex(x => FLOOR.test(x));
   if (f < 0) {
     const s = t.length > 1 && state.stores.find(x => x.code && x.code === t[0]);
-    if (!s) return manual("地上（1F）か地下（BF）かがわかりません");
+    if (!s) return manual("地上（1F）か地下（BF1〜BF3）かがわかりません");
     t = [t[0], s.floor, ...t.slice(1)]; f = 1;
-    confirm = `ストア「${s.name}」の設定から${s.floor === "BF" ? "地下" : "地上"}としました`;
+    confirm = `ストア「${s.name}」の設定から${FLOOR_NAMES[s.floor] || s.floor}としました`;
+  }
+  if (t[f] === "BF") {
+    if (src === "medi") return manual("地下のどの部屋か（BF1・BF2）がわかりません");
+    t[f] = "BF3";
   }
   const [rack, level, pos, ...rest] = t.slice(f + 1);
   if (!rack) return manual("棚の番号がありません");
   if (rest.length) return manual("区切りが多く、段と並び順がわかりません");
   const out = [...t.slice(0, f + 1), /^\d+$/.test(rack) ? String(Number(rack)).padStart(2, "0") : rack];
   if (level) {
-    const n = levelNo(level);
+    const n = levelNo(level.replace(/^O(?=\d)/, "T"));   // T04 を O04 と打ち間違えたもの
     if (n === null) return manual(`段が読み取れません（${level}）`);
     out.push(levelName(n, true));
   }
   if (pos) out.push(/^\d+$/.test(pos) ? String(Number(pos)) : pos);
   const to = out.join("-");
   if (to === String(raw)) return { kind: "ok", to, reason: "" };
-  return confirm ? { kind: "confirm", to, reason: confirm } : { kind: "auto", to, reason: "けた数・全角半角・段の書き方などを整えます" };
+  return confirm ? { kind: "confirm", to, reason: confirm } : { kind: "auto", to, reason: "部屋番号・けた数・段の書き方などを整えます" };
+}
+
+// 2026-12-27に決めた読み替え
+function ownRule(v, src, sku) {
+  let m;
+  if (src === "medi" && (m = v.match(/^([12])-([A-Z])(?:-(\d+))?$/))) return `MD-BF${m[1]}-${m[2]}${m[3] ? "-" + levelName(Number(m[3]), true) : ""}`;
+  if (src === "yoshi" && /^1-[B-F]$/.test(v)) return "YO-BF3-06";
+  if (src === "teisha" && (m = v.match(/^LZ-([1-4])$/))) return `LZ-1F-0${m[1]}`;
+  if (src === "main" && sku === "rs0079" && v === "BF") return "RS-BF3-02-T02-1";
+  return "";
 }
 
 function shelfRows() {
   const rows = new Map();
-  const add = (tool, sku, name, raw) => {
+  const add = (src, tool, id, sku, name, raw, item) => {
     if (!normShelf(raw)) return;
-    const k = [tool, sku, name, raw].join("\u0000");
-    if (!rows.has(k)) rows.set(k, { tool, sku, name, raw: String(raw), ...checkShelf(raw) });
+    const k = [src, id, item || "", name, raw].join("\u0000");
+    if (!rows.has(k)) rows.set(k, { src, tool, id, sku, name, item, raw: String(raw), ...checkShelf(raw, src, sku) });
   };
   state.docs.forEach((d, id) => {
-    if (d[F.isSet]) (d[F.components] || []).forEach(c => add("まとまるくん（セット品の中身）", id, c.productName || c.barcode || "", c.shelfNumber || c.shelf_number || ""));
-    else add("まとまるくん", d[F.sku] || id, d[F.name] || d.product_name || "", d[F.shelf] || d[F.legacyShelf] || "");
+    if (d[F.isSet]) (d[F.components] || []).forEach(c => add("main", "まとまるくん（セット品の中身）", id, id, c.productName || c.barcode || "", c.shelfNumber || c.shelf_number || "", compKey(c)));
+    else add("main", "まとまるくん", id, d[F.sku] || id, d[F.name] || d.product_name || "", d[F.shelf] || d[F.legacyShelf] || "");
   });
-  extraItems((x, it) => add(x.tool, it.sku, it.name, it.shelf));
+  extraItems((x, it) => add(x.id, x.tool, it.id || it.sku, it.sku, it.name, it.shelf), true);
   return [...rows.values()].sort((a, b) => natural(a.raw, b.raw) || natural(a.name, b.name));
 }
 
@@ -475,7 +504,7 @@ function normStore(s) {
   return {
     name: String(s.name || "").trim(),
     code: normShelf(s.code),
-    floor: s.floor === "地下" ? "BF" : "1F",
+    floor: s.floor === "地下" ? "BF3" : /^地下\d$/.test(s.floor || "") ? "BF" + s.floor.slice(2) : "1F",   // 部屋を分ける前の「地下」はBF3
     shelves: String(s.shelves || "").normalize("NFKC").split(/[,、\s]+/).filter(Boolean).map(x => /^\d+$/.test(x) ? String(Number(x)).padStart(2, "0") : x.toUpperCase()),
     pickOrder: /^\d+$/.test(order) ? Number(order) : s.pickLast ? 99 : ""
   };
@@ -491,7 +520,7 @@ function buildRacks() {
     return racks.get(key);
   };
   state.stores.forEach(s => { if (s.code) s.shelves.forEach(x => { ensure(`${s.code}-${s.floor}-${x}`).fromStore = true; }); });
-  Object.entries(state.racks).forEach(([k, v]) => { const r = ensure(normShelf(k)); r.declared = Number(v && v.levels) || CONFIG.defaultLevels; r.rawKey = k; });
+  Object.entries(state.racks).forEach(([k, v]) => { const r = ensure(normShelf(k).replace(/(^|-)BF(?=-)/, "$1BF3")); r.declared = Number(v && v.levels) || CONFIG.defaultLevels; r.rawKey = k; });
   state.cards.forEach(c => {
     if (!c.place) return;
     const r = ensure(c.place.rack);
@@ -859,7 +888,7 @@ $("orderBtn").onclick = () => { state.order = state.order === "top" ? "bottom" :
 $("srcSel").innerHTML = [["all", "すべてのツール"], ["main", "まとまるくん"], ...CONFIG.sources.map(x => [x.id, x.tool])].map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
 $("srcSel").onchange = e => { state.src = e.target.value; render(); };
 
-const CHECK_KINDS = [["auto", "形を整えるだけ"], ["confirm", "案の確認が必要"], ["manual", "決める必要あり"], ["ok", "そろっている"]];
+const CHECK_KINDS = [["auto", "案どおりに直せる"], ["confirm", "案の確認が必要"], ["manual", "決める必要あり"], ["ok", "そろっている"]];
 const CHECK_MAX = 300;
 let checkKind = "", checkList = [];
 function renderCheck() {
@@ -867,6 +896,10 @@ function renderCheck() {
   $("checkSum").innerHTML = [["", "直すもの全部"], ...CHECK_KINDS].map(([k, l]) => `<button type="button" data-v="${k}" aria-pressed="${k === checkKind}" class="h-8 px-3 rounded-lg border border-slate-700">${l} <b class="tabular-nums">${k ? n(k) : checkList.length - n("ok")}</b></button>`).join("");
   const list = checkList.filter(x => checkKind ? x.kind === checkKind : x.kind !== "ok");
   $("checkRows").innerHTML = list.slice(0, CHECK_MAX).map(x => `<tr class="border-t border-slate-800 align-top"><td class="px-3 py-2 whitespace-nowrap">${esc(x.tool)}</td><td class="px-3 py-2"><div>${esc(x.name)}</div><div class="text-xs text-slate-400 break-all">${esc(x.sku)}</div></td><td class="px-3 py-2 whitespace-nowrap">${esc(x.raw)}</td><td class="px-3 py-2 whitespace-nowrap font-bold text-emerald-200">${esc(x.to || "―")}</td><td class="px-3 py-2 text-xs text-slate-300">${esc(x.reason)}</td></tr>`).join("") || '<tr><td colspan="5" class="px-3 py-8 text-center text-slate-400">ありません。</td></tr>';
+  const can = fixable();
+  $("checkApply").hidden = !can.length;
+  $("checkApply").textContent = `案どおりに直す（${can.length}件）`;
+  $("checkUndo").hidden = !lastFix.length;
   $("checkMore").textContent = list.length > CHECK_MAX ? `${list.length}件のうち、はじめの${CHECK_MAX}件を表示しています。CSVには全件入ります。` : "";
 }
 $("checkBtn").onclick = () => {
@@ -874,6 +907,29 @@ $("checkBtn").onclick = () => {
   checkList = shelfRows(); checkKind = ""; renderCheck(); $("checkDialog").showModal();
 };
 $("checkSum").onclick = e => { const b = e.target.closest("button"); if (b) { checkKind = b.dataset.v; renderCheck(); } };
+// 案どおりに直す：まとまるくん・分割くんmedi・分割くん吉原のマスタの棚番だけを書き換える（定者様のシートと依頼くんは対象外）
+const FIX_SRC = ["main", "medi", "yoshi", "imabe", "noclient"];
+let lastFix = [], fixing = false;
+const fixable = () => checkList.filter(x => x.kind === "auto" && FIX_SRC.includes(x.src));
+async function applyFix(list, undoing) {
+  if (fixing) return;
+  fixing = true; $("checkApply").disabled = $("checkUndo").disabled = true;
+  try {
+    const { done, skipped, error } = await backend.fixShelves(list);
+    lastFix = undoing ? lastFix.filter(x => !done.some(d => d.key === x.key)) : [...lastFix, ...done.map(x => ({ ...x, raw: x.to, to: x.raw }))];
+    const msg = `${done.length}件の棚番を${undoing ? "元に戻しました" : "直しました"}。` + (skipped.length ? `${skipped.length}件は、ほかで変更されていたため変えていません。` : "") + (error ? `途中で止まりました：${errorText(error)}` : "");
+    toast(msg, { error: !!error });
+  } finally {
+    fixing = false; $("checkApply").disabled = $("checkUndo").disabled = false;
+    render(); checkList = shelfRows(); renderCheck();
+  }
+}
+$("checkApply").onclick = () => {
+  const list = fixable().map((x, i) => ({ ...x, key: [x.src, x.id, x.item || "", x.name, x.raw].join("|") }));
+  const n = {}; list.forEach(x => { n[x.tool] = (n[x.tool] || 0) + 1; });
+  if (list.length && confirm(`棚番を案どおりに書き換えます。\n\n${Object.entries(n).map(([k, v]) => `・${k}：${v}件`).join("\n")}\n\n出荷作業中でないことを確認してください。よろしいですか？`)) applyFix(list);
+};
+$("checkUndo").onclick = () => { if (confirm(`さっき直した${lastFix.length}件を、元の棚番に戻しますか？`)) applyFix([...lastFix], true); };
 $("checkClose").onclick = () => $("checkDialog").close();
 $("checkCsv").onclick = () => {
   const names = Object.fromEntries(CHECK_KINDS);
@@ -911,7 +967,7 @@ $("rackForm").onsubmit = async e => {
   const levels = Number($("rackLevels").value);
   const bad = keys.filter(k => { const p = parseShelf(k); return p.rack !== k || (!p.hasFloor && FLOOR.test(k.split("-").pop())); });
   if (!keys.length) { $("rackErr").textContent = "棚番を入れてください。"; return; }
-  if (bad.length) { $("rackErr").textContent = `棚までの番号にしてください（例：1F-08、RS-BF-03）：${bad.join("、")}`; return; }
+  if (bad.length) { $("rackErr").textContent = `棚までの番号にしてください（例：1F-08、RS-BF3-03）：${bad.join("、")}`; return; }
   if (!Number.isInteger(levels) || levels < 1 || levels > 12) { $("rackErr").textContent = "段数は1〜12で入れてください。"; return; }
   try {
     await backend.saveRacks(Object.fromEntries(keys.map(k => [state.rackMap.get(k)?.rawKey || k, { levels }])));
@@ -1114,6 +1170,55 @@ async function firebaseBackend() {
       loadExtras(run);
       stockTimer = setInterval(refreshStock, 60000);
     },
+    // rows：{ src, id, item, name, raw（今の棚番）, to }。今の棚番が raw と違うものは変えない。100件ずつ書き込む
+    async fixShelves(rows) {
+      const done = [], skipped = [], colOf = { main: CONFIG.collection, medi: "medicarry_products_master", yoshi: "products_master", imabe: "products_master", noclient: "products_master" };
+      const groups = new Map();
+      rows.forEach(x => { const k = colOf[x.src] + "\u0000" + x.id; if (!groups.has(k)) groups.set(k, { col: colOf[x.src], id: x.id, rows: [] }); groups.get(k).rows.push(x); });
+      const list = [...groups.values()];
+      try {
+        for (let i = 0; i < list.length; i += 100) {
+          const part = list.slice(i, i + 100);
+          const result = await fs.runTransaction(db, async tx => {
+            const refs = part.map(g => fs.doc(db, g.col, g.id));
+            const snaps = await Promise.all(refs.map(r => tx.get(r)));
+            return part.map((g, n) => {
+              const d = snaps[n].exists() ? snaps[n].data() : null, ok = [], ng = [];
+              let patch = {};
+              g.rows.forEach(x => {
+                if (!d) { ng.push(x); return; }
+                if (g.col === CONFIG.collection && !x.item) {
+                  if (String(d[F.shelf] || d[F.legacyShelf] || "") !== x.raw) { ng.push(x); return; }
+                  patch[F.shelf] = x.to; if (F.legacyShelf in d) patch[F.legacyShelf] = x.to;
+                } else {
+                  const f = g.col === CONFIG.collection ? F.components : "items";
+                  let hit = false;
+                  const next = (patch[f] || d[f] || []).map(it => {
+                    const same = x.item ? compKey(it) === x.item && String(it.shelfNumber || it.shelf_number || "") === x.raw : String(it.jpName || "").trim() === x.name && String(it.shelf || "").trim() === x.raw;
+                    if (!same) return it;
+                    hit = true;
+                    return x.item ? { ...it, shelfNumber: x.to, ...("shelf_number" in it ? { shelf_number: x.to } : {}) } : { ...it, shelf: x.to };
+                  });
+                  if (!hit) { ng.push(x); return; }
+                  patch[f] = next;
+                }
+                ok.push(x);
+              });
+              if (ok.length) tx.update(refs[n], g.col === CONFIG.collection ? { ...patch, [F.updatedAt]: fs.serverTimestamp() } : patch);
+              return { g, ok, ng, next: d ? { ...d, ...patch } : null };
+            });
+          });
+          result.forEach(({ g, ok, ng, next }) => {
+            done.push(...ok); skipped.push(...ng);
+            if (!ok.length) return;
+            if (g.col === CONFIG.collection) state.docs.set(g.id, slim(next));
+            else (state.extras[g.col === "products_master" ? "yoshi" : "medi"]?.docs || []).forEach(x => { if (x[0] === g.id) x[1] = slimExtra(next); });
+          });
+        }
+      } catch (error) { return { done, skipped, error }; }
+      finally { persist(); writeExtraCache(state.extras); }
+      return { done, skipped };
+    },
     apply(changes) {
       const groups = [...groupById(changes)];
       return fs.runTransaction(db, async tx => {
@@ -1159,6 +1264,7 @@ function demoBackend() {
     hokan: { at, rows: [{ product: "サンプル保管品", qtyIn: 10, outs: [{ qty: 3 }], shelf: "1F-02-T01-3", seller: "a", sellerName: "サンプル様" }, { product: "サンプル保管品", qtyIn: 5, shelf: "1F-02-T01-3", seller: "a", sellerName: "サンプル様" }, { product: "出庫済み", qtyIn: 1, outs: [{ qty: 1 }] }].map(hokanRow).filter(Boolean) }
   };
   return {
+    async fixShelves() { return { done: [], skipped: [], error: new Error("サンプル表示では書き換えません") }; },
     start() { state.loaded = true; render(); },
     stop() {},
     async apply() { await wait(); if (window.__failNext) { window.__failNext = false; throw new Error("（テスト用の失敗）"); } },
