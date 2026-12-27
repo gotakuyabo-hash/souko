@@ -66,6 +66,13 @@ button { cursor: pointer; }
 .seg button[aria-pressed="true"] { background: #78350f; color: #fef3c7; }
 .racks { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 24px 22px; align-items: start; }
 .rack { background: linear-gradient(#1c1510, #120d09); border: 1px solid #3b2a1c; border-radius: 10px; box-shadow: inset 0 10px 18px rgba(0,0,0,.5); overflow: hidden; }
+.rack-head { cursor: pointer; }
+/* たたんだ棚と混ざっているときは、開いた棚を横いっぱいに広げる（横に大きな空きを作らない） */
+.racks:has(.is-folded) .rack:not(.is-folded) { grid-column: 1 / -1; }
+.rack.is-folded .rack-head { padding-bottom: 12px; }
+.rack:not(.is-folded) .rack-head:hover h3, .rack.is-folded:hover h3 { color: #fcd34d; }
+.fold-mark { display: inline-block; width: 1em; color: #fbbf24; font-size: 12px; }
+.dragging .rack.is-folded { outline: 2px dashed #92400e; }
 .rack-edit { opacity: .55; }
 .rack:hover .rack-edit, .rack-edit:focus-visible { opacity: 1; }
 .level { position: relative; border-bottom: 10px solid var(--wood); box-shadow: 0 5px 0 var(--wood-dark); margin-bottom: 5px; transition: background .12s; }
@@ -144,7 +151,7 @@ button { cursor: pointer; }
 .zoom-bar button { height: 34px; padding: 0 12px; border: 1px solid #334155; border-radius: 8px; background: #0f172a; font-size: 13px; font-weight: 700; }
 .zoom-bar button:hover:not(:disabled) { border-color: #f59e0b; }
 .zoom-bar button:disabled { opacity: .35; cursor: default; }
-.zoomed .rack-head { display: none; }
+.zoomed .rack-head, .zoomed #foldBtn { display: none; }
 .zoomed .level { border-bottom-width: 5px; margin-bottom: 3px; box-shadow: 0 3px 0 var(--wood-dark); }
 .zoomed .level-head { font-size: 14px; padding: 4px 12px 0; min-height: 28px; }
 .zoomed .books { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 235px), 1fr)); gap: 5px; padding: 4px 12px 8px; overflow: visible; }
@@ -186,6 +193,7 @@ dialog::backdrop { background: rgba(2,6,23,.7); }
     <button type="button" data-v="store" class="h-9 px-3 border-l border-slate-700">ストアごと</button>
   </div>
   <button id="orderBtn" type="button" class="h-9 px-3 rounded-lg border border-slate-700 text-sm hover:border-amber-500"></button>
+  <button id="foldBtn" type="button" data-fold-all="" class="h-9 px-3 rounded-lg border border-slate-700 text-sm hover:border-amber-500"></button>
   <button id="checkBtn" type="button" class="h-9 px-3 rounded-lg border border-slate-700 text-sm hover:border-amber-500">棚番の書き方チェック <b id="checkCount" class="tabular-nums text-amber-200"></b></button>
   <button id="addRackBtn" type="button" class="h-9 px-3 rounded-lg border border-amber-700 bg-amber-900 text-amber-100 text-sm font-bold hover:bg-amber-800">＋ 棚を追加</button>
 </header>
@@ -345,7 +353,7 @@ const pref = {
 
 const state = {
   docs: new Map(), extras: {}, src: "all", zoom: "", stock: null, stores: [], racks: {}, loaded: false,
-  cards: new Map(), rackMap: new Map(), saving: new Set(), selected: new Set(),
+  cards: new Map(), rackMap: new Map(), saving: new Set(), selected: new Set(), open: new Set(), shut: new Set(), shutFor: "",
   drag: null, pendingRender: false, query: "", unsetQuery: "",
   filter: "all", view: pref.get("view", "shelf"), order: pref.get("order", "top"), group: pref.get("group", "real")
 };
@@ -684,14 +692,37 @@ function levelHtml(rack, row, ts) {
   </div>`;
 }
 
+// 棚はたたんだ状態から始め、開いた棚だけ商品を出す。検索や「空きのみ」などで絞っている間は、見つかった棚を開いて見せる
+const narrowed = () => terms(state.query).length > 0 || state.filter !== "all";
+const isOpen = key => narrowed() ? !state.shut.has(key) : state.open.has(key);
+function setOpen(key, on) { narrowed() ? state.shut[on ? "delete" : "add"](key) : state.open[on ? "add" : "delete"](key); }
+// 1つの棚だけ描き直す（ドラッグの途中でも開けるように、全体は描き直さない）
+function toggleRack(key, on = !isOpen(key)) {
+  const rack = state.rackMap.get(key), el = [...document.querySelectorAll("#map .rack")].find(x => x.dataset.rackKey === key);
+  if (!rack || !el || state.zoom) return;
+  setOpen(key, on);
+  const focused = el.contains(document.activeElement), ts = terms(state.query), box = document.createElement("div");
+  box.innerHTML = rackHtml(rack, visibleRows(rack, ts), ts);
+  const next = box.firstElementChild;
+  el.replaceWith(next);
+  if (focused) next.querySelector(".fold-btn").focus();
+  renderSelection(); renderFold();
+}
+const shownRacks = area => [...document.querySelectorAll("#map .rack")].map(x => x.dataset.rackKey).filter(k => !area || state.rackMap.get(k)?.area === area);
+function renderFold() {
+  document.querySelectorAll("[data-fold-all]").forEach(b => { const keys = shownRacks(b.dataset.foldAll); b.textContent = keys.length && keys.every(isOpen) ? "全部たたむ" : "全部開く"; b.disabled = !keys.length; });
+}
+function foldAll(area) { const keys = shownRacks(area), on = !keys.every(isOpen); keys.forEach(k => setOpen(k, on)); render(); }
+
 function rackHtml(rack, rows, ts) {
-  return `<article class="rack" aria-label="棚 ${esc(rack.key)}">
-    <div class="rack-head flex items-center gap-2 px-3.5 pt-3 pb-1">
-      <h3 class="font-bold text-amber-100">${esc(rack.key)}</h3>
-      <span class="ml-auto text-xs text-stone-300 bg-[#292018] border border-[#44342a] rounded-full px-2.5 py-0.5 tabular-nums">${rack.count ? rack.count + "件" : "空き"}</span>
-      <button type="button" class="text-xs text-amber-100 border border-amber-700 rounded-md px-2 py-0.5 hover:bg-amber-900" data-zoom="${esc(rack.key)}" aria-label="棚 ${esc(rack.key)} を大きく見る">拡大</button>
-      <button type="button" class="rack-edit text-xs text-stone-300 border border-stone-700 rounded-md px-2 py-0.5" data-edit-rack="${esc(rack.key)}">段数</button>
-    </div>${rows.map(r => levelHtml(rack, r, ts)).join("")}</article>`;
+  const open = !!state.zoom || isOpen(rack.key), free = rack.rows.filter(x => !x.cards.length).length;
+  return `<article class="rack${open ? "" : " is-folded"}" data-rack-key="${esc(rack.key)}" aria-label="棚 ${esc(rack.key)}">
+    <div class="rack-head flex items-center gap-2 px-3.5 pt-3 pb-1" data-fold>
+      <h3 class="font-bold text-amber-100 whitespace-nowrap"><button type="button" class="fold-btn" aria-expanded="${open}"><span class="fold-mark" aria-hidden="true">${open ? "▼" : "▶"}</span> ${esc(rack.key)}</button></h3>
+      <span class="ml-auto text-xs text-stone-300 bg-[#292018] border border-[#44342a] rounded-full px-2.5 py-0.5 tabular-nums whitespace-nowrap">${rack.count ? rack.count + "件" : "空き"}${!open && rack.count && free ? `・空き${free}段` : ""}</span>
+      <button type="button" class="text-xs text-amber-100 border border-amber-700 rounded-md px-2 py-0.5 hover:bg-amber-900 whitespace-nowrap" data-zoom="${esc(rack.key)}" aria-label="棚 ${esc(rack.key)} を大きく見る">拡大</button>
+      ${open ? `<button type="button" class="rack-edit text-xs text-stone-300 border border-stone-700 rounded-md px-2 py-0.5 whitespace-nowrap" data-edit-rack="${esc(rack.key)}">段数</button>` : ""}
+    </div>${open ? rows.map(r => levelHtml(rack, r, ts)).join("") : ""}</article>`;
 }
 
 function visibleRows(rack, ts) {
@@ -723,7 +754,8 @@ function renderZoom(ts) {
 }
 
 function renderMap() {
-  const ts = terms(state.query);
+  const ts = terms(state.query), cond = state.filter + "|" + ts.join(" ");
+  if (state.shutFor !== cond) { state.shutFor = cond; state.shut.clear(); }
   if (state.zoom) { renderZoom(ts); return; }
   const areas = new Map();
   state.rackMap.forEach(r => {
@@ -745,10 +777,12 @@ function renderMap() {
         <span class="grid place-items-center min-w-13 h-13 px-2.5 rounded-lg text-2xl font-extrabold text-stone-900 bg-linear-to-br from-amber-400 to-amber-600 shadow-[0_4px_0_#92400e]">${esc(area)}</span>
         <h2 class="text-lg font-bold text-slate-50">${esc(areaTitle(area))}</h2>
         <span class="text-sm text-slate-400 tabular-nums">${racks.length}棚・${count}件・空き${free}段</span>
+        <button type="button" data-fold-all="${esc(area)}" class="ml-auto h-8 px-3 rounded-lg border border-slate-700 text-sm whitespace-nowrap hover:border-amber-500"></button>
       </div><div class="racks">${racks.map(([r, rows]) => rackHtml(r, rows, ts)).join("")}</div></section>`;
   }).join("") || `<p class="mt-10 py-10 text-center text-slate-300 border border-dashed border-slate-700 rounded-xl">${!state.loaded ? "商品マスタを読み込んでいます…" : ts.length || state.filter !== "all" || state.src !== "all" ? "条件に合う棚はありません。検索や表示の切り替えを変えてください。" : "棚がまだありません。「＋ 棚を追加」から登録してください。"}</p>`;
   document.querySelectorAll("[data-scroll]").forEach(e => { const x = scrolls.get(e.dataset.scroll); if (x) e.scrollLeft = x; });
   $("pane").scrollTop = top;
+  renderFold();
 }
 
 function renderUnset() {
@@ -1009,6 +1043,10 @@ document.addEventListener("click", e => {
   if (sortBtn) { const l = sortBtn.closest(".level"); openSort(l.dataset.rack, l.dataset.level); return; }
   const edit = t.closest("[data-edit-rack]");
   if (edit) { openRackDialog(edit.dataset.editRack); return; }
+  const all = t.closest("[data-fold-all]");
+  if (all) { foldAll(all.dataset.foldAll); return; }
+  const fold = t.closest("[data-fold]");
+  if (fold) { toggleRack(fold.closest(".rack").dataset.rackKey); return; }
   const card = t.closest("[data-card]");
   if (card) toggleSelect(card.dataset.card);
 });
@@ -1221,7 +1259,7 @@ document.addEventListener("error", e => {
 $("photoClose").onclick = () => $("photoDialog").close();
 $("photoDialog").onclick = e => { if (e.target === $("photoDialog")) $("photoDialog").close(); };
 
-let overEl = null, jumpTimer = 0, jumpArea = "";
+let overEl = null, jumpTimer = 0, jumpArea = "", foldTimer = 0, foldKey = "";
 function setOver(el) {
   if (overEl === el) return;
   overEl?.classList.remove("is-over");
@@ -1231,6 +1269,7 @@ function setOver(el) {
 function endDrag() {
   setOver(null);
   clearTimeout(jumpTimer); jumpArea = "";
+  clearTimeout(foldTimer); foldKey = "";
   document.body.classList.remove("dragging");
   state.drag = null;
   if (state.pendingRender) render();
@@ -1253,6 +1292,13 @@ document.addEventListener("dragover", e => {
     clearTimeout(jumpTimer);
     jumpArea = jump?.dataset.jump || "";
     if (jump) jumpTimer = setTimeout(() => jumpTo(jumpArea), 400);
+  }
+  // たたんだ棚の上で少し止まると開く
+  const folded = e.target.closest?.(".rack.is-folded")?.dataset.rackKey || "";
+  if (folded !== foldKey) {
+    clearTimeout(foldTimer);
+    foldKey = folded;
+    if (folded) foldTimer = setTimeout(() => { if (state.drag) toggleRack(folded, true); }, 450);
   }
   const zone = e.target.closest?.(".level, .unset");
   setOver(zone || null);
