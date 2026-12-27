@@ -36,6 +36,8 @@ const CONFIG = {
   overlapMinutes: 10,
   defaultLevels: 4,
   toastMs: 10000,
+  // 「実際の棚ごと」の表示でも、ほかのストアの棚とまとめないストア記号（番号が同じでも別の棚のもの）
+  separateCodes: ["LZ"],
   // まとまるくん以外の商品（この画面では見るだけ。書き込みはしない）
   // 吉原建設様・今別府様の在庫シートを読むGAS（棚マップ在庫.gs）のURL。空のままだと在庫数だけ出ません
   sheetGasUrl: "https://script.google.com/macros/s/AKfycbwKkKqblNoLv3dpIF1y7Yiopt4rg94FYrzydw2IAvAHCcB4Zrv_S_a2rT_CYhIXPA/exec",
@@ -93,7 +95,7 @@ button { cursor: pointer; }
 .is-hit { box-shadow: 0 0 0 2px #facc15, 0 0 14px rgba(250,204,21,.55); }
 .is-dim { opacity: .25; }
 .src { flex: 0 0 auto; padding: 0 4px; border-radius: 4px; font-size: 10px; line-height: 15px; font-weight: 700; background: #0e7490; color: #ecfeff; white-space: nowrap; }
-.src-yoshi { background: #7e22ce; } .src-imabe { background: #4d7c0f; } .src-noclient { background: #b91c1c; } .src-teisha { background: #be185d; } .src-hokan { background: #1d4ed8; }
+.src-code { background: #57534e; color: #fafaf9; } .src-yoshi { background: #7e22ce; } .src-imabe { background: #4d7c0f; } .src-noclient { background: #b91c1c; } .src-teisha { background: #be185d; } .src-hokan { background: #1d4ed8; }
 .ucard.is-ro { cursor: default; }
 .is-saving { opacity: .55; cursor: progress; animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
@@ -134,6 +136,10 @@ dialog::backdrop { background: rgba(2,6,23,.7); }
     <button type="button" data-v="card" class="h-9 px-3 border-l border-slate-700">一覧</button>
   </div>
   <select id="srcSel" aria-label="どのツールの商品を見るか" class="h-9 px-2 rounded-lg bg-slate-900 border border-slate-700 text-sm"></select>
+  <div id="groupSeg" class="seg flex rounded-lg border border-slate-700 overflow-hidden text-sm" role="group" aria-label="棚のまとめ方">
+    <button type="button" data-v="real" class="h-9 px-3">実際の棚ごと</button>
+    <button type="button" data-v="store" class="h-9 px-3 border-l border-slate-700">ストアごと</button>
+  </div>
   <button id="orderBtn" type="button" class="h-9 px-3 rounded-lg border border-slate-700 text-sm hover:border-amber-500"></button>
   <button id="checkBtn" type="button" class="h-9 px-3 rounded-lg border border-slate-700 text-sm hover:border-amber-500">棚番の書き方チェック <b id="checkCount" class="tabular-nums text-amber-200"></b></button>
   <button id="addRackBtn" type="button" class="h-9 px-3 rounded-lg border border-amber-700 bg-amber-900 text-amber-100 text-sm font-bold hover:bg-amber-800">＋ 棚を追加</button>
@@ -239,6 +245,20 @@ function parseShelf(raw) {
   };
 }
 
+// 「実際の棚ごと」のとき、ストア記号を外した棚（KA-BF3-04 → BF3-04）にまとめる。棚番そのものは変えない
+const FLOOR_CODE = /^([A-Z0-9]+)-(?=(?:\d+F|BF\d*|B\d+F)-)/;
+const codeOfShelf = v => { const m = String(v).match(FLOOR_CODE); return m && !FLOOR.test(m[1]) ? m[1] : ""; };
+function rackKeyOf(key) {
+  const code = codeOfShelf(key);
+  return state.group === "real" && code && !CONFIG.separateCodes.includes(code) ? key.slice(code.length + 1) : key;
+}
+function viewPlace(shelf) {
+  const p = parseShelf(shelf);
+  if (!p) return null;
+  const rack = rackKeyOf(p.rack);
+  return rack === p.rack ? p : { ...p, rack, area: parseShelf(rack).area };
+}
+
 const levelNo = level => { const m = String(level).match(/^T?(\d+)$/); return m ? Number(m[1]) : null; };
 const levelLabel = level => !level ? "段の指定なし" : levelNo(level) !== null ? `${levelNo(level)}段目` : level;
 const levelKeyOf = (rack, level) => level ? `${rack}-${level}` : rack;
@@ -262,7 +282,7 @@ const state = {
   docs: new Map(), extras: {}, src: "all", stock: null, stores: [], racks: {}, loaded: false,
   cards: new Map(), rackMap: new Map(), saving: new Set(), selected: new Set(),
   drag: null, pendingRender: false, query: "", unsetQuery: "",
-  filter: "all", view: pref.get("view", "shelf"), order: pref.get("order", "top")
+  filter: "all", view: pref.get("view", "shelf"), order: pref.get("order", "top"), group: pref.get("group", "real")
 };
 let backend = null;
 
@@ -455,7 +475,7 @@ function buildCards() {
   const placed = new Set();
   const take = (item, shelf, init) => {
     const key = item + "|" + shelf;
-    if (!cards.has(key)) cards.set(key, { key, item, shelf, place: parseShelf(shelf), docs: [], comps: [], ...init });
+    if (!cards.has(key)) cards.set(key, { key, item, shelf, place: viewPlace(shelf), docs: [], comps: [], ...init });
     return cards.get(key);
   };
   const sets = [];
@@ -519,8 +539,8 @@ function buildRacks() {
     }
     return racks.get(key);
   };
-  state.stores.forEach(s => { if (s.code) s.shelves.forEach(x => { ensure(`${s.code}-${s.floor}-${x}`).fromStore = true; }); });
-  Object.entries(state.racks).forEach(([k, v]) => { const r = ensure(normShelf(k).replace(/(^|-)BF(?=-)/, "$1BF3")); r.declared = Number(v && v.levels) || CONFIG.defaultLevels; r.rawKey = k; });
+  state.stores.forEach(s => { if (s.code) s.shelves.forEach(x => { ensure(rackKeyOf(`${s.code}-${s.floor}-${x}`)).fromStore = true; }); });
+  Object.entries(state.racks).forEach(([k, v]) => { const r = ensure(rackKeyOf(normShelf(k).replace(/(^|-)BF(?=-)/, "$1BF3"))); r.declared = Math.max(r.declared || 0, Number(v && v.levels) || CONFIG.defaultLevels); r.rawKey = k; });
   state.cards.forEach(c => {
     if (!c.place) return;
     const r = ensure(c.place.rack);
@@ -556,6 +576,7 @@ function metaText(c) {
 }
 
 const srcTag = c => c.src ? `<span class="src src-${c.src.id}">${esc(c.src.label)}</span>` : "";
+const codeTag = c => { const code = !c.src && state.group === "real" ? codeOfShelf(c.shelf) : ""; return code ? `<span class="src src-code">${esc(code)}</span>` : ""; };
 const srcHit = c => state.src === "all" || (c.src ? c.src.id : "main") === state.src;
 const cardAttrs = c => `data-card="${esc(c.key)}" draggable="${!c.src && !state.saving.has(c.key)}" tabindex="0" role="button" aria-pressed="${state.selected.has(c.key)}"`;
 const cardClass = c => `${c.src ? " is-ro" : ""}${state.saving.has(c.key) ? " is-saving" : ""}${state.selected.has(c.key) ? " is-selected" : ""}`;
@@ -563,7 +584,7 @@ const cardClass = c => `${c.src ? " is-ro" : ""}${state.saving.has(c.key) ? " is
 function bookHtml(c, ts) {
   const mark = !srcHit(c) ? " is-dim" : ts.length ? (hit(c.hay, ts) ? " is-hit" : " is-dim") : state.filter === "zero" && !isZero(c) ? " is-dim" : "";
   return `<div class="book${cardClass(c)}${mark}" ${cardAttrs(c)} style="${hueStyle(c)};--bh:${164 + hash(c.item) % 20}px" aria-label="${esc(`${c.name} 棚番 ${c.shelf} ${qtyText(c)}`)}">
-    <span class="book-pos">${esc(c.place.pos || "・")}</span>${srcTag(c)}
+    <span class="book-pos">${esc(c.place.pos || "・")}</span>${srcTag(c)}${codeTag(c)}
     <div class="book-body"><div class="book-name">${esc(c.name)}</div><div class="book-meta">${esc(metaText(c))}</div></div>${qtyHtml(c)}</div>`;
 }
 
@@ -664,7 +685,7 @@ function renderSelection() {
 }
 
 function renderSegs() {
-  for (const [id, v] of [["filterSeg", state.filter], ["viewSeg", state.view]]) $(id).querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === v));
+  for (const [id, v] of [["filterSeg", state.filter], ["viewSeg", state.view], ["groupSeg", state.group]]) $(id).querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === v));
   $("srcSel").value = state.src;
   $("orderBtn").textContent = state.order === "top" ? "段：1段目が上" : "段：1段目が下";
   $("pane").classList.toggle("view-card", state.view === "card");
@@ -761,8 +782,15 @@ function moveCards(keys, rack, level) {
   const cards = keys.map(k => state.cards.get(k)).filter(c => c && !c.src && !state.saving.has(c.key) && (twinOf(c) || !(c.place && c.place.rack === rack && c.place.level === level)));
   if (!cards.length || !target) { if (keys.length) toast("もうその棚に入っています"); return; }
   const next = shelfForDrop(rack, level, here), given = new Map();
+  // 実際の棚にまとめて表示しているときは、商品のストア記号を付けて棚番にする（今の棚番 → ストア → その棚がストア1つだけならその記号）
+  const inRack = [...new Set([...target.levels.values()].flat().map(x => codeOfShelf(x.shelf)))];
+  const prefix = c => {
+    if (rackKeyOf(rack) !== rack || codeOfShelf(rack + "-0") || state.group !== "real") return "";
+    const code = codeOfShelf(c.shelf) || state.stores.find(x => x.name && x.name === c.store)?.code || (inRack.length === 1 ? inRack[0] : "");
+    return code && !CONFIG.separateCodes.includes(code) ? code + "-" : "";
+  };
   assign(cards.map(c => {
-    if (!given.has(c.item)) { const twin = twinOf(c); given.set(c.item, twin ? twin.shelf : next()); }
+    if (!given.has(c.item)) { const twin = twinOf(c); given.set(c.item, twin ? twin.shelf : prefix(c) + next()); }
     return [c, given.get(c.item)];
   }));
 }
@@ -889,6 +917,7 @@ $("search").oninput = e => { state.query = e.target.value; scheduleRender(); };
 $("unsetSearch").oninput = e => { state.unsetQuery = e.target.value; scheduleRender(); };
 $("filterSeg").onclick = e => { const b = e.target.closest("button"); if (b) { state.filter = b.dataset.v; render(); } };
 $("viewSeg").onclick = e => { const b = e.target.closest("button"); if (b) { state.view = b.dataset.v; pref.set("view", state.view); render(); } };
+$("groupSeg").onclick = e => { const b = e.target.closest("button"); if (b) { state.group = b.dataset.v; pref.set("group", state.group); render(); } };
 $("orderBtn").onclick = () => { state.order = state.order === "top" ? "bottom" : "top"; pref.set("order", state.order); render(); };
 
 $("srcSel").innerHTML = [["all", "すべてのツール"], ["main", "まとまるくん"], ...CONFIG.sources.map(x => [x.id, x.tool])].map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
