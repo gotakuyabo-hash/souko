@@ -754,11 +754,17 @@ function undo(changes) {
 }
 
 function moveCards(keys, rack, level) {
-  const cards = keys.map(k => state.cards.get(k)).filter(c => c && !state.saving.has(c.key) && !(c.place && c.place.rack === rack && c.place.level === level));
   const target = state.rackMap.get(rack);
+  const here = target ? target.levels.get(level) || [] : [];
+  // 同じバーコードの商品がその段にもうあれば、その棚番にそろえる（1冊にまとまる）
+  const twinOf = c => c.barcode && !c.src ? here.find(x => !x.src && x.item === c.item && x.key !== c.key && !keys.includes(x.key)) : null;
+  const cards = keys.map(k => state.cards.get(k)).filter(c => c && !c.src && !state.saving.has(c.key) && (twinOf(c) || !(c.place && c.place.rack === rack && c.place.level === level)));
   if (!cards.length || !target) { if (keys.length) toast("もうその棚に入っています"); return; }
-  const next = shelfForDrop(rack, level, target.levels.get(level) || []);
-  assign(cards.map(c => [c, next()]));
+  const next = shelfForDrop(rack, level, here), given = new Map();
+  assign(cards.map(c => {
+    if (!given.has(c.item)) { const twin = twinOf(c); given.set(c.item, twin ? twin.shelf : next()); }
+    return [c, given.get(c.item)];
+  }));
 }
 
 function clearCards(keys) {
