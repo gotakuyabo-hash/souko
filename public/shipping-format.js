@@ -4502,7 +4502,7 @@ function materialSelectHtml(id, cur) {
 
 /* ---------- ストアと棚の設定（新商品の棚番を自動で振る） ----------
    settings/shelf_stores に { stores: [{ name, code, floor, shelves, pickOrder }] } で保存。
-   自動で振るのは棚まで：ストア記号-地上(1F)/地下(BF)-棚(2桁)　例：RS-BF-03
+   自動で振るのは棚まで：ストア記号-地上(1F)/地下の部屋(BF1・BF2・BF3)-棚(2桁)　例：RS-BF3-03
    段と並び順（-T02-5 など）は、あとで手で付け足す。
    棚が複数あるときは、今そのストアの商品がいちばん後ろの棚に入っている棚（まだなければ1つ目の棚）。
    pickOrder：ピックの順番（小さいほど先）。空欄は 50 として扱い、ストア記号のない棚番も 50。
@@ -4519,17 +4519,22 @@ async function loadShelfStores(force) {
   } catch (e) { console.warn('ストア設定を読めませんでした', e); }
   return shelfStores;
 }
+// 地下は部屋ごとに分ける（BF1・BF2はmedi、BF3はそれ以外）。部屋を分ける前の「地下」は地下3として読む
+const FLOORS = ['地上', '地下1', '地下2', '地下3'];
+const normFloor = f => f === '地下' ? '地下3' : FLOORS.includes(f) ? f : '地上';
+// 部屋番号のない前の棚番（RS-BF-03）を、今の書き方（RS-BF3-03）にして比べる
+const roomShelf = v => String(v || '').replace(/(^|-)BF(?=-)/, '$1BF3');
 function normShelfStore(s) {
   return {
     name: String(s.name || '').trim(),
     code: toHalf(String(s.code || '')).trim().toUpperCase(),
-    floor: s.floor === '地下' ? '地下' : '地上',
+    floor: normFloor(s.floor),
     shelves: toHalf(String(s.shelves || '')).trim(),
     // 前の版の「ピック順を最後に」（pickLast）は 99 として読む
     pickOrder: /^\d+$/.test(toHalf(String(s.pickOrder ?? '')).trim()) ? Number(toHalf(String(s.pickOrder)).trim()) : (s.pickLast ? 99 : '')
   };
 }
-const floorMark = f => f === '地下' ? 'BF' : '1F';
+const floorMark = f => { const m = normFloor(f).match(/^地下(\d)$/); return m ? 'BF' + m[1] : '1F'; };
 const pad2 = v => /^\d+$/.test(String(v)) ? String(Number(v)).padStart(2, '0') : String(v).toUpperCase();
 const shelfListOf = s => String(s.shelves || '').split(/[,、，\s]+/).map(x => x.trim()).filter(Boolean);
 const shelfPrefixOf = s => `${s.code}-${floorMark(s.floor)}-`;
@@ -4589,7 +4594,8 @@ function nextShelfFor(storeName, reserved) {
   let last = 0;
   const used = usedShelfNumbers();
   (reserved || []).forEach(v => used.add(toHalf(String(v || '')).trim().toUpperCase()));
-  used.forEach(v => {
+  used.forEach(raw => {
+    const v = roomShelf(raw);
     if (!v.startsWith(prefix)) return;
     const i = shelves.indexOf(pad2(v.slice(prefix.length).split('-')[0]));
     if (i > last) last = i;
@@ -4602,8 +4608,8 @@ function shelfOfSameBarcode(storeName, barcode) {
   const bc = String(barcode || '').trim();
   if (!s || !bc) return '';
   const prefix = shelfPrefixOf(s).toUpperCase();
-  const hit = [...masterItemsCache, ...zaicoInvMasters].find(m => !m.isSet && String(m.barcode || '').trim() === bc && String(m.shelfNumber || '').toUpperCase().startsWith(prefix));
-  return hit ? String(hit.shelfNumber).trim() : '';
+  const hit = [...masterItemsCache, ...zaicoInvMasters].find(m => !m.isSet && String(m.barcode || '').trim() === bc && roomShelf(String(m.shelfNumber || '').trim().toUpperCase()).startsWith(prefix));
+  return hit ? roomShelf(String(hit.shelfNumber).trim().toUpperCase()) : '';
 }
 function storeSelectHtml(id, cur, attrs = '', blankLabel = '（ストア）') {
   const names = shelfStores.map(s => s.name).filter(Boolean);
@@ -4624,14 +4630,14 @@ function renderShelfStores() {
     return `<tr>
       <td><input type="text" value="${escapeHtml(s.name)}" placeholder="例：RSショップ" onchange="editShelfStore(${k},'name',this.value)"></td>
       <td style="width:80px"><input type="text" value="${escapeHtml(s.code)}" placeholder="例：RS" onchange="editShelfStore(${k},'code',this.value)"></td>
-      <td style="width:90px"><select onchange="editShelfStore(${k},'floor',this.value)"><option${s.floor !== '地下' ? ' selected' : ''}>地上</option><option${s.floor === '地下' ? ' selected' : ''}>地下</option></select></td>
+      <td style="width:90px"><select onchange="editShelfStore(${k},'floor',this.value)">${FLOORS.map(f => `<option${normFloor(s.floor) === f ? ' selected' : ''}>${f}</option>`).join('')}</select></td>
       <td style="width:120px"><input type="text" value="${escapeHtml(s.shelves)}" placeholder="例：3,4" onchange="editShelfStore(${k},'shelves',this.value)"></td>
       <td style="width:90px"><input type="number" min="1" max="999" value="${escapeHtml(s.pickOrder ?? '')}" placeholder="50" onchange="editShelfStore(${k},'pickOrder',this.value)"></td>
       <td style="white-space:nowrap">${!saved ? '<span class="empty">保存後に表示</span>' : nx ? (nx.error ? `<span style="color:var(--danger)">${escapeHtml(nx.error)}</span>` : `<code>${escapeHtml(nx.shelf)}</code>`) : ''}</td>
       <td><button class="btn btn-danger btn-sm" onclick="removeShelfStore(${k})">削除</button></td>
     </tr>`;
   }).join('');
-  area.innerHTML = `<div class="table-wrap"><table><thead><tr><th>ストア名</th><th>記号</th><th>地上/地下</th><th>棚（カンマ区切り）</th><th>ピック順</th><th>次に振る棚番</th><th></th></tr></thead>
+  area.innerHTML = `<div class="table-wrap"><table><thead><tr><th>ストア名</th><th>記号</th><th>地上/地下の部屋</th><th>棚（カンマ区切り）</th><th>ピック順</th><th>次に振る棚番</th><th></th></tr></thead>
     <tbody>${rows || '<tr><td colspan="8" class="empty" style="text-align:center">まだストアがありません。「＋ ストアを追加」から登録してください。</td></tr>'}</tbody></table></div>`;
 }
 window.editShelfStore = (k, key, val) => { shelfStoreDraft[k][key] = val; };
@@ -4847,7 +4853,7 @@ window.applyAutoShelfAll = () => {
     plan.push({ i, st, shelfEl, cur });
   });
   if (!plan.length) { alert('振り直す行はありません。\n（ストアが選ばれていない行と、もうストア記号の付いた棚番の行は変えません）'); return; }
-  const nPrefix = plan.filter(x => /^(1F|BF)-/.test(x.cur)).length;
+  const nPrefix = plan.filter(x => /^(1F|BF\d*)-/.test(x.cur)).length;
   if (!confirm(`表示中の ${plan.length} 行の棚番を、ストアに合わせて振り直します。
 ・今の棚番の頭にストア記号を付ける：${nPrefix} 行（例：1F-07-T01-1 → ${plan[0].st.code}-1F-07-T01-1）
 ・棚番が空欄・P/S などの行はストアの棚を入れる：${plan.length - nPrefix} 行
@@ -4857,7 +4863,7 @@ window.applyAutoShelfAll = () => {
   let done = 0, errs = [];
   plan.forEach(({ st, shelfEl, cur }) => {
     let v;
-    if (/^(1F|BF)-/.test(cur)) v = `${st.code}-${cur}`;
+    if (/^(1F|BF\d*)-/.test(cur)) v = `${st.code}-${roomShelf(cur)}`;
     else {
       const r = nextShelfFor(st.name, reserved);
       if (r.error) { errs.push(r.error); return; }
