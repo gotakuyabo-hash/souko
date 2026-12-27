@@ -48,7 +48,7 @@ const CONFIG = {
   masterHours: 12,   // 分割くんの商品マスタを読み直す間隔
   hokanHours: 2,     // 依頼くんの保管在庫を読み直す間隔
   sources: [
-    { id: "medi", label: "medi", tool: "分割くんmedi", where: "分割くんmediの商品マスタ", job: "medi", code: "MD" },
+    { id: "medi", label: "medi", tool: "分割くんmedi", where: "分割くんmediの商品マスタ", job: "medi", code: "MD", foldUnset: true },
     { id: "yoshi", label: "吉原", tool: "吉原建設様", where: "分割くん吉原の商品マスタ", client: "yoshihara", job: "yoshi", code: "YO" },
     { id: "imabe", label: "今別府", tool: "今別府様", where: "分割くん吉原の商品マスタ", client: "imabeppu", job: "yoshi", code: "IM" },
     { id: "noclient", label: "取引先?", tool: "分割くん吉原（取引先が未設定）", where: "分割くん吉原の商品マスタ", job: "yoshi" },
@@ -353,7 +353,7 @@ const pref = {
 
 const state = {
   docs: new Map(), extras: {}, src: "all", zoom: "", stock: null, stores: [], racks: {}, loaded: false,
-  cards: new Map(), rackMap: new Map(), saving: new Set(), selected: new Set(), open: new Set(), shut: new Set(), shutFor: "",
+  cards: new Map(), rackMap: new Map(), saving: new Set(), selected: new Set(), open: new Set(), shut: new Set(), shutFor: "", unsetOpen: false,
   drag: null, pendingRender: false, query: "", unsetQuery: "",
   filter: "all", view: pref.get("view", "shelf"), order: pref.get("order", "top"), group: pref.get("group", "real")
 };
@@ -785,27 +785,43 @@ function renderMap() {
   renderFold();
 }
 
+// 棚番なしの商品が多いツール（medi）は、ほかの未設定と分けて、たたんだ枠に入れる
+const asideUnset = c => !c.place && !!c.src?.foldUnset;
 function renderUnset() {
   const ts = [...terms(state.query), ...terms(state.unsetQuery)];
   const all = [...state.cards.values()].filter(c => !c.place && srcHit(c));
-  const list = all.filter(c => hit(c.hay, ts)).sort((a, b) => natural(a.name, b.name));
-  const others = new Map();
-  state.cards.forEach(c => { if (c.place && c.barcode && !others.has(c.item)) others.set(c.item, c.shelf); });
-  $("unsetCount").textContent = list.length === all.length ? `${all.length}件` : `${list.length} / ${all.length}件`;
-  $("unsetList").innerHTML = list.map(c => {
-    const same = others.get(c.item);
+  const found = all.filter(c => hit(c.hay, ts)).sort((a, b) => natural(a.name, b.name));
+  const others = new Map(), byName = new Map(), nameKey = c => c.src.id + "|" + fold(c.name).replace(/\s+/g, "");
+  state.cards.forEach(c => {
+    if (!c.place) return;
+    if (c.barcode && !others.has(c.item)) others.set(c.item, c.shelf);
+    if (c.src?.foldUnset && !byName.has(nameKey(c))) byName.set(nameKey(c), c.shelf);
+  });
+  const twin = c => c.src?.foldUnset ? byName.get(nameKey(c)) : "";
+  const cardHtml = c => {
+    const same = others.get(c.item), named = same || twin(c);
     return `<div class="ucard rounded-lg bg-slate-900 border border-slate-700 px-3 py-2${cardClass(c)}" ${cardAttrs(c)} style="${hueStyle(c)}">
       ${thumbHtml(c)}<div class="text-sm font-semibold leading-snug">${srcTag(c)} ${esc(c.name)}</div>
       <div class="mt-0.5 text-xs text-slate-400 break-all">${esc(metaText(c))}</div>
       ${qtyHtml(c)}
-      ${same && movable(c) ? `<button type="button" data-same="${esc(same)}" class="mt-1.5 text-xs rounded-md border border-amber-700 text-amber-200 px-2 py-0.5">同じ商品がある ${esc(same)} へ入れる</button>` : ""}</div>`;
-  }).join("") || `<p class="py-8 text-center text-sm text-slate-400">${!state.loaded ? "読み込み中…" : all.length ? "見つかりませんでした。" : "未設定の商品はありません。"}</p>`;
+      ${named && movable(c) ? `<button type="button" data-same="${esc(named)}" class="mt-1.5 text-xs rounded-md border border-amber-700 text-amber-200 px-2 py-0.5">${same ? "同じ商品" : "同じ名前の商品"}がある ${esc(named)} へ入れる</button>` : ""}</div>`;
+  };
+  const main = found.filter(c => !asideUnset(c)), side = found.filter(asideUnset), mainAll = all.filter(c => !asideUnset(c)).length, sideAll = all.length - mainAll;
+  $("unsetCount").textContent = main.length === mainAll ? `${mainAll}件` : `${main.length} / ${mainAll}件`;
+  // そのツールだけを見ているとき、検索しているときは開いて見せる
+  const forced = ts.length > 0 || !!srcById[state.src]?.foldUnset, open = forced || state.unsetOpen;
+  const twins = side.filter(twin).length;
+  const sideHtml = !side.length ? "" : `<div class="pt-2">
+      <button type="button" data-unset-side aria-expanded="${open}" ${forced ? "disabled" : ""} class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-left enabled:hover:border-amber-500">
+        <span class="flex items-center gap-1 text-sm font-bold"><span class="fold-mark" aria-hidden="true">${open ? "▼" : "▶"}</span>mediの棚番なし<span class="ml-auto text-amber-200 tabular-nums">${side.length === sideAll ? sideAll : `${side.length} / ${sideAll}`}件</span></span>
+        ${twins ? `<span class="mt-0.5 block pl-4 text-xs text-slate-400">うち${twins}件は、同じ名前の商品が棚にあります</span>` : ""}</button></div>${open ? [...side.filter(twin), ...side.filter(c => !twin(c))].map(cardHtml).join("") : ""}`;
+  $("unsetList").innerHTML = (main.map(cardHtml).join("") || (forced && side.length ? "" : `<p class="py-8 text-center text-sm text-slate-400">${!state.loaded ? "読み込み中…" : mainAll ? "見つかりませんでした。" : "未設定の商品はありません。"}</p>`)) + sideHtml;
 }
 
 function renderSummary() {
-  const total = state.cards.size, unset = [...state.cards.values()].filter(c => !c.place).length;
+  const total = state.cards.size, off = [...state.cards.values()].filter(c => !c.place), side = off.filter(asideUnset).length, unset = off.length - side;
   const badge = (label, n, cls) => `<span class="rounded-full border px-3 py-0.5 tabular-nums ${cls}">${label} <b>${n}</b></span>`;
-  $("summary").innerHTML = badge("全商品", total, "border-slate-700") + badge("配置済み", total - unset, "border-emerald-700 text-emerald-200") + badge("未設定", unset, unset ? "border-amber-600 text-amber-200" : "border-slate-700");
+  $("summary").innerHTML = badge("全商品", total, "border-slate-700") + badge("配置済み", total - off.length, "border-emerald-700 text-emerald-200") + badge("未設定", unset, unset ? "border-amber-600 text-amber-200" : "border-slate-700") + (side ? badge("mediの棚番なし", side, "border-slate-700 text-slate-400") : "");
 }
 
 function renderSelection() {
@@ -1021,6 +1037,7 @@ function toggleSelect(key) {
 
 document.addEventListener("click", e => {
   const t = e.target;
+  if (t.closest("[data-unset-side]")) { state.unsetOpen = !state.unsetOpen; renderUnset(); return; }
   const same = t.closest("[data-same]");
   if (same) { const c = state.cards.get(same.closest("[data-card]").dataset.card); if (c && !state.saving.has(c.key)) assign([[c, same.dataset.same]]); return; }
   const put = t.closest("[data-put]");
