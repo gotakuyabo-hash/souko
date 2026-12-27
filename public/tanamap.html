@@ -114,6 +114,19 @@ button { cursor: pointer; }
 .view-shelf .book-body { flex: 1; min-height: 0; display: flex; }
 .ucard { --h: 210; --s: 40%; border-left: 6px solid hsl(var(--h) var(--s) 45%); cursor: grab; user-select: none; -webkit-user-select: none; }
 .ucard:hover { border-color: #fbbf24; }
+/* 段の中の並べ替え */
+#sortRows { display: grid; gap: 4px; }
+.srow { --h: 210; --s: 40%; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; border-left: 6px solid hsl(var(--h) var(--s) 45%); background: #1e293b; cursor: grab; user-select: none; -webkit-user-select: none; }
+.srow.is-moving { opacity: .4; }
+.srow.is-target { box-shadow: 0 -3px 0 #38bdf8; }
+.srow .thumb { display: block; width: 36px; height: 36px; }
+.srow input { width: 52px; height: 32px; text-align: center; border-radius: 6px; background: #020617; border: 1px solid #475569; font-weight: 700; }
+.srow .mv { width: 32px; height: 32px; border-radius: 6px; border: 1px solid #475569; }
+.srow .mv:disabled { opacity: .3; }
+@media (max-width: 640px) { .srow { flex-wrap: wrap; } .srow > .min-w-0 { flex: 1 1 calc(100% - 110px); } .srow > .sort-no { flex: 1; text-align: left; } }
+.srow details summary { cursor: pointer; color: #93c5fd; }
+.srow details ul { max-height: 160px; overflow-y: auto; }
+.is-changed .sort-new { color: #fcd34d; font-weight: 700; }
 /* 商品画像：一覧・拡大・未設定に小さく出す。本棚の表示ではマウスを乗せたときに出す */
 .thumb { flex: 0 0 auto; width: 40px; height: 40px; padding: 0; border-radius: 5px; background: #fff; overflow: hidden; cursor: zoom-in; }
 .thumb img { width: 100%; height: 100%; object-fit: contain; }
@@ -195,13 +208,28 @@ dialog::backdrop { background: rgba(2,6,23,.7); }
   <section id="pane" class="flex-1 min-w-0 min-h-0 overflow-y-auto px-5 pb-28" aria-label="棚マップ">
     <nav id="index" class="sticky top-0 z-20 flex gap-1.5 overflow-x-auto py-2.5 bg-[#020617] border-b border-slate-800" aria-label="エリアへ移動"></nav>
     <div id="map"></div>
-    <div id="syncBar" hidden class="mt-10 flex flex-wrap items-center gap-3 text-xs text-slate-400"><span id="syncText"></span><button id="fullSyncBtn" type="button" class="h-8 px-3 rounded-lg border border-slate-700 text-slate-200">全件を読み直す</button><span id="extraText"></span><button id="extraBtn" type="button" class="h-8 px-3 rounded-lg border border-slate-700 text-slate-200">まとまるくん以外を読み直す</button><span id="stockText"></span><button id="stockBtn" type="button" class="h-8 px-3 rounded-lg border border-slate-700 text-slate-200">在庫数を更新</button></div>
+    <div id="syncBar" hidden class="mt-10 flex flex-wrap items-center gap-3 text-xs text-slate-400"><span id="syncText"></span><button id="fullSyncBtn" type="button" class="h-8 px-3 rounded-lg border border-slate-700 text-slate-200">全件を読み直す</button><button id="labelAgain" type="button" hidden class="h-8 px-3 rounded-lg border border-amber-700 text-amber-100">さっきのラベル一覧</button><span id="extraText"></span><button id="extraBtn" type="button" class="h-8 px-3 rounded-lg border border-slate-700 text-slate-200">まとまるくん以外を読み直す</button><span id="stockText"></span><button id="stockBtn" type="button" class="h-8 px-3 rounded-lg border border-slate-700 text-slate-200">在庫数を更新</button></div>
   </section>
 </main>
 
 <div id="selBar" hidden class="fixed z-30 bottom-4 right-5 max-w-xl rounded-xl border border-sky-500 bg-slate-900 shadow-2xl px-4 py-3 text-sm"></div>
 <div id="toasts" class="fixed z-50 bottom-4 left-1/2 -translate-x-1/2 w-[min(560px,calc(100vw-32px))] space-y-2" role="status" aria-live="polite"></div>
 <div id="tip" hidden class="tip rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-xs shadow-xl"></div>
+
+<dialog id="sortDialog" class="m-auto w-[min(860px,calc(100vw-24px))] max-h-[92vh] rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-4">
+  <div class="flex flex-wrap items-baseline gap-x-3"><h2 class="text-lg font-bold">並べ替え <span id="sortTitle" class="text-amber-300"></span></h2><span id="sortCount" class="text-sm text-slate-300"></span></div>
+  <p class="mt-1 text-xs text-slate-400">棚の左からの順番にします。ドラッグするか、▲▼、または順番の数字を入れると動きます。同じ棚番の商品は、まとめて動きます。黄色の棚番が、番号の変わるもの（ラベルの貼り替えが必要）です。</p>
+  <div class="mt-2 flex flex-wrap gap-2 text-sm"><button type="button" data-sort-by="name" class="h-8 px-3 rounded-lg border border-slate-600">商品名順にする</button><button type="button" data-sort-by="code" class="h-8 px-3 rounded-lg border border-slate-600">セラーごとにまとめる</button><button type="button" data-sort-by="reset" class="h-8 px-3 rounded-lg border border-slate-600">はじめの順に戻す</button></div>
+  <div id="sortScroll" class="mt-3 max-h-[60vh] overflow-y-auto pr-1"><div id="sortRows"></div></div>
+  <div class="mt-3 flex gap-2"><button type="button" id="sortCancel" class="ml-auto h-9 px-4 rounded-lg border border-slate-700 text-sm">やめる</button><button type="button" id="sortSave" class="h-9 px-4 rounded-lg bg-blue-600 text-white text-sm font-bold disabled:opacity-40"></button></div>
+</dialog>
+
+<dialog id="labelDialog" class="m-auto w-[min(760px,calc(100vw-24px))] max-h-[90vh] rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-4">
+  <h2 class="text-lg font-bold">貼り替えるラベル <span id="labelCount" class="text-amber-300"></span></h2>
+  <p class="mt-1 text-xs text-slate-400">棚番は保存しました。次のラベルを貼り替えてください。閉じたあとも、いちばん下の「さっきのラベル一覧」から開けます（画面を閉じるまで）。</p>
+  <div class="mt-3 max-h-[58vh] overflow-auto border border-slate-700 rounded-lg"><table class="w-full text-sm"><thead class="sticky top-0 bg-slate-800 text-left"><tr><th class="px-3 py-2">商品</th><th class="px-3 py-2">前の棚番</th><th class="px-3 py-2">新しい棚番</th></tr></thead><tbody id="labelRows"></tbody></table></div>
+  <div class="mt-3 flex flex-wrap gap-2"><button type="button" id="labelPrint" class="h-9 px-4 rounded-lg bg-blue-600 text-white text-sm font-bold">ラベルを印刷する（40面）</button><button type="button" id="labelCsv" class="h-9 px-4 rounded-lg border border-slate-600 text-sm">一覧をCSVで書き出す</button><button type="button" id="labelUndo" class="ml-auto h-9 px-4 rounded-lg border border-amber-700 text-amber-100 text-sm">元の棚番に戻す</button><button type="button" id="labelClose" class="h-9 px-4 rounded-lg border border-slate-700 text-sm">閉じる</button></div>
+</dialog>
 
 <dialog id="photoDialog" class="m-auto max-w-[calc(100vw-32px)] rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-4">
   <img id="photoBig" alt="" referrerpolicy="no-referrer" class="block mx-auto w-[min(560px,80vw)] h-[min(560px,65vh)] object-contain bg-white rounded-lg">
@@ -606,7 +634,7 @@ function buildRacks() {
     const have = new Set(names.map(levelNo));
     for (let n = 1; n <= r.levelCount; n++) if (!have.has(n)) r.levels.set(levelName(n, tStyle), []);
     if (!r.levels.size) r.levels.set("", []);
-    r.levels.forEach(list => list.sort((a, b) => natural(a.place.pos || "0", b.place.pos || "0") || natural(a.name, b.name)));
+    r.levels.forEach(list => list.sort((a, b) => natural(a.place.pos || "0", b.place.pos || "0") || natural(a.shelf, b.shelf) || natural(a.name, b.name)));
     r.rows = [...r.levels.entries()].map(([level, cards]) => ({ level, cards, key: levelKeyOf(r.key, level) }))
       .sort((a, b) => (a.level ? 1 : 0) - (b.level ? 1 : 0) || natural(a.level, b.level) * (state.order === "top" ? 1 : -1));
   });
@@ -650,6 +678,7 @@ function levelHtml(rack, row, ts) {
   return `<div class="level${empty ? " is-empty" : ""}" data-rack="${esc(rack.key)}" data-level="${esc(row.level)}">
     <div class="level-head"><b>${esc(row.key)}</b><span class="text-stone-400">${esc(levelLabel(row.level))}</span>
       ${empty ? "" : `<span class="rounded-full border border-stone-600 px-2 tabular-nums">${row.cards.length}件</span>`}
+      ${row.cards.length > 1 ? `<button type="button" data-sort-level class="rounded-md border border-stone-600 px-2 py-0.5 text-xs hover:border-amber-500">並べ替え</button>` : ""}
       <button type="button" class="put" data-put>ここへ入れる</button></div>
     ${empty ? '<div class="slot">空き</div>' : `<div class="books" data-scroll="${esc(row.key)}">${row.cards.map(c => bookHtml(c, ts)).join("")}</div>`}
   </div>`;
@@ -812,7 +841,7 @@ function patchDoc(data, changes) {
       if (F.legacyShelf in data) patch[F.legacyShelf] = ch.to;
     } else {
       if (!(data[F.components] || []).some(c => compKey(c) === ch.item && compShelfOf(c) === normShelf(ch.from))) throw new Error("セット品の内容が変わっていたため、中止しました。画面の一番下の「全件を読み直す」を押してから、もう一度お試しください。");
-      patch[F.components] = (patch[F.components] || data[F.components] || []).map(c => compKey(c) === ch.item && compShelfOf(c) === normShelf(ch.from) ? { ...c, shelfNumber: ch.to, ...("shelf_number" in c ? { shelf_number: ch.to } : {}) } : c);
+      patch[F.components] = (patch[F.components] || data[F.components] || []).map((c, i) => compKey(data[F.components][i]) === ch.item && compShelfOf(data[F.components][i]) === normShelf(ch.from) ? { ...c, shelfNumber: ch.to, ...("shelf_number" in c ? { shelf_number: ch.to } : {}) } : c);
     }
   }
   return patch;
@@ -832,8 +861,8 @@ function patchItems(items, changes) {
   let next = items;
   for (const ch of changes) {
     const same = it => String(it.jpName || "").trim() === ch.name && String(it.shelf || "").trim() === ch.from;
-    if (!next.some(same)) throw new Error(EXT_CHANGED);
-    next = next.map(it => same(it) ? { ...it, shelf: ch.to } : it);
+    if (!items.some(same)) throw new Error(EXT_CHANGED);
+    next = next.map((it, i) => same(items[i]) ? { ...it, shelf: ch.to } : it); // もとの棚番で照合する（1→2 と 2→1 の入れ替えでも混ざらない）
   }
   return next;
 }
@@ -883,11 +912,13 @@ async function commit(changes, busyKeys, message, undoable) {
     locks.forEach(k => state.saving.add(k));
     render();
     await backend.apply(changes);
-    toast(message, undoable ? { undo: () => undo(changes) } : {});
+    toast(message, undoable ? { undo: () => undo(changes).then(ok => { if (ok) onUndone(changes); }) } : {});
+    return true;
   } catch (e) {
     before.forEach(([prev, next], id) => { if (state.docs.get(id) === next) state.docs.set(id, prev); });
     backExt();
     toast("棚番を更新できませんでした。" + errorText(e), { error: true });
+    return false;
   } finally {
     locks.forEach(k => state.saving.delete(k));
     render();
@@ -974,6 +1005,8 @@ document.addEventListener("click", e => {
   if (t.closest("[data-zoom-unset]")) { document.body.classList.toggle("zoom-unset"); render(); return; }
   const jump = t.closest("[data-jump]");
   if (jump) { jumpTo(jump.dataset.jump); return; }
+  const sortBtn = t.closest("[data-sort-level]");
+  if (sortBtn) { const l = sortBtn.closest(".level"); openSort(l.dataset.rack, l.dataset.level); return; }
   const edit = t.closest("[data-edit-rack]");
   if (edit) { openRackDialog(edit.dataset.editRack); return; }
   const card = t.closest("[data-card]");
@@ -1020,6 +1053,163 @@ state.zoom = hashRack();
 
 function jumpTo(area) {
   [...document.querySelectorAll("[data-area]")].find(s => s.dataset.area === area)?.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+/* ---------- 段の中の並べ替え ----------
+   棚番の最後の数字を、左からの順番に合わせて付け直す。1つの棚番に複数の商品が入っていることが多いので、
+   同じ棚番の商品は1つのかたまり（unit）として動かす。ラベルの貼り替えを減らすため、そのままで順番が合う番号は残し、
+   変える番号がいちばん少なくなるようにする（番号は 1,2,5 のように飛ぶことがある） */
+let sortState = null, lastLabels = [];
+// units: [{ no: 今の番号(なし=0), tie(次のunit): 同じ番号のまま並べてよいか, size: 商品数 }]。戻り値は新しい番号
+function planNumbers(units) {
+  const n = units.length, score = Array(n).fill(0), prev = Array(n).fill(-1), w = u => 1000 + Math.min(u.size, 900) / 1000;
+  let end = -1;
+  for (let i = 0; i < n; i++) {
+    const u = units[i];
+    if (u.no >= i + 1 || i === 0) score[i] = w(u);
+    for (let j = 0; j < i; j++) {
+      if (!score[j] || !(u.no - units[j].no >= i - j || (j === i - 1 && u.no === units[j].no && units[j].tie(u)))) continue;
+      if (score[j] + w(u) > score[i]) { score[i] = score[j] + w(u); prev[i] = j; }
+    }
+    if (score[i] && (end < 0 || score[i] > score[end])) end = i;
+  }
+  const keep = new Set();
+  for (let i = end; i >= 0; i = prev[i]) keep.add(i);
+  const out = [];
+  units.forEach((u, i) => out.push(keep.has(i) ? u.no : (out[i - 1] || 0) + 1));
+  return out;
+}
+const posNo = c => /^[1-9]\d*$/.test(c.place.pos) ? Number(c.place.pos) : 0;
+const withoutPos = c => c.place.pos ? c.shelf.slice(0, -(c.place.pos.length + 1)) : c.shelf;
+
+const unitOf = cards => {
+  const c = cards[0], u = { id: c.key, cards, no: posNo(c), size: cards.length, shelf: c.shelf, base: withoutPos(c), name: c.name };
+  // 画面の並び（番号 → 棚番 → 商品名）どおりなら、同じ番号のままでよい。ただし、同じ棚番を2つに分けたときは別の番号にする
+  u.tie = v => u.shelf === v.shelf ? !u.no && natural(u.name, v.name) <= 0 : natural(u.shelf, v.shelf) < 0;
+  return u;
+};
+function openSort(rack, level) {
+  const cards = state.rackMap.get(rack)?.levels.get(level) || [];
+  if (!level) { toast("段（T01など）が決まっていない商品は、並べ替えできません。先に、商品をどれかの段へ動かしてください。"); return; }
+  if (cards.some(c => !movable(c))) { toast("この段には動かせない商品が入っているため、並べ替えできません。"); return; }
+  if (cards.some(c => state.saving.has(c.key))) return;
+  if (cards.some(c => { const p = viewPlace(withoutPos(c) + "-1"); return (c.place.pos && !posNo(c)) || !p || p.rack !== rack || p.level !== level || p.pos !== "1"; })) { toast("この段には、書き方のそろっていない棚番があるため、並べ替えできません。「棚番の書き方チェック」で直してから、もう一度お試しください。"); return; }
+  $("tip").hidden = true;
+  const groups = new Map();
+  cards.forEach(c => { const k = c.place.pos ? c.shelf : c.key; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); });
+  sortState = { rack, level, cards, units: [...groups.values()].map(unitOf) };
+  sortState.start = [...sortState.units];
+  $("sortTitle").textContent = levelKeyOf(rack, level);
+  renderSort(); $("sortScroll").scrollTop = 0;
+  $("sortDialog").showModal();
+}
+function sortPlan() {
+  const nos = planNumbers(sortState.units);
+  return sortState.units.map((u, i) => ({ u, to: nos[i] ? `${u.base}-${nos[i]}` : u.shelf }));
+}
+const unitName = u => esc(shortName(u.name)) + (u.size > 1 ? ` <span class="text-amber-200">ほか${u.size - 1}商品</span>` : "");
+function renderSort() {
+  const plan = sortPlan(), changed = plan.filter(x => x.to !== x.u.shelf), items = changed.reduce((n, x) => n + x.u.size, 0);
+  $("sortRows").innerHTML = plan.map(({ u, to }, i) => { const c = u.cards[0]; return `<div class="srow${to !== u.shelf ? " is-changed" : ""}" draggable="true" data-sort="${esc(u.id)}" style="${hueStyle(c)}">
+      <input type="text" inputmode="numeric" value="${i + 1}" aria-label="${esc(c.name)}の順番" data-sort-no>
+      ${c.photo ? `<span class="thumb"><img src="${esc(c.photo)}" alt="" loading="lazy" draggable="false" referrerpolicy="no-referrer"></span>` : ""}
+      <div class="min-w-0 flex-1"><div class="sort-name text-sm font-semibold leading-snug break-words">${srcTag(c)}${unitName(u)}</div>${u.size > 1 ? `<details class="text-xs"><summary>中の商品を見る</summary><ul class="mt-1 text-slate-300">${u.cards.map(x => `<li>${esc(x.name)}</li>`).join("")}</ul><button type="button" data-sort-split class="mt-1 rounded border border-slate-600 px-2 py-0.5">商品ごとに番号を分ける</button></details>` : `<div class="text-xs text-slate-400 break-all">${esc(metaText(c))}</div>`}</div>
+      <div class="sort-no text-right text-xs whitespace-nowrap"><div class="sort-new">${esc(to)}</div>${to !== u.shelf ? `<div class="text-slate-400">今 ${esc(u.shelf)}</div>` : ""}</div>
+      <button type="button" class="mv" data-sort-mv="-1" ${i ? "" : "disabled"} aria-label="前へ">▲</button><button type="button" class="mv" data-sort-mv="1" ${i < plan.length - 1 ? "" : "disabled"} aria-label="後ろへ">▼</button></div>`; }).join("");
+  $("sortCount").textContent = changed.length ? `貼り替えるラベル ${changed.length}枚（商品${items}件）` : "番号の変更なし";
+  $("sortSave").disabled = !changed.length;
+  $("sortSave").textContent = changed.length ? `この順番で保存（ラベル${changed.length}枚）` : "変更なし";
+}
+const sortIndex = id => sortState.units.findIndex(u => u.id === id);
+function sortTo(id, index) {
+  const units = [...sortState.units], [u] = units.splice(sortIndex(id), 1);
+  units.splice(Math.max(0, Math.min(units.length, index)), 0, u);
+  sortState.units = units;
+  renderSort();
+}
+$("sortRows").addEventListener("click", e => {
+  const sp = e.target.closest("[data-sort-split]");
+  if (sp) { const i = sortIndex(sp.closest("[data-sort]").dataset.sort); sortState.units.splice(i, 1, ...sortState.units[i].cards.map(c => unitOf([c]))); renderSort(); return; }
+  const b = e.target.closest("[data-sort-mv]");
+  if (!b) return;
+  const key = b.closest("[data-sort]").dataset.sort, step = Number(b.dataset.sortMv);
+  sortTo(key, sortIndex(key) + step);
+  const row = [...$("sortRows").children].find(x => x.dataset.sort === key), again = row.querySelector(`[data-sort-mv="${step}"]`);
+  (again.disabled ? row.querySelector("[data-sort-no]") : again).focus();
+});
+$("sortRows").addEventListener("change", e => {
+  if (!e.target.matches("[data-sort-no]")) return;
+  const n = Number(e.target.value.normalize("NFKC").trim());
+  Number.isInteger(n) && n > 0 ? sortTo(e.target.closest("[data-sort]").dataset.sort, n - 1) : renderSort();
+});
+let sortDrag = "";
+$("sortRows").addEventListener("dragstart", e => {
+  const row = e.target.closest?.("[data-sort]");
+  if (!row || e.target.matches("input")) { e.preventDefault(); return; }
+  sortDrag = row.dataset.sort; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", "");
+  requestAnimationFrame(() => row.classList.add("is-moving"));
+});
+const sortMark = row => { $("sortRows").querySelectorAll(".is-target").forEach(x => x.classList.remove("is-target")); row?.classList.add("is-target"); };
+$("sortScroll").addEventListener("dragover", e => {
+  if (!sortDrag) return;
+  e.preventDefault();
+  const box = $("sortScroll").getBoundingClientRect();
+  if (e.clientY < box.top + 40) $("sortScroll").scrollTop -= 14; else if (e.clientY > box.bottom - 40) $("sortScroll").scrollTop += 14;
+  sortMark(e.target.closest("[data-sort]"));
+});
+$("sortScroll").addEventListener("drop", e => {
+  if (!sortDrag) return;
+  e.preventDefault();
+  const row = e.target.closest("[data-sort]"), key = sortDrag;
+  if (row?.dataset.sort === key) return;
+  const rest = sortState.units.map(u => u.id).filter(k => k !== key);
+  sortTo(key, row ? rest.indexOf(row.dataset.sort) : rest.length);
+});
+$("sortRows").addEventListener("dragend", () => { sortDrag = ""; sortMark(null); $("sortRows").querySelectorAll(".is-moving").forEach(x => x.classList.remove("is-moving")); });
+$("sortDialog").addEventListener("click", e => {
+  const by = e.target.closest("[data-sort-by]")?.dataset.sortBy;
+  if (!by) return;
+  const group = u => u.cards[0].src ? u.cards[0].src.label : codeOfShelf(u.shelf);
+  if (by === "reset") sortState.units = [...sortState.start];
+  if (by === "name") sortState.units.sort((a, b) => natural(a.name, b.name));
+  if (by === "code") sortState.units.sort((a, b) => natural(group(a), group(b)));
+  renderSort();
+});
+$("sortCancel").onclick = () => $("sortDialog").close();
+$("sortSave").onclick = async () => {
+  const now = state.rackMap.get(sortState.rack)?.levels.get(sortState.level) || [];
+  if (now.length !== sortState.cards.length || sortState.cards.some(c => !now.some(x => x.key === c.key))) { $("sortDialog").close(); toast("並べ替えの途中で、この段の商品が変わりました。もう一度「並べ替え」を開いてください。", { error: true }); return; }
+  const units = sortPlan().filter(x => x.to !== x.u.shelf);
+  const plan = units.flatMap(({ u, to }) => u.cards.map(c => ({ c: state.cards.get(c.key), to })));
+  const seen = new Set(plan.map(x => x.c.item + "|" + x.c.shelf));
+  if (plan.some(x => x.c.src?.job === "teisha" && seen.has(x.c.item + "|" + x.to))) { toast("定者様の同じ商品が、この段の2か所に入っているため、この順番では保存できません。", { error: true }); return; }
+  const labels = units.map(({ u, to }) => ({ from: u.shelf, to, items: u.cards.map(c => [c.name, c.skus.join("、") || c.comps.map(x => x.setId).join("、")]) }));
+  const changes = plan.flatMap(({ c, to }) => changesFor(c, to));
+  $("sortDialog").close();
+  if (await commit(changes, plan.map(({ c, to }) => c.item + "|" + normShelf(to)), `「${$("sortTitle").textContent}」を並べ替えました（貼り替えるラベル ${units.length}枚）`, true)) {
+    lastLabels = labels; labels.changes = changes; openLabels();
+  }
+};
+// 「元に戻す」を押したら、ラベルの一覧も取り消す
+function onUndone(changes) { if (lastLabels.changes === changes) { lastLabels = []; $("labelAgain").hidden = true; if ($("labelDialog").open) $("labelDialog").close(); } }
+function openLabels() {
+  $("labelAgain").hidden = false;
+  $("labelCount").textContent = `${lastLabels.length}枚`;
+  $("labelRows").innerHTML = lastLabels.map(x => `<tr class="border-t border-slate-800 align-top"><td class="px-3 py-2"><div>${esc(x.items[0][0])}</div><div class="text-xs text-slate-400 break-all">${x.items.length > 1 ? `ほか${x.items.length - 1}商品` : esc(x.items[0][1])}</div></td><td class="px-3 py-2 whitespace-nowrap text-slate-400">${esc(x.from)}</td><td class="px-3 py-2 whitespace-nowrap font-bold text-amber-200">${esc(x.to)}</td></tr>`).join("");
+  $("labelDialog").showModal();
+}
+$("labelAgain").onclick = openLabels;
+$("labelClose").onclick = () => $("labelDialog").close();
+$("labelUndo").onclick = async () => { const ch = lastLabels.changes; $("labelDialog").close(); if (ch && await undo(ch)) onUndone(ch); };
+$("labelPrint").onclick = () => window.open("40-label.html#labels=" + encodeURIComponent([...new Set(lastLabels.map(x => x.to))].join(",")), "_blank", "noopener");
+$("labelCsv").onclick = () => saveCsv("ラベル貼り替え.csv", [["商品名", "SKU", "前の棚番", "新しい棚番"], ...lastLabels.flatMap(x => x.items.map(([name, sku]) => [name, sku, x.from, x.to]))]);
+function saveCsv(name, rows) {
+  const csv = "\uFEFF" + rows.map(l => l.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 // 読めない画像は枠ごと消す（errorは伝わらないので、先に受け取る形で拾う）
