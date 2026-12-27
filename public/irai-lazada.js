@@ -386,12 +386,17 @@ function renderLz() {
   const list = rows.filter(r => hit(r) && (LZ.filter === 'all' || r.stock !== 0 || r.resv || r.pend))
     .sort((a, b) => (a.avail < 0 ? 0 : 1) - (b.avail < 0 ? 0 : 1) || (a.code || '~').localeCompare(b.code || '~') || a.name.localeCompare(b.name, 'ja'));
   const total = list.reduce((s, r) => s + r.stock, 0);
-  $('lzList').innerHTML = list.length ? `<div class="lz-box"><div class="lz-h"><b>${esc(lzSeller().name || D.title || '')}</b><span class="sum">${list.length}品目・在庫 ${total}点</span></div>
+  const missing = D.hasStock ? rows.filter(r => !r.inSheet && r.name) : [];   // 在庫シートにない商品（絞り込みに関係なく出す）
+  const missingHtml = missing.length ? `<div class="lz-box"><div class="lz-h"><b>在庫シート未登録の商品</b><span class="sum">${missing.length}件</span></div>
+    ${missing.map(r => `<div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-top:1px solid #e5e7eb"><span style="flex:1;min-width:0">${esc(r.name)}<small style="display:block">${r.code ? esc(r.code) + '　' : ''}入庫 ${r.inQty}・在庫 ${r.stock}</small></span>
+      <button type="button" class="mini" data-lzadd="${esc(r.key)}" style="flex:none"${LZ.writing ? ' disabled' : ''}>在庫シートに登録</button></div>`).join('')}</div>` : '';
+  $('lzList').innerHTML = missingHtml + (list.length ? `<div class="lz-box"><div class="lz-h"><b>${esc(lzSeller().name || D.title || '')}</b><span class="sum">${list.length}品目・在庫 ${total}点</span></div>
     ${list.map(r => `<button class="lz-row ${r.avail < 0 ? 'neg' : ''} ${r.stock <= 0 && !r.resv ? 'zero' : ''}" data-lzkey="${esc(r.key)}">
       <span class="pimg-wrap">${imgTag(r.code)}<span class="p">${esc(r.name || '（商品名なし）')}</span>${r.inSheet ? '' : '<span class="badge exp">在庫シート未登録</span>'}
         <span class="d" style="display:block">${r.code ? esc(r.code) + '　' : ''}入庫 ${r.inQty}・出荷 ${r.out}${r.man ? '・手動出庫 ' + r.man : ''}${r.resv ? `・未出荷の注文 ${r.resv}・<span class="av">引当後 ${r.avail}</span>` : ''}${r.pend ? '・入荷待ち ' + r.pend : ''}</span></span>
       <span class="q">${r.stock}<small>在庫・タップで出庫</small></span></button>`).join('')}</div>`
-    : `<div class="empty">${q ? '当てはまる商品はありません。' : LZ.filter === 'have' ? '在庫のある商品はありません。「すべて」で0点の商品も見られます。' : '商品がありません。'}</div>`;
+    : `<div class="empty">${q ? '当てはまる商品はありません。' : LZ.filter === 'have' ? '在庫のある商品はありません。「すべて」で0点の商品も見られます。' : '商品がありません。'}</div>`);
+  $('lzList').querySelectorAll('[data-lzadd]').forEach(b => b.onclick = e => { e.stopPropagation(); lzAddStock(b.dataset.lzadd); });
 
   // 手動出庫の履歴（新しい順・最大50件）
   const nameOf = new Map(rows.map(r => [r.key, r.name]));
@@ -403,6 +408,30 @@ function renderLz() {
       <td class="n"><b>${m.qty}</b></td><td>${esc(m.dest)}</td><td>${esc(m.staff)}</td><td style="white-space:normal">${esc(m.note)}</td>
       <td><button class="mini danger" data-lzdel="${esc(m.row)}">取り消し</button></td></tr>`).join('')}</tbody></table></div>${hl.length > 50 ? '<p class="hint">古い履歴はラザダくんで確認できます。</p>' : ''}`
     : `<p class="hint">${q ? '当てはまる手動出庫はありません。' : 'まだ手動出庫はありません。'}</p>`;
+}
+
+// ---- 在庫シートにない商品を、1件ずつ在庫シートに登録する（ラザダくんの「在庫シートに未登録の商品を追加」と同じGASの処理） ----
+async function lzAddStock(key) {
+  const D = LZ.D;
+  if (!D) return;
+  if (LZ.writing) { toast('シートに記録中です。少し待ってからもう一度押してください'); return; }
+  const r = lzStock(D).rows.find(x => x.key === key);
+  if (!r) return;
+  if (r.inSheet) { toast('この商品はもう在庫シートに登録されています'); return; }
+  const sid = LZ.sid, seller = lzSeller();
+  if (!confirm(`${seller.name || D.title || ''} の在庫シートに登録します。\n\n商品名：${r.name}\n商品コード：${r.code || 'なし'}\n\nこのセラーの商品で間違いありませんか？`)) return;
+  LZ.writing = true; render();
+  try {
+    const res = await lzRun(seller.sheetId, 'addStockItems', [{ name: r.name, code: r.code }]);
+    if (sid === LZ.sid) {
+      if (res && res.data) { LZ.D = res.data; LZ.bySeller.set(sid, res.data); await lzSaveCache(); }   // ラザダくんの画面にも反映
+      else setTimeout(lzLoad, 0);
+    }
+    if (res && res.errors && res.errors.length) toast('登録できませんでした：' + res.errors.join(' / '));
+    else if (res && res.added === 0) toast('追加されませんでした。在庫シートにもう登録されていないか確認してください');
+    else toast(`${r.name} を在庫シートに登録しました`);
+  } catch (e) { toast('登録できませんでした：' + e.message); }
+  finally { LZ.writing = false; render(); }
 }
 
 // ---- 手動出庫 ----
