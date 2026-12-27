@@ -113,9 +113,28 @@ button { cursor: pointer; }
 .view-shelf .book-body { flex: 1; min-height: 0; display: flex; }
 .ucard { --h: 210; --s: 40%; border-left: 6px solid hsl(var(--h) var(--s) 45%); cursor: grab; user-select: none; -webkit-user-select: none; }
 .ucard:hover { border-color: #fbbf24; }
+/* 棚を1つだけ大きく見る */
+.zoomed header > :not(h1):not(#search) { display: none; }
+.zoomed #index, .zoomed #syncBar { display: none; }
+.zoomed:not(.zoom-unset) #unset { display: none; }
+.zoom-bar { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0; margin-bottom: 14px; background: #020617; border-bottom: 1px solid #1e293b; }
+.zoom-bar button { height: 44px; padding: 0 16px; border: 1px solid #334155; border-radius: 8px; background: #0f172a; font-size: 15px; font-weight: 700; }
+.zoom-bar button:hover:not(:disabled) { border-color: #f59e0b; }
+.zoom-bar button:disabled { opacity: .35; cursor: default; }
+.zoomed .rack-head { display: none; }
+.zoomed .level-head { font-size: 17px; padding: 12px 18px 0; }
+.zoomed .put { font-size: 15px; padding: 6px 16px; }
+.zoomed .books { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 10px; padding: 12px 18px 16px; overflow: visible; }
+.zoomed .book { align-items: center; padding: 14px 14px 14px 18px; }
+.zoomed .book-pos { font-size: 20px; }
+.zoomed .book-name { font-size: 16px; line-height: 1.45; }
+.zoomed .book-meta { margin-top: 4px; font-size: 13px; }
+.zoomed .book .src { font-size: 12px; line-height: 18px; }
+.zoomed .book .qty { font-size: 17px; line-height: 24px; padding: 4px 10px; }
+.zoomed .level.is-empty .slot { height: 56px; font-size: 15px; }
 .tip { position: fixed; z-index: 60; max-width: 320px; pointer-events: none; }
 dialog::backdrop { background: rgba(2,6,23,.7); }
-@media (max-width: 760px) { .panes { flex-direction: column; } .panes > aside { width: 100%; max-height: 38vh; } .racks { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .zoom-bar { position: static; } .zoom-bar button { height: 40px; padding: 0 11px; font-size: 14px; } .panes { flex-direction: column; } .panes > aside { width: 100%; max-height: 38vh; } .racks { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
@@ -279,7 +298,7 @@ const pref = {
 };
 
 const state = {
-  docs: new Map(), extras: {}, src: "all", stock: null, stores: [], racks: {}, loaded: false,
+  docs: new Map(), extras: {}, src: "all", zoom: "", stock: null, stores: [], racks: {}, loaded: false,
   cards: new Map(), rackMap: new Map(), saving: new Set(), selected: new Set(),
   drag: null, pendingRender: false, query: "", unsetQuery: "",
   filter: "all", view: pref.get("view", "shelf"), order: pref.get("order", "top"), group: pref.get("group", "real")
@@ -582,10 +601,10 @@ const cardAttrs = c => `data-card="${esc(c.key)}" draggable="${!c.src && !state.
 const cardClass = c => `${c.src ? " is-ro" : ""}${state.saving.has(c.key) ? " is-saving" : ""}${state.selected.has(c.key) ? " is-selected" : ""}`;
 
 function bookHtml(c, ts) {
-  const mark = !srcHit(c) ? " is-dim" : ts.length ? (hit(c.hay, ts) ? " is-hit" : " is-dim") : state.filter === "zero" && !isZero(c) ? " is-dim" : "";
+  const mark = !state.zoom && !srcHit(c) ? " is-dim" : ts.length ? (hit(c.hay, ts) ? " is-hit" : " is-dim") : !state.zoom && state.filter === "zero" && !isZero(c) ? " is-dim" : "";
   return `<div class="book${cardClass(c)}${mark}" ${cardAttrs(c)} style="${hueStyle(c)};--bh:${164 + hash(c.item) % 20}px" aria-label="${esc(`${c.name} 棚番 ${c.shelf} ${qtyText(c)}`)}">
     <span class="book-pos">${esc(c.place.pos || "・")}</span>${srcTag(c)}${codeTag(c)}
-    <div class="book-body"><div class="book-name">${esc(c.name)}</div><div class="book-meta">${esc(metaText(c))}</div></div>${qtyHtml(c)}</div>`;
+    <div class="book-body"><div class="book-name">${esc(c.name)}</div><div class="book-meta">${esc(metaText(c))}${state.zoom ? `<br>バーコード：${esc(c.barcode || "なし")}<br>棚番：${esc(c.shelf)}` : ""}</div></div>${qtyHtml(c)}</div>`;
 }
 
 function levelHtml(rack, row, ts) {
@@ -600,9 +619,10 @@ function levelHtml(rack, row, ts) {
 
 function rackHtml(rack, rows, ts) {
   return `<article class="rack" aria-label="棚 ${esc(rack.key)}">
-    <div class="flex items-center gap-2 px-3.5 pt-3 pb-1">
+    <div class="rack-head flex items-center gap-2 px-3.5 pt-3 pb-1">
       <h3 class="font-bold text-amber-100">${esc(rack.key)}</h3>
       <span class="ml-auto text-xs text-stone-300 bg-[#292018] border border-[#44342a] rounded-full px-2.5 py-0.5 tabular-nums">${rack.count ? rack.count + "件" : "空き"}</span>
+      <button type="button" class="text-xs text-amber-100 border border-amber-700 rounded-md px-2 py-0.5 hover:bg-amber-900" data-zoom="${esc(rack.key)}" aria-label="棚 ${esc(rack.key)} を大きく見る">拡大</button>
       <button type="button" class="rack-edit text-xs text-stone-300 border border-stone-700 rounded-md px-2 py-0.5" data-edit-rack="${esc(rack.key)}">段数</button>
     </div>${rows.map(r => levelHtml(rack, r, ts)).join("")}</article>`;
 }
@@ -616,8 +636,28 @@ function visibleRows(rack, ts) {
   return rows;
 }
 
+const rackOrder = () => [...state.rackMap.values()].sort((a, b) => areaRank(a.area) - areaRank(b.area) || natural(a.area, b.area) || natural(a.key, b.key)).map(x => x.key);
+
+// 棚を1つだけ大きく見る。検索に合わない商品は薄くし、その棚になければ、ほかの棚にあるかを知らせる
+function renderZoom(ts) {
+  const rack = state.rackMap.get(state.zoom), order = rackOrder(), i = order.indexOf(state.zoom);
+  const nav = (key, label) => `<button type="button" data-zoom="${esc(key || "")}" ${key ? "" : "disabled"}>${label}</button>`;
+  const inRack = rack ? rack.rows.flatMap(x => x.cards) : [];
+  const found = ts.length && rack && !inRack.some(c => hit(c.hay, ts));
+  const other = found ? order.filter(k => k !== state.zoom && state.rackMap.get(k).rows.some(x => x.cards.some(c => hit(c.hay, ts)))) : [];
+  const top = $("pane").scrollTop;
+  $("map").innerHTML = `<div class="zoom-bar"><button type="button" data-zoom-close>← 全部の棚へ戻る</button>
+      <h2 class="mx-2 text-3xl font-extrabold text-amber-300">${esc(state.zoom)}</h2>
+      ${rack ? `<span class="text-sm text-slate-300 tabular-nums">${rack.count ? rack.count + "件" : "空き"}・${i + 1} / ${order.length}棚</span>` : ""}
+      <span class="ml-auto flex flex-wrap gap-2"><button type="button" data-zoom-unset aria-pressed="${document.body.classList.contains("zoom-unset")}">${document.body.classList.contains("zoom-unset") ? "未設定の商品を隠す" : "未設定の商品を出す"}</button>${rack ? `<button type="button" data-edit-rack="${esc(rack.key)}">段数</button>` : ""}${nav(order[i - 1], "◀ 前の棚")}${nav(i < 0 ? "" : order[i + 1], "次の棚 ▶")}</span></div>
+    ${found ? `<p class="mb-4 rounded-lg border border-amber-700 bg-amber-950 px-4 py-3 text-amber-100">「${esc(state.query)}」はこの棚にはありません。${other.length ? "ある棚：" + other.slice(0, 8).map(k => `<button type="button" data-zoom="${esc(k)}" class="mx-1 underline font-bold">${esc(k)}</button>`).join("") + (other.length > 8 ? ` ほか${other.length - 8}棚` : "") : ""}</p>` : ""}
+    ${rack ? rackHtml(rack, rack.rows, ts) : `<p class="mt-10 py-10 text-center text-slate-300">${state.loaded ? "この棚は見つかりませんでした。" : "商品マスタを読み込んでいます…"}</p>`}`;
+  $("pane").scrollTop = top;
+}
+
 function renderMap() {
   const ts = terms(state.query);
+  if (state.zoom) { renderZoom(ts); return; }
   const areas = new Map();
   state.rackMap.forEach(r => {
     const rows = visibleRows(r, ts);
@@ -688,8 +728,9 @@ function renderSegs() {
   for (const [id, v] of [["filterSeg", state.filter], ["viewSeg", state.view], ["groupSeg", state.group]]) $(id).querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === v));
   $("srcSel").value = state.src;
   $("orderBtn").textContent = state.order === "top" ? "段：1段目が上" : "段：1段目が下";
-  $("pane").classList.toggle("view-card", state.view === "card");
-  $("pane").classList.toggle("view-shelf", state.view === "shelf");
+  $("pane").classList.toggle("view-card", state.view === "card" || !!state.zoom);
+  $("pane").classList.toggle("view-shelf", state.view === "shelf" && !state.zoom);
+  document.body.classList.toggle("zoomed", !!state.zoom);
 }
 
 function render() {
@@ -836,6 +877,10 @@ document.addEventListener("click", e => {
   if (put) { const l = put.closest(".level"); moveCards([...state.selected], l.dataset.rack, l.dataset.level); return; }
   if (t.closest("[data-clear-shelf]")) { clearCards([...state.selected]); return; }
   if (t.closest("[data-unselect]")) { state.selected.clear(); renderSelection(); return; }
+  const zoom = t.closest("[data-zoom]");
+  if (zoom) { if (zoom.dataset.zoom) openZoom(zoom.dataset.zoom); return; }
+  if (t.closest("[data-zoom-close]")) { closeZoom(); return; }
+  if (t.closest("[data-zoom-unset]")) { document.body.classList.toggle("zoom-unset"); render(); return; }
   const jump = t.closest("[data-jump]");
   if (jump) { jumpTo(jump.dataset.jump); return; }
   const edit = t.closest("[data-edit-rack]");
@@ -846,8 +891,41 @@ document.addEventListener("click", e => {
 
 document.addEventListener("keydown", e => {
   if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-card]")) { e.preventDefault(); toggleSelect(e.target.dataset.card); }
-  if (e.key === "Escape" && state.selected.size && !$("rackDialog").open) { state.selected.clear(); renderSelection(); }
+  if (e.key === "Escape" && state.selected.size && !$("rackDialog").open) { state.selected.clear(); renderSelection(); return; }
+  if (!state.zoom || document.querySelector("dialog[open]") || e.target.matches("input, select, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "Escape") closeZoom();
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    const order = rackOrder(), next = order[order.indexOf(state.zoom) + (e.key === "ArrowLeft" ? -1 : 1)];
+    if (next && order.includes(state.zoom)) { e.preventDefault(); openZoom(next); }
+  }
 });
+
+// 拡大中の棚はURLの最後（#棚=BF3-04）に入れる。ブラウザの「戻る」で全部の棚へ戻り、URLを送れば同じ棚が開く
+const ZOOM_HASH = "#棚=";
+let mapTop = 0;
+function hashRack() {
+  let h = "";
+  try { h = decodeURIComponent(location.hash); } catch {}
+  return h.startsWith(ZOOM_HASH) ? rackKeyOf(normShelf(h.slice(ZOOM_HASH.length))) : "";
+}
+function setZoom(key) {
+  if (key === state.zoom) return;
+  if (!state.zoom) mapTop = $("pane").scrollTop;
+  state.zoom = key;
+  render();
+  $("pane").scrollTop = key ? 0 : mapTop;
+}
+function openZoom(key) {
+  const url = ZOOM_HASH + encodeURIComponent(key);
+  state.zoom ? history.replaceState(history.state, "", url) : history.pushState({ zoom: true }, "", url);
+  setZoom(key);
+}
+function closeZoom() {
+  if (history.state?.zoom) history.back();
+  else { history.replaceState(null, "", location.pathname + location.search); setZoom(""); }
+}
+window.addEventListener("popstate", () => setZoom(hashRack()));
+state.zoom = hashRack();
 
 function jumpTo(area) {
   [...document.querySelectorAll("[data-area]")].find(s => s.dataset.area === area)?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -902,7 +980,7 @@ document.addEventListener("drop", e => {
 document.addEventListener("dragend", endDrag);
 
 document.addEventListener("mouseover", e => {
-  const el = state.drag || state.view !== "shelf" ? null : e.target.closest?.(".book");
+  const el = state.drag || state.zoom || state.view !== "shelf" ? null : e.target.closest?.(".book");
   const c = el && state.cards.get(el.dataset.card);
   $("tip").hidden = !c;
   if (!c) return;
