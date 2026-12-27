@@ -52,7 +52,7 @@ const CONFIG = {
     { id: "yoshi", label: "吉原", tool: "吉原建設様", where: "分割くん吉原の商品マスタ", client: "yoshihara", job: "yoshi", code: "YO" },
     { id: "imabe", label: "今別府", tool: "今別府様", where: "分割くん吉原の商品マスタ", client: "imabeppu", job: "yoshi", code: "IM" },
     { id: "noclient", label: "取引先?", tool: "分割くん吉原（取引先が未設定）", where: "分割くん吉原の商品マスタ", job: "yoshi" },
-    { id: "teisha", label: "定者", tool: "定者様", where: "ラザダくんの在庫シート" },
+    { id: "teisha", label: "定者", tool: "定者様", where: "ラザダくんの在庫シート", job: "teisha", code: "LZ" },
     { id: "hokan", label: "保管", tool: "依頼くんの保管在庫", where: "依頼くんの保管在庫", job: "hokan" }
   ]
 };
@@ -423,7 +423,7 @@ function extraItems(fn, all) {
   });
   // 在庫シートにだけあって、商品マスタに見つからない商品（在庫0は出さない）
   CONFIG.sources.filter(x => index[x.client]).forEach(x => index[x.client].list.filter(r => !r.used && r.stock.qty).forEach(r => fn(x, { sku: "在庫シートのみ", name: r.name || r.name2, shelf: "", barcode: r.jan, stock: r.stock })));
-  (E.teisha?.rows || []).forEach(x => (all ? [x.shelf] : String(x.shelf || "").split(/\s*[/、,]\s*/)).forEach(shelf => fn(srcById.teisha, { sku: x.code || "コードなし", name: x.name, shelf, barcode: x.code, stock: { qty: x.stock, unit: "" } })));
+  (E.teisha?.rows || []).forEach(x => (all ? [x.shelf] : String(x.shelf || "").split(/\s*[/、,]\s*/)).forEach(shelf => fn(srcById.teisha, { sku: x.code || "コードなし", name: x.name, shelf, barcode: x.code, stock: { qty: x.stock, unit: "" }, ref: x.inSheet ? { id: x.id, name: x.name, raw: shelf.trim() } : null })));
   (E.hokan?.rows || []).forEach(x => fn(srcById.hokan, { sku: x.model || x.jan || "型番なし", name: x.name, shelf: x.shelf, barcode: x.jan, store: x.seller, stock: { qty: x.qty, unit: "" }, own: true, ref: x.id ? { id: x.id, name: "", raw: x.raw } : null }));
 }
 const slimExtra = d => (Array.isArray(d.items) ? d.items : []).map(({ jpName, shelf, jan, imageUrl, img }) => ({ jpName: jpName || "", shelf: shelf || "", ...(safeUrl(imageUrl || img) ? { img: imageUrl || img } : {}), ...(jan ? { jan: String(jan) } : {}) }));
@@ -443,8 +443,8 @@ function lazadaRows(D) {
   [...(D.inbound || []), ...(D.stock || [])].forEach(b => { if (code(b.code) && nm(b.name)) names.set(nm(b.name), code(b.code)); });
   const codeOf = (c, n) => code(c) || names.get(nm(n)) || "", key = (c, n) => codeOf(c, n) ? "c:" + codeOf(c, n) : "n:" + nm(n);
   const map = new Map();
-  const get = (c, n) => { const k = key(c, n); if (!map.has(k)) map.set(k, { name: nm(n), code: codeOf(c, n), shelf: "", stock: 0 }); return map.get(k); };
-  (D.stock || []).forEach(x => { const m = get(x.code, x.name); m.name = nm(x.name) || m.name; m.shelf = m.shelf || nm(x.shelfNumber || x.shelf_number || x.shelf || x.location || x.place); });
+  const get = (c, n) => { const k = key(c, n); if (!map.has(k)) map.set(k, { id: k, name: nm(n), code: codeOf(c, n), shelf: "", stock: 0, inSheet: false }); return map.get(k); };
+  (D.stock || []).forEach(x => { const m = get(x.code, x.name); m.inSheet = true; m.name = nm(x.name) || m.name; m.shelf = m.shelf || nm(x.shelfNumber || x.shelf_number || x.shelf || x.location || x.place); });
   (D.inbound || []).forEach(x => { const m = get(x.code, x.name); if (x.inQty !== "" && x.inQty != null) m.stock += Number(x.inQty) || 0; });
   (D.orders || []).forEach(o => { const m = map.get(key(o.code, o.item)); if (m && o.shipped) m.stock -= Number(o.qty) || 0; });
   (D.manual || []).forEach(x => { get(x.code, x.name).stock -= Number(x.qty) || 0; });
@@ -626,7 +626,7 @@ function metaText(c) {
   return skus || `セット品 ${c.comps.map(x => x.setId).join("、")} の中身`;
 }
 
-// この画面で動かせる商品か（定者様のシートと、在庫シートにだけある商品は見るだけ）
+// この画面で動かせる商品か（元のデータに書き換える場所がない商品は見るだけ）
 const movable = c => !c.src || (!c.locked && c.refs.length > 0);
 const srcTag = c => c.src ? `<span class="src src-${c.src.id}">${esc(c.src.label)}</span>` : "";
 const codeTag = c => { const code = !c.src && state.group === "real" ? codeOfShelf(c.shelf) : ""; return code ? `<span class="src src-code">${esc(code)}</span>` : ""; };
@@ -822,6 +822,12 @@ function patchDoc(data, changes) {
 const EXT_COL = { medi: "medicarry_products_master", yoshi: "products_master", hokan: "hokan_lots" };
 const EXT_CHANGED = "ほかの画面で棚番が変わっていたため、中止しました。いちばん下の「まとまるくん以外を読み直す」を押してから、もう一度お試しください。";
 const lotShelfRaw = l => String(l.shelf ?? l.shelfNumber ?? l.place ?? l.location ?? "").trim();
+// 定者様のシートは、1つの欄に棚番が2つ入ることがある（LZ-1F-01 / LZ-1F-03）。動かした棚の分だけ入れ替える（GASと同じ動き）
+function swapShelfPart(cur, from, to) {
+  const parts = String(cur || "").split(/\s*[/、,]\s*/).filter(Boolean);
+  if (from ? !parts.includes(from) : parts.length) throw new Error(EXT_CHANGED);
+  return [...new Set((from ? parts.map(x => x === from ? to : x) : [to]).filter(Boolean))].join(" / ");
+}
 function patchItems(items, changes) {
   let next = items;
   for (const ch of changes) {
@@ -842,10 +848,11 @@ function patchExtLocal(changes) {
   const by = new Map();
   changes.forEach(c => { const k = c.job + "\u0000" + c.id; if (!by.has(k)) by.set(k, []); by.get(k).push(c); });
   const plan = [...by.values()].map(list => {
-    const { job, id } = list[0], e = state.extras[job], rows = job === "hokan" ? e?.rows : e?.docs;
-    const i = (rows || []).findIndex(x => (job === "hokan" ? x.id : x[0]) === id);
+    const { job, id } = list[0], e = state.extras[job], rows = job === "hokan" || job === "teisha" ? e?.rows : e?.docs;
+    const i = (rows || []).findIndex(x => (Array.isArray(x) ? x[0] : x.id) === id);
     if (i < 0) throw new Error(EXT_CHANGED);
     const prev = rows[i];
+    if (job === "teisha") return { rows, prev, next: { ...prev, shelf: list.reduce((v, c) => swapShelfPart(v, c.from, c.to), prev.shelf) } };
     if (job === "hokan") { if (list.some(c => c.from !== prev.raw)) throw new Error(EXT_CHANGED); return { rows, prev, next: { ...prev, raw: list[0].to, shelf: list[0].to === "-" ? "" : list[0].to } }; }
     return { rows, prev, next: [prev[0], patchItems(prev[1], list), ...prev.slice(2)] };
   });
@@ -941,7 +948,7 @@ function errorText(e) {
 
 function toggleSelect(key) {
   const c = state.cards.get(key);
-  if (c && !movable(c)) { toast(c.src.job ? `この商品は${c.src.tool}の在庫シートにだけあり、商品マスタに見つかりません。「${c.src.where}」に登録すると動かせます。` : `これは「${c.src.tool}」の商品なので、ここでは見るだけです。棚番は「${c.src.where}」で変えてください。`); return; }
+  if (c && !movable(c)) { toast(c.src.job === "teisha" ? "この商品は定者様の在庫シートに見つからないため、動かせません。在庫シートに登録すると動かせます。" : c.src.job ? `この商品は${c.src.tool}の在庫シートにだけあり、商品マスタに見つかりません。「${c.src.where}」に登録すると動かせます。` : `これは「${c.src.tool}」の商品なので、ここでは見るだけです。棚番は「${c.src.where}」で変えてください。`); return; }
   if (state.saving.has(key)) return;
   state.selected.has(key) ? state.selected.delete(key) : state.selected.add(key);
   renderSelection();
@@ -1340,11 +1347,11 @@ async function firebaseBackend() {
       scheduleRender();
       await Promise.all(jobs.map(async j => {
         const old = state.extras[j.id];
-        if (!force && old && old.img === 2 && Date.now() - old.at < j.hours * 3600000) return;
+        if (!force && old && old.img === 3 && Date.now() - old.at < j.hours * 3600000) return;
         try {
           const got = await j.load();
           if (id !== run) return;
-          state.extras[j.id] = { at: Date.now(), img: 2, ...got };
+          state.extras[j.id] = { at: Date.now(), img: 3, ...got };
           scheduleRender();
         } catch (e) { console.warn(j.name, e); errors[j.id] = e; }
       }));
@@ -1426,7 +1433,23 @@ async function firebaseBackend() {
       finally { persist(); writeExtraCache(state.extras); }
       return { done, skipped };
     },
-    apply(changes) {
+    // 定者様はシート（GAS）、それ以外はFirestoreに書く。両方あるときは先にシートへ書き、Firestoreで失敗したらシートを元に戻す
+    async apply(changes) {
+      const sheet = changes.filter(c => c.job === "teisha"), rest = changes.filter(c => c.job !== "teisha");
+      const send = async list => {
+        const j = await callGas(CONFIG.sheetGasUrl, { action: "setShelf", changes: list.map(c => ({ code: c.id.startsWith("c:") ? c.id.slice(2) : "", name: c.name, from: c.from, to: c.to })) });
+        if (j.updated !== list.length) throw new Error("GASが前の版のままのようです。「棚マップ在庫」のGASを新しい版にしてデプロイしてください。");
+      };
+      if (sheet.length) await send(sheet);
+      if (rest.length) {
+        try { await this.applyStore(rest); }
+        catch (e) {
+          if (sheet.length) await send(sheet.map(c => ({ ...c, from: c.to, to: c.from }))).catch(() => { throw new Error("一部だけ保存されました。定者様のシートの棚番を確認してください。" + errorText(e)); });
+          throw e;
+        }
+      } else writeExtraCache(state.extras);
+    },
+    applyStore(changes) {
       const groups = [...groupById(changes.filter(c => c.type !== "ext"))];
       const exts = new Map();
       changes.filter(c => c.type === "ext").forEach(c => { const k = c.job + "\u0000" + c.id; if (!exts.has(k)) exts.set(k, { ref: fs.doc(db, EXT_COL[c.job], c.id), list: [] }); exts.get(k).list.push(c); });
