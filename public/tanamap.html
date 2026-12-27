@@ -30,6 +30,8 @@ const CONFIG = {
   },
   storeSettingDoc: ["settings", "shelf_stores"],
   rackSettingDoc: ["settings", "shelf_map"],
+  stockDoc: ["zaico_inventory_cache", "current"],
+  stockMinutes: 10,
   fullSyncDays: 7,
   overlapMinutes: 10,
   defaultLevels: 4,
@@ -49,7 +51,7 @@ button { cursor: pointer; }
 .rack:hover .rack-edit, .rack-edit:focus-visible { opacity: 1; }
 .level { position: relative; border-bottom: 10px solid var(--wood); box-shadow: 0 5px 0 var(--wood-dark); margin-bottom: 5px; transition: background .12s; }
 .level-head { display: flex; align-items: center; gap: 8px; padding: 7px 14px 0; font-size: 12px; color: #d6d3d1; min-height: 32px; }
-.books { display: flex; align-items: flex-end; gap: 4px; overflow-x: auto; padding: 12px 14px 0; min-height: 176px; }
+.books { display: flex; align-items: flex-end; gap: 4px; overflow-x: auto; padding: 12px 14px 0; min-height: 196px; }
 .level.is-empty { background: repeating-linear-gradient(135deg, transparent 0 9px, rgba(148,163,184,.05) 9px 18px); }
 .level.is-empty .slot { margin: 4px 14px 10px; height: 34px; border: 1px dashed #64748b; border-radius: 6px; display: grid; place-items: center; font-size: 12px; color: #94a3b8; }
 .level.is-over, .unset.is-over { background: rgba(37,99,235,.3) !important; box-shadow: inset 0 0 0 2px #38bdf8, 0 5px 0 var(--wood-dark); }
@@ -67,6 +69,10 @@ button { cursor: pointer; }
 .book-pos { font-size: 11px; line-height: 1.1; font-weight: 700; color: #fde68a; }
 .book-name { flex: 1; min-height: 0; writing-mode: vertical-rl; font-size: 12px; line-height: 16px; max-width: 32px; font-weight: 600; overflow: hidden; }
 .book-meta { display: none; }
+.qty { flex: 0 0 auto; min-width: 34px; padding: 1px 3px; border-radius: 4px; background: rgba(0,0,0,.45); color: #fff; font-size: 11.5px; line-height: 16px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
+.qty.is-zero { background: #b91c1c; }
+.qty.is-none { background: transparent; color: #cbd5e1; font-weight: 400; }
+.qty-word { display: none; }
 .is-selected { box-shadow: 0 0 0 3px #38bdf8, 2px 6px 10px rgba(0,0,0,.5) !important; }
 .is-hit { box-shadow: 0 0 0 2px #facc15, 0 0 14px rgba(250,204,21,.55); }
 .is-dim { opacity: .25; }
@@ -80,6 +86,9 @@ button { cursor: pointer; }
 .view-card .book-body { min-width: 0; flex: 1; }
 .view-card .book-name { writing-mode: horizontal-tb; max-width: none; font-size: 13px; line-height: 1.45; }
 .view-card .book-meta { display: block; font-size: 11.5px; color: #cbd5e1; overflow-wrap: anywhere; }
+.view-card .qty { align-self: center; padding: 2px 8px; font-size: 12.5px; }
+.view-card .qty-word, .ucard .qty-word { display: inline; }
+.ucard .qty { display: inline-block; margin-top: 4px; padding: 1px 8px; }
 .view-shelf .book-body { flex: 1; min-height: 0; display: flex; }
 .ucard { --h: 210; --s: 40%; border-left: 6px solid hsl(var(--h) var(--s) 45%); cursor: grab; user-select: none; -webkit-user-select: none; }
 .ucard:hover { border-color: #fbbf24; }
@@ -99,6 +108,7 @@ dialog::backdrop { background: rgba(2,6,23,.7); }
     <button type="button" data-v="all" class="h-9 px-3">すべて</button>
     <button type="button" data-v="empty" class="h-9 px-3 border-l border-slate-700">空きのみ</button>
     <button type="button" data-v="multi" class="h-9 px-3 border-l border-slate-700">複数入りのみ</button>
+    <button type="button" data-v="zero" class="h-9 px-3 border-l border-slate-700">在庫0のみ</button>
   </div>
   <div id="viewSeg" class="seg flex rounded-lg border border-slate-700 overflow-hidden text-sm" role="group" aria-label="見た目">
     <button type="button" data-v="shelf" class="h-9 px-3">📚 本棚</button>
@@ -126,7 +136,7 @@ dialog::backdrop { background: rgba(2,6,23,.7); }
   <section id="pane" class="flex-1 min-w-0 min-h-0 overflow-y-auto px-5 pb-28" aria-label="棚マップ">
     <nav id="index" class="sticky top-0 z-20 flex gap-1.5 overflow-x-auto py-2.5 bg-[#020617] border-b border-slate-800" aria-label="エリアへ移動"></nav>
     <div id="map"></div>
-    <div id="syncBar" hidden class="mt-10 flex flex-wrap items-center gap-3 text-xs text-slate-400"><span id="syncText"></span><button id="fullSyncBtn" type="button" class="h-8 px-3 rounded-lg border border-slate-700 text-slate-200">全件を読み直す</button></div>
+    <div id="syncBar" hidden class="mt-10 flex flex-wrap items-center gap-3 text-xs text-slate-400"><span id="syncText"></span><button id="fullSyncBtn" type="button" class="h-8 px-3 rounded-lg border border-slate-700 text-slate-200">全件を読み直す</button><span id="stockText"></span><button id="stockBtn" type="button" class="h-8 px-3 rounded-lg border border-slate-700 text-slate-200">在庫数を更新</button></div>
   </section>
 </main>
 
@@ -216,7 +226,7 @@ const pref = {
 };
 
 const state = {
-  docs: new Map(), stores: [], racks: {}, loaded: false,
+  docs: new Map(), stock: null, stores: [], racks: {}, loaded: false,
   cards: new Map(), rackMap: new Map(), saving: new Set(), selected: new Set(),
   drag: null, pendingRender: false, query: "", unsetQuery: "",
   filter: "all", view: pref.get("view", "shelf"), order: pref.get("order", "top")
@@ -226,6 +236,42 @@ let backend = null;
 const shelfOf = d => normShelf(d[F.shelf] || d[F.legacyShelf]);
 const compShelfOf = c => normShelf(c.shelfNumber || c.shelf_number);
 const itemKey = (barcode, fallback) => { const b = String(barcode ?? "").trim(); return b ? "b:" + b : fallback; };
+const looseCode = v => String(v ?? "").normalize("NFKC").replace(/[^0-9A-Z]/gi, "").toUpperCase();
+
+function stockMap(items) {
+  const map = new Map();
+  items.forEach(x => {
+    const code = looseCode(x.code), raw = String(x.quantity ?? "").replace(/[^0-9.\-]/g, "");
+    if (code && !map.has(code)) map.set(code, { qty: raw === "" || !Number.isFinite(Number(raw)) ? null : Number(raw), unit: String(x.unit || "") });
+  });
+  return map;
+}
+
+function stockOf(card) {
+  if (!state.stock) return null;
+  for (const v of [card.barcode, ...card.skus]) {
+    const found = state.stock.get(looseCode(v));
+    if (found) return found;
+  }
+  return { qty: null, unit: "", missing: true };
+}
+
+function qtyHtml(c) {
+  const s = c.stock;
+  if (!s) return "";
+  if (s.qty === null) return `<span class="qty is-none"><span class="qty-word">在庫 </span>―</span>`;
+  return `<span class="qty${s.qty <= 0 ? " is-zero" : ""}"><span class="qty-word">在庫 </span>${s.qty.toLocaleString("ja-JP")}<span class="qty-word">${esc(s.unit)}</span></span>`;
+}
+
+function qtyText(c) {
+  const s = c.stock;
+  if (!s) return "在庫：まだ読み込めていません";
+  if (s.missing) return "在庫：zaicoに見つかりません";
+  if (s.qty === null) return "在庫：zaicoに数が入っていません";
+  const places = [...state.cards.values()].filter(x => x.item === c.item && x.key !== c.key && x.place).map(x => x.shelf);
+  return `在庫：${s.qty.toLocaleString("ja-JP")}${s.unit}${places.length ? `（${places.join("、")} の分も合わせた数）` : ""}`;
+}
+
 const compKey = c => itemKey(c.barcode, "c:" + String(c.productName || "").trim());
 
 function buildCards() {
@@ -253,6 +299,7 @@ function buildCards() {
   }));
   cards.forEach(c => {
     c.skus = c.docs.length ? c.docs.map(x => x.sku) : [];
+    c.stock = stockOf(c);
     c.hay = fold([c.name, c.barcode, c.shelf, c.store, ...c.docs.flatMap(x => [x.sku, x.name]), ...c.comps.map(x => x.setId)].join(" "));
   });
   state.cards = cards;
@@ -312,6 +359,7 @@ function buildRacks() {
   state.rackMap = racks;
 }
 
+const isZero = c => !!c.stock && c.stock.qty !== null && c.stock.qty <= 0;
 const terms = q => fold(q).split(/\s+/).filter(Boolean);
 const hit = (hay, ts) => ts.every(t => hay.includes(t));
 
@@ -328,10 +376,10 @@ const cardAttrs = c => `data-card="${esc(c.key)}" draggable="${!state.saving.has
 const cardClass = c => `${state.saving.has(c.key) ? " is-saving" : ""}${state.selected.has(c.key) ? " is-selected" : ""}`;
 
 function bookHtml(c, ts) {
-  const mark = ts.length ? (hit(c.hay, ts) ? " is-hit" : " is-dim") : "";
-  return `<div class="book${cardClass(c)}${mark}" ${cardAttrs(c)} style="${hueStyle(c)};--bh:${144 + hash(c.item) % 20}px" aria-label="${esc(`${c.name} 棚番 ${c.shelf}`)}">
+  const mark = ts.length ? (hit(c.hay, ts) ? " is-hit" : " is-dim") : state.filter === "zero" && !isZero(c) ? " is-dim" : "";
+  return `<div class="book${cardClass(c)}${mark}" ${cardAttrs(c)} style="${hueStyle(c)};--bh:${164 + hash(c.item) % 20}px" aria-label="${esc(`${c.name} 棚番 ${c.shelf} ${qtyText(c)}`)}">
     <span class="book-pos">${esc(c.place.pos || "・")}</span>
-    <div class="book-body"><div class="book-name">${esc(c.name)}</div><div class="book-meta">${esc(metaText(c))}</div></div></div>`;
+    <div class="book-body"><div class="book-name">${esc(c.name)}</div><div class="book-meta">${esc(metaText(c))}</div></div>${qtyHtml(c)}</div>`;
 }
 
 function levelHtml(rack, row, ts) {
@@ -356,6 +404,7 @@ function rackHtml(rack, rows, ts) {
 function visibleRows(rack, ts) {
   if (ts.length && !hit(fold(rack.key), ts) && !rack.rows.some(r => hit(fold(r.key), ts) || r.cards.some(c => hit(c.hay, ts)))) return [];
   if (state.filter === "empty") return rack.rows.filter(r => !r.cards.length);
+  if (state.filter === "zero") return rack.rows.filter(r => r.cards.some(isZero));
   if (state.filter === "multi") return rack.rows.filter(r => r.cards.length > 1);
   return rack.rows;
 }
@@ -400,6 +449,7 @@ function renderUnset() {
     return `<div class="ucard rounded-lg bg-slate-900 border border-slate-700 px-3 py-2${cardClass(c)}" ${cardAttrs(c)} style="${hueStyle(c)}">
       <div class="text-sm font-semibold leading-snug">${esc(c.name)}</div>
       <div class="mt-0.5 text-xs text-slate-400 break-all">${esc(metaText(c))}</div>
+      ${qtyHtml(c)}
       ${same ? `<button type="button" data-same="${esc(same)}" class="mt-1.5 text-xs rounded-md border border-amber-700 text-amber-200 px-2 py-0.5">同じ商品がある ${esc(same)} へ入れる</button>` : ""}</div>`;
   }).join("") || `<p class="py-8 text-center text-sm text-slate-400">${!state.loaded ? "読み込み中…" : all.length ? "見つかりませんでした。" : "未設定の商品はありません。"}</p>`;
 }
@@ -423,7 +473,7 @@ function renderSelection() {
   $("clearBtn").hidden = !list.some(c => c.place);
   if (!list.length) return;
   const c = list[0];
-  const detail = list.length > 1 ? `<b>${list.length}件を選択中</b>` : `<b>${esc(c.name)}</b><div class="mt-1 text-xs text-slate-300 break-all">SKU：${esc(c.skus.join("、") || "（セット品の中身のみ）")}<br>バーコード：${esc(c.barcode || "なし")}　棚番：${esc(c.shelf || "未設定")}${c.comps.length ? `<br>セット品：${esc(c.comps.map(x => x.setId).join("、"))}` : ""}</div>`;
+  const detail = list.length > 1 ? `<b>${list.length}件を選択中</b>` : `<b>${esc(c.name)}</b><div class="mt-1 text-xs text-slate-300 break-all">SKU：${esc(c.skus.join("、") || "（セット品の中身のみ）")}<br>バーコード：${esc(c.barcode || "なし")}　棚番：${esc(c.shelf || "未設定")}<br>${esc(qtyText(c))}${c.comps.length ? `<br>セット品：${esc(c.comps.map(x => x.setId).join("、"))}` : ""}</div>`;
   $("selBar").innerHTML = `${detail}<div class="mt-2 flex flex-wrap items-center gap-2"><span class="text-sky-200">入れたい段の「ここへ入れる」を押してください</span><button type="button" data-unselect class="ml-auto h-8 px-3 rounded-lg border border-slate-600">選択をやめる</button></div>`;
 }
 
@@ -631,7 +681,7 @@ document.addEventListener("mouseover", e => {
   const c = el && state.cards.get(el.dataset.card);
   $("tip").hidden = !c;
   if (!c) return;
-  $("tip").innerHTML = `<div class="text-sm font-bold">${esc(c.name)}</div><div class="mt-1 text-slate-300 break-all">${esc(metaText(c))}<br>棚番：${esc(c.shelf)}${c.store ? `<br>ストア：${esc(c.store)}` : ""}</div>`;
+  $("tip").innerHTML = `<div class="text-sm font-bold">${esc(c.name)}</div><div class="mt-1 text-slate-300 break-all">${esc(metaText(c))}<br>棚番：${esc(c.shelf)}<br>${esc(qtyText(c))}${c.store ? `<br>ストア：${esc(c.store)}` : ""}</div>`;
   const r = el.getBoundingClientRect(), w = $("tip").offsetWidth, h = $("tip").offsetHeight;
   $("tip").style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left)) + "px";
   $("tip").style.top = (r.top - h - 14 > 8 ? r.top - h - 14 : r.bottom + 8) + "px";
@@ -694,6 +744,8 @@ function cacheDb(mode, run) {
   });
 }
 const readCache = () => cacheDb("readonly", s => s.get("master")).catch(() => null);
+const readStockCache = () => cacheDb("readonly", s => s.get("stock")).catch(() => null);
+const writeStockCache = v => cacheDb("readwrite", s => s.put(v, "stock")).catch(() => null);
 const writeCache = v => cacheDb("readwrite", s => s.put(v, "master")).catch(() => null);
 
 async function firebaseBackend() {
@@ -759,17 +811,56 @@ async function firebaseBackend() {
     } catch (e) { if (id === run) onError(e); }
   }
 
+  let stockBase = null, stockAt = 0, stockTimer = 0, stockBusy = false;
+
+  async function loadStock(id, manual) {
+    if (stockBusy) return;
+    stockBusy = true;
+    try {
+      stockBase ||= await readStockCache();
+      const ref = fs.doc(db, ...CONFIG.stockDoc);
+      const snap = await fs.getDocFromServer(ref);
+      const meta = snap.data();
+      if (!meta) throw new Error("在庫の写しがまだありません。まとまるくんを一度開いてください。");
+      if (!stockBase || stockBase.v !== meta.v) {
+        const parts = (await fs.getDocsFromServer(fs.collection(ref, "parts"))).docs.map(d => d.data()).filter(p => p.v === meta.v).sort((a, b) => a.i - b.i);
+        if (parts.length !== meta.parts) throw new Error("在庫の写しを作り直している途中です。少し待ってから「在庫数を更新」を押してください。");
+        const items = JSON.parse(parts.map(p => p.s).join("")).map(({ id: k, code, quantity, unit }) => ({ id: String(k), code, quantity, unit }));
+        stockBase = { v: meta.v, items };
+        writeStockCache(stockBase);
+      }
+      const items = new Map(stockBase.items.map(x => [x.id, x]));
+      (await fs.getDocsFromServer(fs.query(fs.collection(ref, "patches"), fs.where("at", ">", Number(meta.v))))).docs.forEach(d => { const p = d.data(); p.item ? items.set(d.id, p.item) : items.delete(d.id); });
+      if (id !== run) return;
+      stockAt = Date.now();
+      state.stock = stockMap([...items.values()]);
+      $("stockText").textContent = `在庫数を確認した時刻：${new Date(stockAt).toLocaleTimeString("ja-JP", { timeStyle: "short" })}`;
+      scheduleRender();
+      if (manual) toast("在庫数を更新しました");
+    } catch (e) {
+      if (id !== run) return;
+      $("stockText").textContent = state.stock ? $("stockText").textContent : "在庫数を読み込めませんでした";
+      if (manual || !state.stock) toast("在庫数を読み込めませんでした。" + errorText(e), { error: true });
+    } finally { stockBusy = false; }
+  }
+
+  const refreshStock = () => { if (run && backend && !document.hidden && Date.now() - stockAt >= CONFIG.stockMinutes * 60000) loadStock(run); };
+  document.addEventListener("visibilitychange", refreshStock);
+
   return {
     persist,
+    updateStock: () => loadStock(run, true),
     onUser: cb => au.onAuthStateChanged(auth, cb),
     login() { const p = new au.GoogleAuthProvider(); p.setCustomParameters({ prompt: "select_account" }); return au.signInWithPopup(auth, p); },
-    stop() { run++; clearTimeout(saveTimer); unsubMaster?.(); unsubMaster = null; unsubs.forEach(f => f()); unsubs = []; $("syncBar").hidden = true; },
+    stop() { run++; clearInterval(stockTimer); state.stock = null; stockAt = 0; clearTimeout(saveTimer); unsubMaster?.(); unsubMaster = null; unsubs.forEach(f => f()); unsubs = []; $("syncBar").hidden = true; },
     reload: onError => sync(onError, true),
     start(onError) {
       this.stop();
       fs.getDoc(fs.doc(db, ...CONFIG.storeSettingDoc)).then(d => { state.stores = ((d.exists() && d.data().stores) || []).map(normStore); scheduleRender(); }).catch(onError);
       unsubs.push(fs.onSnapshot(fs.doc(db, ...CONFIG.rackSettingDoc), d => { state.racks = (d.exists() && d.data().racks) || {}; scheduleRender(); }, onError));
       sync(onError);
+      loadStock(run);
+      stockTimer = setInterval(refreshStock, 60000);
     },
     apply(changes) {
       const groups = [...groupById(changes)];
@@ -804,6 +895,7 @@ function demoBackend() {
   ];
   rows.forEach(([sku, name, barcode, shelf, store]) => state.docs.set(sku, { [F.sku]: sku, [F.name]: name, [F.barcode]: barcode, ...(shelf === undefined ? {} : { [F.shelf]: shelf }), [F.store]: store || "" }));
   state.docs.set("SET-01", { [F.name]: "ピクニックセット", [F.isSet]: true, [F.components]: [{ barcode: "4900000000014", productName: "シリコン折りたたみカップ", qty: 2, shelfNumber: "1F-01-T02-1" }, { barcode: "4900000000015", productName: "ランチバッグ 保冷タイプ", qty: 1, shelfNumber: "1F-01-T02-2" }] });
+  state.stock = stockMap(rows.filter(x => x[2]).map(([, , code], i) => ({ code, quantity: [24, 8, 0, 0, 132, 5, 60, 1200, 18, 3][i % 10], unit: "個" })));
   state.stores = [normStore({ name: "サンプルA店", code: "AB", floor: "地下", shelves: "1,2", pickOrder: 60 })];
   state.racks = { "1F-03": { levels: 4 } };
   return {
@@ -827,6 +919,7 @@ render();
 if (new URLSearchParams(location.search).has("demo")) startDemo();
 else firebaseBackend().then(fb => {
   const onReadError = e => toast("データを読み込めませんでした。" + errorText(e), { error: true });
+  $("stockBtn").onclick = async () => { $("stockBtn").disabled = true; await fb.updateStock(); $("stockBtn").disabled = false; };
   $("fullSyncBtn").onclick = async () => {
     if (state.saving.size) return;
     $("fullSyncBtn").disabled = true; $("fullSyncBtn").textContent = "読み直しています…";
