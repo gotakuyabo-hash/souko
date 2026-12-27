@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="portal-back" content="94">
+<title>棚マップくん</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🗄️</text></svg>">
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<script>
+const CONFIG = {
+  firebaseConfig: {
+    apiKey: "AIzaSyAFeCMbCRN0Rj3dKnLu25Nw6f_M0RG_wg0",
+    authDomain: "souko-2de57.firebaseapp.com",
+    projectId: "souko-2de57",
+    storageBucket: "souko-2de57.firebasestorage.app"
+  },
+  firebaseVersion: "10.12.2",
+  collection: "product_masters",
+  fields: {
+    sku: "skuCode",
+    name: "productName",
+    shelf: "shelfNumber",
+    legacyShelf: "shelf_number",
+    barcode: "barcode",
+    store: "store",
+    isSet: "isSet",
+    components: "components",
+    updatedAt: "updatedAt"
+  },
+  storeSettingDoc: ["settings", "shelf_stores"],
+  rackSettingDoc: ["settings", "shelf_map"],
+  fullSyncDays: 7,
+  overlapMinutes: 10,
+  defaultLevels: 4,
+  toastMs: 10000
+};
+</script>
+<style>
+:root { --wood: #6b4a2b; --wood-dark: #3f2a19; color-scheme: dark; }
+body { background: #020617; color: #e2e8f0; font-family: "Plus Jakarta Sans", "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; }
+[hidden] { display: none !important; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+.seg button[aria-pressed="true"] { background: #78350f; color: #fef3c7; }
+.racks { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 24px 22px; align-items: start; }
+.rack { background: linear-gradient(#1c1510, #120d09); border: 1px solid #3b2a1c; border-radius: 10px; box-shadow: inset 0 10px 18px rgba(0,0,0,.5); overflow: hidden; }
+.rack-edit { opacity: .55; }
+.rack:hover .rack-edit, .rack-edit:focus-visible { opacity: 1; }
+.level { position: relative; border-bottom: 10px solid var(--wood); box-shadow: 0 5px 0 var(--wood-dark); margin-bottom: 5px; transition: background .12s; }
+.level-head { display: flex; align-items: center; gap: 8px; padding: 7px 14px 0; font-size: 12px; color: #d6d3d1; min-height: 32px; }
+.books { display: flex; align-items: flex-end; gap: 4px; overflow-x: auto; padding: 12px 14px 0; min-height: 176px; }
+.level.is-empty { background: repeating-linear-gradient(135deg, transparent 0 9px, rgba(148,163,184,.05) 9px 18px); }
+.level.is-empty .slot { margin: 4px 14px 10px; height: 34px; border: 1px dashed #64748b; border-radius: 6px; display: grid; place-items: center; font-size: 12px; color: #94a3b8; }
+.level.is-over, .unset.is-over { background: rgba(37,99,235,.3) !important; box-shadow: inset 0 0 0 2px #38bdf8, 0 5px 0 var(--wood-dark); }
+.dragging .level.is-empty .slot { border-color: #38bdf8; color: #bae6fd; }
+.put { display: none; margin-left: auto; padding: 2px 10px; border-radius: 6px; background: #2563eb; color: #fff; font-size: 12px; font-weight: 700; }
+.selecting .put { display: inline-block; }
+.selecting #toasts { bottom: 132px; }
+.put:hover { background: #1d4ed8; }
+.book { --h: 210; --s: 40%; position: relative; flex: 0 0 auto; width: 46px; height: var(--bh, 146px); display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 11px 0 9px; border-radius: 4px 4px 2px 2px; color: #fff7ed; cursor: grab; user-select: none; -webkit-user-select: none;
+  background: linear-gradient(90deg, hsl(var(--h) var(--s) 20%) 0%, hsl(var(--h) var(--s) 34%) 20%, hsl(var(--h) var(--s) 29%) 80%, hsl(var(--h) var(--s) 18%) 100%);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.06), 2px 0 4px rgba(0,0,0,.45); transition: transform .15s, box-shadow .15s, opacity .15s; }
+.book::before, .book::after { content: ""; position: absolute; left: 5px; right: 5px; height: 2px; background: rgba(253,230,138,.5); }
+.book::before { top: 5px; } .book::after { bottom: 4px; }
+.book:hover, .book:focus-visible { transform: translateY(-8px); outline: none; box-shadow: 0 0 0 2px #fbbf24, 2px 6px 10px rgba(0,0,0,.5); }
+.book-pos { font-size: 11px; line-height: 1.1; font-weight: 700; color: #fde68a; }
+.book-name { flex: 1; min-height: 0; writing-mode: vertical-rl; font-size: 12px; line-height: 16px; max-width: 32px; font-weight: 600; overflow: hidden; }
+.book-meta { display: none; }
+.is-selected { box-shadow: 0 0 0 3px #38bdf8, 2px 6px 10px rgba(0,0,0,.5) !important; }
+.is-hit { box-shadow: 0 0 0 2px #facc15, 0 0 14px rgba(250,204,21,.55); }
+.is-dim { opacity: .25; }
+.is-saving { opacity: .55; cursor: progress; animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+.view-card .books { flex-direction: column; align-items: stretch; gap: 6px; min-height: 0; padding: 8px 14px 10px; }
+.view-card .book { width: auto; height: auto; flex-direction: row; align-items: baseline; gap: 10px; padding: 8px 12px; border-radius: 6px; background: linear-gradient(90deg, hsl(var(--h) var(--s) 34%) 0 6px, hsl(var(--h) var(--s) 17%) 6px); }
+.view-card .book::before, .view-card .book::after { display: none; }
+.view-card .book:hover { transform: none; }
+.view-card .book-pos { min-width: 1.2em; padding-left: 2px; }
+.view-card .book-body { min-width: 0; flex: 1; }
+.view-card .book-name { writing-mode: horizontal-tb; max-width: none; font-size: 13px; line-height: 1.45; }
+.view-card .book-meta { display: block; font-size: 11.5px; color: #cbd5e1; overflow-wrap: anywhere; }
+.view-shelf .book-body { flex: 1; min-height: 0; display: flex; }
+.ucard { --h: 210; --s: 40%; border-left: 6px solid hsl(var(--h) var(--s) 45%); cursor: grab; user-select: none; -webkit-user-select: none; }
+.ucard:hover { border-color: #fbbf24; }
+.tip { position: fixed; z-index: 60; max-width: 320px; pointer-events: none; }
+dialog::backdrop { background: rgba(2,6,23,.7); }
+@media (max-width: 760px) { .panes { flex-direction: column; } .panes > aside { width: 100%; max-height: 38vh; } .racks { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body class="h-dvh flex flex-col overflow-hidden">
+
+<header class="shrink-0 flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 border-b border-slate-800 bg-slate-950">
+  <h1 class="text-lg font-bold text-slate-50 whitespace-nowrap">🗄️ 棚マップくん</h1>
+  <div id="summary" class="flex flex-wrap gap-2 text-sm" aria-live="polite"></div>
+  <input id="search" type="search" autocomplete="off" aria-label="SKU・商品名・棚番・バーコードで検索" placeholder="SKU・商品名・棚番・バーコードで検索" class="flex-1 min-w-52 max-w-md h-9 px-3 rounded-lg bg-slate-900 border border-slate-700 text-sm placeholder:text-slate-400">
+  <div id="filterSeg" class="seg flex rounded-lg border border-slate-700 overflow-hidden text-sm" role="group" aria-label="表示する棚">
+    <button type="button" data-v="all" class="h-9 px-3">すべて</button>
+    <button type="button" data-v="empty" class="h-9 px-3 border-l border-slate-700">空きのみ</button>
+    <button type="button" data-v="multi" class="h-9 px-3 border-l border-slate-700">複数入りのみ</button>
+  </div>
+  <div id="viewSeg" class="seg flex rounded-lg border border-slate-700 overflow-hidden text-sm" role="group" aria-label="見た目">
+    <button type="button" data-v="shelf" class="h-9 px-3">📚 本棚</button>
+    <button type="button" data-v="card" class="h-9 px-3 border-l border-slate-700">一覧</button>
+  </div>
+  <button id="orderBtn" type="button" class="h-9 px-3 rounded-lg border border-slate-700 text-sm hover:border-amber-500"></button>
+  <button id="addRackBtn" type="button" class="h-9 px-3 rounded-lg border border-amber-700 bg-amber-900 text-amber-100 text-sm font-bold hover:bg-amber-800">＋ 棚を追加</button>
+</header>
+
+<div id="demoBar" hidden class="shrink-0 px-4 py-1.5 text-sm bg-sky-900 text-sky-50">サンプル表示中です。動かしても、本物の商品マスタは変わりません。</div>
+
+<main class="panes flex-1 min-h-0 flex">
+  <aside id="unset" class="unset w-80 shrink-0 flex flex-col min-h-0 border-r border-slate-800 bg-slate-950">
+    <div class="px-4 pt-3 pb-2">
+      <div class="flex items-center gap-2">
+        <h2 class="font-bold text-slate-50">棚番が未設定の商品</h2>
+        <span id="unsetCount" class="ml-auto text-sm text-amber-200 tabular-nums"></span>
+      </div>
+      <p class="mt-1 text-xs text-slate-400">棚へドラッグすると棚番が入ります。ここへ戻すと棚番が空になります。</p>
+      <input id="unsetSearch" type="search" autocomplete="off" aria-label="未設定の中から探す" placeholder="未設定の中から探す" class="mt-2 w-full h-8 px-3 rounded-lg bg-slate-900 border border-slate-700 text-sm placeholder:text-slate-400">
+      <button type="button" id="clearBtn" data-clear-shelf class="put mt-2 !ml-0 w-full py-1.5">選んだ商品の棚番を空にする</button>
+    </div>
+    <div id="unsetList" class="flex-1 min-h-0 overflow-y-auto pl-4 pr-3 pb-16 space-y-2"></div>
+  </aside>
+  <section id="pane" class="flex-1 min-w-0 min-h-0 overflow-y-auto px-5 pb-28" aria-label="棚マップ">
+    <nav id="index" class="sticky top-0 z-20 flex gap-1.5 overflow-x-auto py-2.5 bg-[#020617] border-b border-slate-800" aria-label="エリアへ移動"></nav>
+    <div id="map"></div>
+    <div id="syncBar" hidden class="mt-10 flex flex-wrap items-center gap-3 text-xs text-slate-400"><span id="syncText"></span><button id="fullSyncBtn" type="button" class="h-8 px-3 rounded-lg border border-slate-700 text-slate-200">全件を読み直す</button></div>
+  </section>
+</main>
+
+<div id="selBar" hidden class="fixed z-30 bottom-4 right-5 max-w-xl rounded-xl border border-sky-500 bg-slate-900 shadow-2xl px-4 py-3 text-sm"></div>
+<div id="toasts" class="fixed z-50 bottom-4 left-1/2 -translate-x-1/2 w-[min(560px,calc(100vw-32px))] space-y-2" role="status" aria-live="polite"></div>
+<div id="tip" hidden class="tip rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-xs shadow-xl"></div>
+
+<dialog id="rackDialog" class="m-auto w-[min(440px,calc(100vw-32px))] rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-5">
+  <form id="rackForm" method="dialog">
+    <h2 id="rackTitle" class="text-lg font-bold"></h2>
+    <label class="block mt-4 text-sm font-bold" for="rackKeys">棚番（棚まで）</label>
+    <textarea id="rackKeys" rows="2" class="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm read-only:text-slate-400" placeholder="例：1F-08, 1F-09"></textarea>
+    <p id="rackHint" class="mt-1 text-xs text-slate-400">カンマか改行で区切ると、まとめて追加できます。段（T01など）は書かなくて大丈夫です。</p>
+    <label class="block mt-3 text-sm font-bold" for="rackLevels">段数</label>
+    <input id="rackLevels" type="number" min="1" max="12" class="mt-1 w-24 h-9 rounded-lg bg-slate-950 border border-slate-700 px-3 text-sm">
+    <p id="rackErr" class="mt-3 text-sm text-red-300" role="alert"></p>
+    <div class="mt-4 flex gap-2">
+      <button type="button" id="rackDelete" class="h-9 px-3 rounded-lg border border-red-800 text-red-200 text-sm">この棚を外す</button>
+      <button type="button" id="rackCancel" class="ml-auto h-9 px-4 rounded-lg border border-slate-700 text-sm">やめる</button>
+      <button type="submit" class="h-9 px-4 rounded-lg bg-blue-600 text-white text-sm font-bold">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="gate" class="fixed inset-0 z-40 grid place-items-center bg-slate-950/95 p-5">
+  <div class="w-full max-w-sm text-center">
+    <p class="text-5xl" aria-hidden="true">🗄️</p>
+    <p class="mt-3 text-xl font-bold text-slate-50">棚マップくん</p>
+    <p id="gateMsg" class="mt-2 text-sm text-slate-300">ログインの状態を確認しています…</p>
+    <button id="loginBtn" hidden type="button" class="mt-5 w-full h-11 rounded-lg bg-blue-600 text-white font-bold">Googleでログイン</button>
+    <button id="demoBtn" type="button" class="mt-3 w-full h-11 rounded-lg border border-slate-700 text-slate-200 text-sm">サンプルで見てみる</button>
+    <p id="gateErr" class="mt-3 text-sm text-red-300" role="alert"></p>
+  </div>
+</div>
+
+<script type="module">
+const F = CONFIG.fields;
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const natural = (a, b) => String(a).localeCompare(String(b), "ja", { numeric: true, sensitivity: "base" });
+const fold = v => String(v ?? "").normalize("NFKC").toLowerCase();
+const hash = s => [...String(s)].reduce((h, c) => ((h << 5) + h + c.codePointAt(0)) >>> 0, 5381);
+
+const FLOOR = /^(\d+F|BF|B\d+F)$/;
+const FLOOR_NAMES = { "1F": "地上", BF: "地下" };
+
+function normShelf(raw) {
+  return String(raw ?? "").normalize("NFKC").replace(/[‐‑‒–—―−]/g, "-").replace(/\s+/g, "").toUpperCase();
+}
+
+function parseShelf(raw) {
+  const value = normShelf(raw);
+  if (!value) return null;
+  const t = value.split("-").filter(Boolean);
+  if (!t.length) return { value, area: value, rack: value, level: "", pos: "", hasFloor: false };
+  const f = t.slice(0, 2).findIndex(x => FLOOR.test(x));
+  let areaLen = 1, rackLen = Math.min(2, t.length), hasFloor = false;
+  if (f >= 0 && t.length > f + 1) { areaLen = f + 1; rackLen = f + 2; hasFloor = true; }
+  const single = t.length === 1 && t[0].match(/^([A-Z]+)\d+$/);
+  return {
+    value,
+    area: single ? single[1] : t.slice(0, areaLen).join("-"),
+    rack: t.slice(0, rackLen).join("-"),
+    level: t[rackLen] || "",
+    pos: t.slice(rackLen + 1).join("-"),
+    hasFloor
+  };
+}
+
+const levelNo = level => { const m = String(level).match(/^T?(\d+)$/); return m ? Number(m[1]) : null; };
+const levelLabel = level => !level ? "段の指定なし" : levelNo(level) !== null ? `${levelNo(level)}段目` : level;
+const levelKeyOf = (rack, level) => level ? `${rack}-${level}` : rack;
+const levelName = (n, tStyle) => tStyle ? `T${String(n).padStart(2, "0")}` : String(n);
+
+function shelfForDrop(rack, level, occupants) {
+  const key = levelKeyOf(rack, level);
+  if (!level) return () => key;
+  const nums = occupants.map(c => c.place.pos).filter(p => /^\d+$/.test(p)).map(Number);
+  const numbered = occupants.length ? nums.length > 0 : /^T\d+$/.test(level);
+  let next = nums.length ? Math.max(...nums) : 0;
+  return () => numbered ? `${key}-${++next}` : key;
+}
+
+const pref = {
+  get(k, d) { try { return localStorage.getItem("tanamap_" + k) || d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("tanamap_" + k, v); } catch { return; } }
+};
+
+const state = {
+  docs: new Map(), stores: [], racks: {}, loaded: false,
+  cards: new Map(), rackMap: new Map(), saving: new Set(), selected: new Set(),
+  drag: null, pendingRender: false, query: "", unsetQuery: "",
+  filter: "all", view: pref.get("view", "shelf"), order: pref.get("order", "top")
+};
+let backend = null;
+
+const shelfOf = d => normShelf(d[F.shelf] || d[F.legacyShelf]);
+const compShelfOf = c => normShelf(c.shelfNumber || c.shelf_number);
+const itemKey = (barcode, fallback) => { const b = String(barcode ?? "").trim(); return b ? "b:" + b : fallback; };
+const compKey = c => itemKey(c.barcode, "c:" + String(c.productName || "").trim());
+
+function buildCards() {
+  const cards = new Map();
+  const placed = new Set();
+  const take = (item, shelf, init) => {
+    const key = item + "|" + shelf;
+    if (!cards.has(key)) cards.set(key, { key, item, shelf, place: parseShelf(shelf), docs: [], comps: [], ...init });
+    return cards.get(key);
+  };
+  const sets = [];
+  state.docs.forEach((d, id) => {
+    if (d[F.isSet]) { sets.push([id, d]); return; }
+    const item = itemKey(d[F.barcode], "d:" + id), shelf = shelfOf(d);
+    if (shelf) placed.add(item);
+    const card = take(item, shelf, { name: d[F.name] || d.product_name || d[F.sku] || id, barcode: String(d[F.barcode] ?? "").trim(), store: d[F.store] || "" });
+    card.docs.push({ id, sku: d[F.sku] || id, name: d[F.name] || "" });
+    if (!card.store && d[F.store]) card.store = d[F.store];
+  });
+  sets.forEach(([id, d]) => (d[F.components] || []).forEach(c => {
+    const item = compKey(c), shelf = compShelfOf(c);
+    if (!shelf && placed.has(item)) return;
+    const card = take(item, shelf, { name: c.productName || c.barcode || "（商品名なし）", barcode: String(c.barcode ?? "").trim(), store: d[F.store] || "" });
+    if (!card.comps.some(x => x.setId === id)) card.comps.push({ setId: id, setName: d[F.name] || id });
+  }));
+  cards.forEach(c => {
+    c.skus = c.docs.length ? c.docs.map(x => x.sku) : [];
+    c.hay = fold([c.name, c.barcode, c.shelf, c.store, ...c.docs.flatMap(x => [x.sku, x.name]), ...c.comps.map(x => x.setId)].join(" "));
+  });
+  state.cards = cards;
+}
+
+const storeOfArea = area => state.stores.find(s => s.code && (area === s.code || area.startsWith(s.code + "-")));
+const areaRank = area => { const s = storeOfArea(area); return s && s.pickOrder !== "" ? s.pickOrder : 50; };
+
+function areaTitle(area) {
+  const s = storeOfArea(area);
+  const last = area.split("-").pop();
+  const floor = FLOOR.test(last) ? (FLOOR_NAMES[last] || last) : "";
+  if (s) return s.name + (floor ? `（${floor}）` : "");
+  return floor && area === last ? floor : `${area} エリア`;
+}
+
+function normStore(s) {
+  const order = String(s.pickOrder ?? "").normalize("NFKC").trim();
+  return {
+    name: String(s.name || "").trim(),
+    code: normShelf(s.code),
+    floor: s.floor === "地下" ? "BF" : "1F",
+    shelves: String(s.shelves || "").normalize("NFKC").split(/[,、\s]+/).filter(Boolean).map(x => /^\d+$/.test(x) ? String(Number(x)).padStart(2, "0") : x.toUpperCase()),
+    pickOrder: /^\d+$/.test(order) ? Number(order) : s.pickLast ? 99 : ""
+  };
+}
+
+function buildRacks() {
+  const racks = new Map();
+  const ensure = key => {
+    if (!racks.has(key)) {
+      const p = parseShelf(key);
+      racks.set(key, { key, area: p.area, hasFloor: p.hasFloor, levels: new Map(), declared: null, count: 0 });
+    }
+    return racks.get(key);
+  };
+  state.stores.forEach(s => { if (s.code) s.shelves.forEach(x => { ensure(`${s.code}-${s.floor}-${x}`).fromStore = true; }); });
+  Object.entries(state.racks).forEach(([k, v]) => { const r = ensure(normShelf(k)); r.declared = Number(v && v.levels) || CONFIG.defaultLevels; r.rawKey = k; });
+  state.cards.forEach(c => {
+    if (!c.place) return;
+    const r = ensure(c.place.rack);
+    if (!r.levels.has(c.place.level)) r.levels.set(c.place.level, []);
+    r.levels.get(c.place.level).push(c);
+    r.count++;
+  });
+  racks.forEach(r => {
+    const names = [...r.levels.keys()].filter(Boolean);
+    const tStyle = names.length ? names.some(n => /^T\d+$/.test(n)) : r.hasFloor;
+    r.levelCount = r.declared ?? (r.hasFloor ? CONFIG.defaultLevels : 0);
+    const have = new Set(names.map(levelNo));
+    for (let n = 1; n <= r.levelCount; n++) if (!have.has(n)) r.levels.set(levelName(n, tStyle), []);
+    if (!r.levels.size) r.levels.set("", []);
+    r.levels.forEach(list => list.sort((a, b) => natural(a.place.pos || "0", b.place.pos || "0") || natural(a.name, b.name)));
+    r.rows = [...r.levels.entries()].map(([level, cards]) => ({ level, cards, key: levelKeyOf(r.key, level) }))
+      .sort((a, b) => (a.level ? 1 : 0) - (b.level ? 1 : 0) || natural(a.level, b.level) * (state.order === "top" ? 1 : -1));
+  });
+  state.rackMap = racks;
+}
+
+const terms = q => fold(q).split(/\s+/).filter(Boolean);
+const hit = (hay, ts) => ts.every(t => hay.includes(t));
+
+function hueStyle(c) {
+  return `--h:${hash(c.store || String(c.name).split(/[\s　（(]/)[0]) % 360}`;
+}
+
+function metaText(c) {
+  const skus = c.skus.length > 2 ? `${c.skus.slice(0, 2).join("、")} ほか${c.skus.length - 2}件` : c.skus.join("、");
+  return skus || `セット品 ${c.comps.map(x => x.setId).join("、")} の中身`;
+}
+
+const cardAttrs = c => `data-card="${esc(c.key)}" draggable="${!state.saving.has(c.key)}" tabindex="0" role="button" aria-pressed="${state.selected.has(c.key)}"`;
+const cardClass = c => `${state.saving.has(c.key) ? " is-saving" : ""}${state.selected.has(c.key) ? " is-selected" : ""}`;
+
+function bookHtml(c, ts) {
+  const mark = ts.length ? (hit(c.hay, ts) ? " is-hit" : " is-dim") : "";
+  return `<div class="book${cardClass(c)}${mark}" ${cardAttrs(c)} style="${hueStyle(c)};--bh:${144 + hash(c.item) % 20}px" aria-label="${esc(`${c.name} 棚番 ${c.shelf}`)}">
+    <span class="book-pos">${esc(c.place.pos || "・")}</span>
+    <div class="book-body"><div class="book-name">${esc(c.name)}</div><div class="book-meta">${esc(metaText(c))}</div></div></div>`;
+}
+
+function levelHtml(rack, row, ts) {
+  const empty = !row.cards.length;
+  return `<div class="level${empty ? " is-empty" : ""}" data-rack="${esc(rack.key)}" data-level="${esc(row.level)}">
+    <div class="level-head"><b>${esc(row.key)}</b><span class="text-stone-400">${esc(levelLabel(row.level))}</span>
+      ${empty ? "" : `<span class="rounded-full border border-stone-600 px-2 tabular-nums">${row.cards.length}件</span>`}
+      <button type="button" class="put" data-put>ここへ入れる</button></div>
+    ${empty ? '<div class="slot">空き</div>' : `<div class="books" data-scroll="${esc(row.key)}">${row.cards.map(c => bookHtml(c, ts)).join("")}</div>`}
+  </div>`;
+}
+
+function rackHtml(rack, rows, ts) {
+  return `<article class="rack" aria-label="棚 ${esc(rack.key)}">
+    <div class="flex items-center gap-2 px-3.5 pt-3 pb-1">
+      <h3 class="font-bold text-amber-100">${esc(rack.key)}</h3>
+      <span class="ml-auto text-xs text-stone-300 bg-[#292018] border border-[#44342a] rounded-full px-2.5 py-0.5 tabular-nums">${rack.count ? rack.count + "件" : "空き"}</span>
+      <button type="button" class="rack-edit text-xs text-stone-300 border border-stone-700 rounded-md px-2 py-0.5" data-edit-rack="${esc(rack.key)}">段数</button>
+    </div>${rows.map(r => levelHtml(rack, r, ts)).join("")}</article>`;
+}
+
+function visibleRows(rack, ts) {
+  if (ts.length && !hit(fold(rack.key), ts) && !rack.rows.some(r => hit(fold(r.key), ts) || r.cards.some(c => hit(c.hay, ts)))) return [];
+  if (state.filter === "empty") return rack.rows.filter(r => !r.cards.length);
+  if (state.filter === "multi") return rack.rows.filter(r => r.cards.length > 1);
+  return rack.rows;
+}
+
+function renderMap() {
+  const ts = terms(state.query);
+  const areas = new Map();
+  state.rackMap.forEach(r => {
+    const rows = visibleRows(r, ts);
+    if (!rows.length) return;
+    if (!areas.has(r.area)) areas.set(r.area, []);
+    areas.get(r.area).push([r, rows]);
+  });
+  const list = [...areas.entries()].sort((a, b) => areaRank(a[0]) - areaRank(b[0]) || natural(a[0], b[0]));
+  $("index").innerHTML = list.map(([a]) => `<button type="button" data-jump="${esc(a)}" class="shrink-0 min-w-11 h-10 px-3 rounded-t-lg rounded-b border border-slate-700 bg-slate-900 font-bold hover:border-amber-500 hover:text-amber-200">${esc(a)}</button>`).join("");
+  const scrolls = new Map([...document.querySelectorAll("[data-scroll]")].map(e => [e.dataset.scroll, e.scrollLeft]));
+  const top = $("pane").scrollTop;
+  $("map").innerHTML = list.map(([area, racks]) => {
+    racks.sort((a, b) => natural(a[0].key, b[0].key));
+    const count = racks.reduce((n, [r]) => n + r.count, 0);
+    const free = racks.reduce((n, [r]) => n + r.rows.filter(x => !x.cards.length).length, 0);
+    return `<section class="mt-7 scroll-mt-20" data-area="${esc(area)}">
+      <div class="flex items-center gap-3.5 pb-2.5 mb-4 border-b-2 border-amber-500/25">
+        <span class="grid place-items-center min-w-13 h-13 px-2.5 rounded-lg text-2xl font-extrabold text-stone-900 bg-linear-to-br from-amber-400 to-amber-600 shadow-[0_4px_0_#92400e]">${esc(area)}</span>
+        <h2 class="text-lg font-bold text-slate-50">${esc(areaTitle(area))}</h2>
+        <span class="text-sm text-slate-400 tabular-nums">${racks.length}棚・${count}件・空き${free}段</span>
+      </div><div class="racks">${racks.map(([r, rows]) => rackHtml(r, rows, ts)).join("")}</div></section>`;
+  }).join("") || `<p class="mt-10 py-10 text-center text-slate-300 border border-dashed border-slate-700 rounded-xl">${!state.loaded ? "商品マスタを読み込んでいます…" : ts.length || state.filter !== "all" ? "条件に合う棚はありません。検索や表示の切り替えを変えてください。" : "棚がまだありません。「＋ 棚を追加」から登録してください。"}</p>`;
+  document.querySelectorAll("[data-scroll]").forEach(e => { const x = scrolls.get(e.dataset.scroll); if (x) e.scrollLeft = x; });
+  $("pane").scrollTop = top;
+}
+
+function renderUnset() {
+  const ts = [...terms(state.query), ...terms(state.unsetQuery)];
+  const all = [...state.cards.values()].filter(c => !c.place);
+  const list = all.filter(c => hit(c.hay, ts)).sort((a, b) => natural(a.name, b.name));
+  const others = new Map();
+  state.cards.forEach(c => { if (c.place && c.barcode && !others.has(c.item)) others.set(c.item, c.shelf); });
+  $("unsetCount").textContent = list.length === all.length ? `${all.length}件` : `${list.length} / ${all.length}件`;
+  $("unsetList").innerHTML = list.map(c => {
+    const same = others.get(c.item);
+    return `<div class="ucard rounded-lg bg-slate-900 border border-slate-700 px-3 py-2${cardClass(c)}" ${cardAttrs(c)} style="${hueStyle(c)}">
+      <div class="text-sm font-semibold leading-snug">${esc(c.name)}</div>
+      <div class="mt-0.5 text-xs text-slate-400 break-all">${esc(metaText(c))}</div>
+      ${same ? `<button type="button" data-same="${esc(same)}" class="mt-1.5 text-xs rounded-md border border-amber-700 text-amber-200 px-2 py-0.5">同じ商品がある ${esc(same)} へ入れる</button>` : ""}</div>`;
+  }).join("") || `<p class="py-8 text-center text-sm text-slate-400">${!state.loaded ? "読み込み中…" : all.length ? "見つかりませんでした。" : "未設定の商品はありません。"}</p>`;
+}
+
+function renderSummary() {
+  const total = state.cards.size, unset = [...state.cards.values()].filter(c => !c.place).length;
+  const badge = (label, n, cls) => `<span class="rounded-full border px-3 py-0.5 tabular-nums ${cls}">${label} <b>${n}</b></span>`;
+  $("summary").innerHTML = badge("全商品", total, "border-slate-700") + badge("配置済み", total - unset, "border-emerald-700 text-emerald-200") + badge("未設定", unset, unset ? "border-amber-600 text-amber-200" : "border-slate-700");
+}
+
+function renderSelection() {
+  state.selected.forEach(k => { if (!state.cards.has(k)) state.selected.delete(k); });
+  const list = [...state.selected].map(k => state.cards.get(k));
+  document.body.classList.toggle("selecting", list.length > 0);
+  document.querySelectorAll("[data-card]").forEach(e => {
+    const on = state.selected.has(e.dataset.card);
+    e.classList.toggle("is-selected", on);
+    e.setAttribute("aria-pressed", on);
+  });
+  $("selBar").hidden = !list.length;
+  $("clearBtn").hidden = !list.some(c => c.place);
+  if (!list.length) return;
+  const c = list[0];
+  const detail = list.length > 1 ? `<b>${list.length}件を選択中</b>` : `<b>${esc(c.name)}</b><div class="mt-1 text-xs text-slate-300 break-all">SKU：${esc(c.skus.join("、") || "（セット品の中身のみ）")}<br>バーコード：${esc(c.barcode || "なし")}　棚番：${esc(c.shelf || "未設定")}${c.comps.length ? `<br>セット品：${esc(c.comps.map(x => x.setId).join("、"))}` : ""}</div>`;
+  $("selBar").innerHTML = `${detail}<div class="mt-2 flex flex-wrap items-center gap-2"><span class="text-sky-200">入れたい段の「ここへ入れる」を押してください</span><button type="button" data-unselect class="ml-auto h-8 px-3 rounded-lg border border-slate-600">選択をやめる</button></div>`;
+}
+
+function renderSegs() {
+  for (const [id, v] of [["filterSeg", state.filter], ["viewSeg", state.view]]) $(id).querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === v));
+  $("orderBtn").textContent = state.order === "top" ? "段：1段目が上" : "段：1段目が下";
+  $("pane").classList.toggle("view-card", state.view === "card");
+  $("pane").classList.toggle("view-shelf", state.view === "shelf");
+}
+
+function render() {
+  if (state.drag) { state.pendingRender = true; return; }
+  state.pendingRender = false;
+  $("tip").hidden = true;
+  buildCards(); buildRacks();
+  renderSummary(); renderUnset(); renderMap(); renderSegs(); renderSelection();
+}
+
+let frame = 0;
+function scheduleRender() { cancelAnimationFrame(frame); frame = requestAnimationFrame(render); }
+
+function toast(message, { undo, error } = {}) {
+  const el = document.createElement("div");
+  el.className = `flex items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-2xl ${error ? "bg-red-950 border-red-600 text-red-50" : "bg-slate-800 border-slate-600 text-slate-50"}`;
+  el.innerHTML = `<span class="flex-1 min-w-0 break-words">${esc(message)}</span>${undo ? '<button type="button" class="shrink-0 h-8 px-3 rounded-lg bg-amber-400 text-stone-900 font-bold">元に戻す</button>' : ""}`;
+  const close = () => el.remove();
+  if (undo) el.querySelector("button").onclick = () => { close(); undo(); };
+  $("toasts").append(el);
+  while ($("toasts").children.length > 3) $("toasts").firstChild.remove();
+  setTimeout(close, CONFIG.toastMs);
+}
+
+function changesFor(card, next) {
+  return [
+    ...card.docs.map(d => ({ type: "doc", id: d.id, from: String(state.docs.get(d.id)[F.shelf] || state.docs.get(d.id)[F.legacyShelf] || ""), to: next })),
+    ...card.comps.map(c => ({ type: "comp", id: c.setId, item: card.item, from: card.shelf, to: next }))
+  ];
+}
+
+function patchDoc(data, changes) {
+  const patch = {};
+  for (const ch of changes) {
+    if (ch.type === "doc") {
+      if (shelfOf(data) !== normShelf(ch.from)) throw new Error("ほかの端末で棚番が変わっていたため、中止しました。画面の表示を確認して、もう一度お試しください。");
+      patch[F.shelf] = ch.to;
+      if (F.legacyShelf in data) patch[F.legacyShelf] = ch.to;
+    } else {
+      if (!(data[F.components] || []).some(c => compKey(c) === ch.item && compShelfOf(c) === normShelf(ch.from))) throw new Error("セット品の内容が変わっていたため、中止しました。画面の一番下の「全件を読み直す」を押してから、もう一度お試しください。");
+      patch[F.components] = (patch[F.components] || data[F.components] || []).map(c => compKey(c) === ch.item && compShelfOf(c) === normShelf(ch.from) ? { ...c, shelfNumber: ch.to, ...("shelf_number" in c ? { shelf_number: ch.to } : {}) } : c);
+    }
+  }
+  return patch;
+}
+
+function groupById(changes) {
+  const m = new Map();
+  changes.forEach(c => { if (!m.has(c.id)) m.set(c.id, []); m.get(c.id).push(c); });
+  return m;
+}
+
+async function commit(changes, busyKeys, message, undoable) {
+  const before = new Map();
+  const locks = new Set(busyKeys);
+  try {
+    groupById(changes).forEach((list, id) => {
+      const cur = state.docs.get(id);
+      if (!cur) throw new Error("商品マスタから削除された商品が含まれています。");
+      const next = { ...cur, ...patchDoc(cur, list) };
+      before.set(id, [cur, next]);
+    });
+    before.forEach(([, next], id) => state.docs.set(id, next));
+    locks.forEach(k => state.saving.add(k));
+    render();
+    await backend.apply(changes);
+    toast(message, undoable ? { undo: () => undo(changes) } : {});
+  } catch (e) {
+    before.forEach(([prev, next], id) => { if (state.docs.get(id) === next) state.docs.set(id, prev); });
+    toast("棚番を更新できませんでした。" + errorText(e), { error: true });
+  } finally {
+    locks.forEach(k => state.saving.delete(k));
+    render();
+  }
+}
+
+function undo(changes) {
+  const back = changes.map(c => ({ ...c, from: c.to, to: c.from }));
+  const keys = back.map(c => `${c.type === "comp" ? c.item : itemKey(state.docs.get(c.id)?.[F.barcode], "d:" + c.id)}|${normShelf(c.to)}`);
+  return commit(back, keys, "元の棚番に戻しました", false);
+}
+
+function moveCards(keys, rack, level) {
+  const cards = keys.map(k => state.cards.get(k)).filter(c => c && !state.saving.has(c.key) && !(c.place && c.place.rack === rack && c.place.level === level));
+  const target = state.rackMap.get(rack);
+  if (!cards.length || !target) { if (keys.length) toast("もうその棚に入っています"); return; }
+  const next = shelfForDrop(rack, level, target.levels.get(level) || []);
+  assign(cards.map(c => [c, next()]));
+}
+
+function clearCards(keys) {
+  const cards = keys.map(k => state.cards.get(k)).filter(c => c && c.place && !state.saving.has(c.key));
+  if (cards.length) assign(cards.map(c => [c, ""]));
+}
+
+function assign(pairs) {
+  const changes = pairs.flatMap(([c, to]) => changesFor(c, to));
+  const keys = pairs.map(([c, to]) => c.item + "|" + normShelf(to));
+  const [first, to] = pairs[0];
+  const place = to ? parseShelf(to) : null;
+  const store = place && storeOfArea(place.area);
+  const mismatch = store && pairs.some(([c]) => c.store && c.store !== store.name) ? "（商品マスタのストア名は変わっていません）" : "";
+  const extra = pairs.length === 1 && first.docs.length > 1 ? `（同じバーコードの${first.docs.length} SKUをまとめて）` : "";
+  const what = pairs.length > 1 ? `${pairs.length}件` : `「${first.name}」`;
+  const dest = !to ? "未設定に戻しました" : pairs.length > 1 ? `を「${levelKeyOf(place.rack, place.level)}」へ移動しました` : `を「${to}」へ移動しました`;
+  state.selected.clear();
+  commit(changes, keys, `${what}${!to ? "を" : ""}${dest}${extra}${mismatch}`, true);
+}
+
+function errorText(e) {
+  if (e && e.code === "permission-denied") return "権限がありません。社内のGoogleアカウントでログインしているか確認してください。";
+  if (!navigator.onLine || (e && e.code === "unavailable")) return "インターネットにつながっていません。接続を確認して、もう一度お試しください。";
+  return (e && e.message) || "";
+}
+
+function toggleSelect(key) {
+  if (state.saving.has(key)) return;
+  state.selected.has(key) ? state.selected.delete(key) : state.selected.add(key);
+  renderSelection();
+}
+
+document.addEventListener("click", e => {
+  const t = e.target;
+  const same = t.closest("[data-same]");
+  if (same) { const c = state.cards.get(same.closest("[data-card]").dataset.card); if (c && !state.saving.has(c.key)) assign([[c, same.dataset.same]]); return; }
+  const put = t.closest("[data-put]");
+  if (put) { const l = put.closest(".level"); moveCards([...state.selected], l.dataset.rack, l.dataset.level); return; }
+  if (t.closest("[data-clear-shelf]")) { clearCards([...state.selected]); return; }
+  if (t.closest("[data-unselect]")) { state.selected.clear(); renderSelection(); return; }
+  const jump = t.closest("[data-jump]");
+  if (jump) { jumpTo(jump.dataset.jump); return; }
+  const edit = t.closest("[data-edit-rack]");
+  if (edit) { openRackDialog(edit.dataset.editRack); return; }
+  const card = t.closest("[data-card]");
+  if (card) toggleSelect(card.dataset.card);
+});
+
+document.addEventListener("keydown", e => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-card]")) { e.preventDefault(); toggleSelect(e.target.dataset.card); }
+  if (e.key === "Escape" && state.selected.size && !$("rackDialog").open) { state.selected.clear(); renderSelection(); }
+});
+
+function jumpTo(area) {
+  [...document.querySelectorAll("[data-area]")].find(s => s.dataset.area === area)?.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+let overEl = null, jumpTimer = 0, jumpArea = "";
+function setOver(el) {
+  if (overEl === el) return;
+  overEl?.classList.remove("is-over");
+  overEl = el;
+  overEl?.classList.add("is-over");
+}
+function endDrag() {
+  setOver(null);
+  clearTimeout(jumpTimer); jumpArea = "";
+  document.body.classList.remove("dragging");
+  state.drag = null;
+  if (state.pendingRender) render();
+}
+
+document.addEventListener("dragstart", e => {
+  const el = e.target.closest?.("[data-card]");
+  if (!el || state.saving.has(el.dataset.card)) { if (el) e.preventDefault(); return; }
+  const key = el.dataset.card;
+  state.drag = state.selected.has(key) ? [...state.selected] : [key];
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", state.drag.map(k => state.cards.get(k)?.name).join("\n"));
+  $("tip").hidden = true;
+  requestAnimationFrame(() => { if (state.drag) document.body.classList.add("dragging"); });
+});
+document.addEventListener("dragover", e => {
+  if (!state.drag) return;
+  const jump = e.target.closest?.("[data-jump]");
+  if ((jump?.dataset.jump || "") !== jumpArea) {
+    clearTimeout(jumpTimer);
+    jumpArea = jump?.dataset.jump || "";
+    if (jump) jumpTimer = setTimeout(() => jumpTo(jumpArea), 400);
+  }
+  const zone = e.target.closest?.(".level, .unset");
+  setOver(zone || null);
+  if (zone) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }
+});
+document.addEventListener("drop", e => {
+  if (!state.drag) return;
+  const zone = e.target.closest?.(".level, .unset");
+  const keys = state.drag;
+  if (zone) e.preventDefault();
+  endDrag();
+  if (!zone) return;
+  zone.classList.contains("unset") ? clearCards(keys) : moveCards(keys, zone.dataset.rack, zone.dataset.level);
+});
+document.addEventListener("dragend", endDrag);
+
+document.addEventListener("mouseover", e => {
+  const el = state.drag || state.view !== "shelf" ? null : e.target.closest?.(".book");
+  const c = el && state.cards.get(el.dataset.card);
+  $("tip").hidden = !c;
+  if (!c) return;
+  $("tip").innerHTML = `<div class="text-sm font-bold">${esc(c.name)}</div><div class="mt-1 text-slate-300 break-all">${esc(metaText(c))}<br>棚番：${esc(c.shelf)}${c.store ? `<br>ストア：${esc(c.store)}` : ""}</div>`;
+  const r = el.getBoundingClientRect(), w = $("tip").offsetWidth, h = $("tip").offsetHeight;
+  $("tip").style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left)) + "px";
+  $("tip").style.top = (r.top - h - 14 > 8 ? r.top - h - 14 : r.bottom + 8) + "px";
+});
+$("pane").addEventListener("scroll", () => { $("tip").hidden = true; });
+
+$("search").oninput = e => { state.query = e.target.value; scheduleRender(); };
+$("unsetSearch").oninput = e => { state.unsetQuery = e.target.value; scheduleRender(); };
+$("filterSeg").onclick = e => { const b = e.target.closest("button"); if (b) { state.filter = b.dataset.v; render(); } };
+$("viewSeg").onclick = e => { const b = e.target.closest("button"); if (b) { state.view = b.dataset.v; pref.set("view", state.view); render(); } };
+$("orderBtn").onclick = () => { state.order = state.order === "top" ? "bottom" : "top"; pref.set("order", state.order); render(); };
+
+let editingRack = null;
+function openRackDialog(key) {
+  editingRack = key || null;
+  const rack = key && state.rackMap.get(key);
+  $("rackTitle").textContent = rack ? `${key} の段数` : "棚を追加";
+  $("rackKeys").value = key || "";
+  $("rackKeys").readOnly = !!rack;
+  $("rackHint").hidden = !!rack;
+  $("rackLevels").value = rack ? rack.levelCount || Math.max(1, rack.rows.length) : CONFIG.defaultLevels;
+  $("rackDelete").hidden = !(rack && rack.rawKey && !rack.count && !rack.fromStore);
+  $("rackErr").textContent = "";
+  $("rackDialog").showModal();
+}
+$("addRackBtn").onclick = () => openRackDialog();
+$("rackCancel").onclick = () => $("rackDialog").close();
+$("rackDelete").onclick = async () => {
+  try { await backend.saveRacks({ [state.rackMap.get(editingRack).rawKey]: null }); $("rackDialog").close(); toast(`棚「${editingRack}」を外しました`); }
+  catch (e) { $("rackErr").textContent = "外せませんでした。" + errorText(e); }
+};
+$("rackForm").onsubmit = async e => {
+  e.preventDefault();
+  const keys = [...new Set($("rackKeys").value.split(/[,、，\n]+/).map(normShelf).filter(Boolean))];
+  const levels = Number($("rackLevels").value);
+  const bad = keys.filter(k => { const p = parseShelf(k); return p.rack !== k || (!p.hasFloor && FLOOR.test(k.split("-").pop())); });
+  if (!keys.length) { $("rackErr").textContent = "棚番を入れてください。"; return; }
+  if (bad.length) { $("rackErr").textContent = `棚までの番号にしてください（例：1F-08、RS-BF-03）：${bad.join("、")}`; return; }
+  if (!Number.isInteger(levels) || levels < 1 || levels > 12) { $("rackErr").textContent = "段数は1〜12で入れてください。"; return; }
+  try {
+    await backend.saveRacks(Object.fromEntries(keys.map(k => [state.rackMap.get(k)?.rawKey || k, { levels }])));
+    $("rackDialog").close();
+    toast(editingRack ? `「${editingRack}」を${levels}段にしました` : `棚を${keys.length}つ追加しました`);
+  } catch (err) { $("rackErr").textContent = "保存できませんでした。" + errorText(err); }
+};
+
+const cacheFields = [...Object.values(F).filter(k => k !== F.updatedAt), "product_name"];
+const slim = d => Object.fromEntries(cacheFields.filter(k => d[k] !== undefined).map(k => [k, d[k]]));
+
+function cacheDb(mode, run) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("tanamap", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("kv");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction("kv", mode), req = run(tx.objectStore("kv"));
+      tx.oncomplete = () => { db.close(); resolve(req.result); };
+      tx.onabort = tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+  });
+}
+const readCache = () => cacheDb("readonly", s => s.get("master")).catch(() => null);
+const writeCache = v => cacheDb("readwrite", s => s.put(v, "master")).catch(() => null);
+
+async function firebaseBackend() {
+  const base = `https://www.gstatic.com/firebasejs/${CONFIG.firebaseVersion}/firebase-`;
+  const [{ initializeApp }, fs, au] = await Promise.all([import(base + "app.js"), import(base + "firestore.js"), import(base + "auth.js")]);
+  const app = initializeApp(CONFIG.firebaseConfig);
+  const db = fs.getFirestore(app), auth = au.getAuth(app);
+  const ref = id => fs.doc(db, CONFIG.collection, id);
+  const col = fs.collection(db, CONFIG.collection);
+  const overlap = CONFIG.overlapMinutes * 60000;
+  let unsubs = [], unsubMaster = null, run = 0, syncedAt = 0, fullAt = 0, saveTimer = 0;
+
+  function persist() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      if (state.saving.size) { persist(); return; }
+      if (fullAt) writeCache({ docs: [...state.docs], syncedAt, fullAt });
+    }, 600);
+  }
+
+  function showSync() {
+    $("syncBar").hidden = !fullAt;
+    $("syncText").textContent = `この端末に保存した商品マスタに、変更分だけを足して表示しています（全件を読んだ日時：${new Date(fullAt).toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" })}）`;
+  }
+
+  function listenChanges(id, onError) {
+    return new Promise(resolve => {
+      unsubMaster?.();
+      const since = new Date(syncedAt - overlap);
+      unsubMaster = fs.onSnapshot(fs.query(col, fs.where(F.updatedAt, ">", since)), snap => {
+        if (id !== run) return;
+        snap.docChanges().forEach(c => c.type === "removed" ? state.docs.delete(c.doc.id) : state.docs.set(c.doc.id, slim(c.doc.data())));
+        if (!snap.metadata.fromCache) { syncedAt = Date.now(); persist(); resolve(); }
+        scheduleRender();
+      }, onError);
+    });
+  }
+
+  async function loadAll(id) {
+    const startedAt = Date.now();
+    const snap = await fs.getDocsFromServer(col);
+    if (id !== run) return;
+    state.docs = new Map(snap.docs.map(d => [d.id, slim(d.data())]));
+    syncedAt = fullAt = startedAt;
+    state.loaded = true;
+    persist(); showSync(); scheduleRender();
+  }
+
+  async function sync(onError, forceFull) {
+    const id = ++run;
+    try {
+      const cache = forceFull ? null : await readCache();
+      if (id !== run) return;
+      const usable = cache && cache.docs.length && Date.now() - cache.fullAt < CONFIG.fullSyncDays * 86400000 && cache.syncedAt <= Date.now() + 60000;
+      if (!usable) { await loadAll(id); if (id === run) await listenChanges(id, onError); return; }
+      state.docs = new Map(cache.docs);
+      ({ syncedAt, fullAt } = cache);
+      state.loaded = true;
+      showSync(); scheduleRender();
+      await listenChanges(id, onError);
+      const count = (await fs.getCountFromServer(col)).data().count;
+      if (id === run && count !== state.docs.size) { await loadAll(id); if (id === run) await listenChanges(id, onError); }
+    } catch (e) { if (id === run) onError(e); }
+  }
+
+  return {
+    persist,
+    onUser: cb => au.onAuthStateChanged(auth, cb),
+    login() { const p = new au.GoogleAuthProvider(); p.setCustomParameters({ prompt: "select_account" }); return au.signInWithPopup(auth, p); },
+    stop() { run++; clearTimeout(saveTimer); unsubMaster?.(); unsubMaster = null; unsubs.forEach(f => f()); unsubs = []; $("syncBar").hidden = true; },
+    reload: onError => sync(onError, true),
+    start(onError) {
+      this.stop();
+      fs.getDoc(fs.doc(db, ...CONFIG.storeSettingDoc)).then(d => { state.stores = ((d.exists() && d.data().stores) || []).map(normStore); scheduleRender(); }).catch(onError);
+      unsubs.push(fs.onSnapshot(fs.doc(db, ...CONFIG.rackSettingDoc), d => { state.racks = (d.exists() && d.data().racks) || {}; scheduleRender(); }, onError));
+      sync(onError);
+    },
+    apply(changes) {
+      const groups = [...groupById(changes)];
+      return fs.runTransaction(db, async tx => {
+        const snaps = await Promise.all(groups.map(([id]) => tx.get(ref(id))));
+        const patches = snaps.map((s, i) => {
+          if (!s.exists()) throw new Error("商品マスタから削除された商品が含まれています。");
+          return patchDoc(s.data(), groups[i][1]);
+        });
+        patches.forEach((p, i) => tx.update(ref(groups[i][0]), { ...p, [F.updatedAt]: fs.serverTimestamp() }));
+      });
+    },
+    saveRacks(map) {
+      const racks = Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v || fs.deleteField()]));
+      return fs.setDoc(fs.doc(db, ...CONFIG.rackSettingDoc), { racks, updatedAt: fs.serverTimestamp() }, { merge: true });
+    }
+  };
+}
+
+function demoBackend() {
+  const wait = () => new Promise(r => setTimeout(r, 450));
+  const rows = [
+    ["SMP-001", "保温ボトル 500ml ホワイト", "4900000000011", "1F-01-T01-1"], ["SMP-002", "保温ボトル 500ml ブラック", "4900000000012", "1F-01-T01-2"],
+    ["SMP-003", "保温ボトル 750ml ネイビー", "4900000000013", "1F-01-T01-3"], ["SMP-003-2P", "保温ボトル 750ml ネイビー 2個セット", "4900000000013", "1F-01-T01-3"],
+    ["SMP-004", "シリコン折りたたみカップ", "4900000000014", "1F-01-T02-1"], ["SMP-005", "ランチバッグ 保冷タイプ", "4900000000015", "1F-01-T02-2"],
+    ["SMP-006", "木製コースター 4枚入り", "4900000000016", "1F-02-T01-1"], ["SMP-007", "竹ぐし 200本入り", "4900000000017", "1F-02-T03-1"],
+    ["SMP-008", "キッチンクロス ブルー", "4900000000018", "1F-02-T03-2"], ["SMP-009", "キッチンクロス グレー", "4900000000019", "1F-02-T03-3"], ["SMP-010", "計量スプーンセット", "4900000000020", "1F-02-T03-4"],
+    ["AB-101", "コットントート M", "4900000000031", "AB-BF-01-T01-1", "サンプルA店"], ["AB-102", "コットントート L", "4900000000032", "AB-BF-01-T01-2", "サンプルA店"], ["AB-103", "キャンバスポーチ", "4900000000033", "AB-BF-01", "サンプルA店"],
+    ["OLD-1", "延長コード 3m", "4900000000041", "B-1-1"], ["OLD-2", "単3電池 20本", "4900000000042", "B-1-2"], ["OLD-3", "結束バンド 100本", "4900000000043", "B-2"],
+    ["NEW-001", "ステンレスタンブラー 350ml", "4900000000051", ""], ["NEW-002", "ガラスピッチャー 1L 耐熱", "4900000000052", ""], ["NEW-003", "珪藻土バスマット グレー", "", null],
+    ["NEW-004", "保温ボトル 500ml ホワイト（訳あり）", "4900000000011", ""], ["NEW-005", "ウッドトレー 長角", "4900000000055"], ["NEW-006", "コットントート S", "4900000000056", "", "サンプルA店"]
+  ];
+  rows.forEach(([sku, name, barcode, shelf, store]) => state.docs.set(sku, { [F.sku]: sku, [F.name]: name, [F.barcode]: barcode, ...(shelf === undefined ? {} : { [F.shelf]: shelf }), [F.store]: store || "" }));
+  state.docs.set("SET-01", { [F.name]: "ピクニックセット", [F.isSet]: true, [F.components]: [{ barcode: "4900000000014", productName: "シリコン折りたたみカップ", qty: 2, shelfNumber: "1F-01-T02-1" }, { barcode: "4900000000015", productName: "ランチバッグ 保冷タイプ", qty: 1, shelfNumber: "1F-01-T02-2" }] });
+  state.stores = [normStore({ name: "サンプルA店", code: "AB", floor: "地下", shelves: "1,2", pickOrder: 60 })];
+  state.racks = { "1F-03": { levels: 4 } };
+  return {
+    start() { state.loaded = true; render(); },
+    stop() {},
+    async apply() { await wait(); if (window.__failNext) { window.__failNext = false; throw new Error("（テスト用の失敗）"); } },
+    async saveRacks(map) { await wait(); Object.entries(map).forEach(([k, v]) => v ? state.racks[k] = v : delete state.racks[k]); render(); }
+  };
+}
+
+function startDemo() {
+  backend?.stop();
+  state.docs.clear(); state.selected.clear();
+  backend = demoBackend();
+  $("gate").hidden = true; $("demoBar").hidden = false;
+  backend.start();
+}
+$("demoBtn").onclick = startDemo;
+render();
+
+if (new URLSearchParams(location.search).has("demo")) startDemo();
+else firebaseBackend().then(fb => {
+  const onReadError = e => toast("データを読み込めませんでした。" + errorText(e), { error: true });
+  $("fullSyncBtn").onclick = async () => {
+    if (state.saving.size) return;
+    $("fullSyncBtn").disabled = true; $("fullSyncBtn").textContent = "読み直しています…";
+    await fb.reload(onReadError);
+    $("fullSyncBtn").disabled = false; $("fullSyncBtn").textContent = "全件を読み直す";
+  };
+  $("loginBtn").onclick = () => { $("gateErr").textContent = ""; fb.login().catch(e => { if (!/popup-closed|cancelled-popup/.test(e.code || "")) $("gateErr").textContent = "ログインできませんでした。" + errorText(e); }); };
+  fb.onUser(u => {
+    if (!$("demoBar").hidden) return;
+    $("gate").hidden = !!u; $("loginBtn").hidden = !!u;
+    if (u) { backend = fb; fb.start(onReadError); return; }
+    fb.stop(); state.docs.clear(); state.loaded = false;
+    $("gateMsg").textContent = "社内のGoogleアカウントでログインしてください。";
+  });
+}).catch(() => { if ($("demoBar").hidden) $("gateMsg").textContent = "Firebaseに接続できませんでした。インターネット接続を確認して、ページを開き直してください。"; });
+</script>
+</body>
+</html>
