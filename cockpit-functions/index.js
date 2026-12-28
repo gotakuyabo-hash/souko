@@ -950,6 +950,37 @@ function isRequestToMe(m, meId) {
   return b.indexOf("[To:" + meId + "]") !== -1 || b.indexOf("[rp aid=" + meId + " ") !== -1 || b.indexOf("[task aid=" + meId + " ") !== -1;
 }
 
+// 自社スタッフからの、まだ対応していない依頼を拾う
+//   依頼：自社の人が、このアカウント宛て（[To:]・返信・タスク）に書いたもの。社内ルームでは宛先がなくても依頼とみなす
+//   依頼のあとに、本人の追記やほかのスタッフ・ボットの発言が続いても、依頼は残す（最後が自社の発言だと要対応から消えていたため）
+//   このアカウントが発言したら（または依頼した本人以外の自社アカウントが発言したら）対応したとみなす
+//   戻り値 reqs：未対応の依頼 / tail：依頼と、そのあとに続いた自社の発言のID（仕分けでは「未返信」として読む）
+function findStaffRequests(msgs, o) {
+  let reqs = [], tail = new Set();
+  if (!o.meId) return { reqs, tail };
+  const me = String(o.meId);
+  (msgs || []).forEach(m => {
+    const id = String((m.account && m.account.account_id) || "");
+    const mid = String(m.message_id);
+    const bot = o.botIds.indexOf(id) !== -1;
+    const own = !bot && o.myIds.indexOf(id) !== -1;
+    const owner = !bot && o.ownerIds.indexOf(id) !== -1;
+    if (id === me) { reqs = []; tail = new Set(); return; }
+    const taskDone = /\[dtext:task_done\]/.test(String(m.body || ""));   // タスク完了のお知らせは依頼ではない
+    if (own && !taskDone && (isRequestToMe(m, me) || (o.internal && !owner))) { reqs.push(m); tail.add(mid); return; }
+    if (!reqs.length || !(own || bot)) return;
+    if (owner && !reqs.some(r => String(r.account.account_id) === id)) { reqs = []; tail = new Set(); return; }
+    tail.add(mid);
+  });
+  return { reqs, tail };
+}
+// 依頼・質問の言い回しがあるか（「よろしくお願いします」だけの挨拶は除く）
+function looksLikeAsk(body) {
+  const t = stripTags(String(body || "")).replace(/(どうぞ|何卒)?(よろしく|宜しく)お?(願|ねが)い(いた|致)?(し|申し上げ)ます/g, "");
+  return /お願い|おねがい|ください|下さい|[?？]|ですか|ますか|でしょうか|もらえ|いただけ|頂け|ほしい|欲しい|(し|い|っ)といて|しておいて/.test(t)
+    || /\[task aid=/.test(String(body || ""));
+}
+
 async function getMeId(account, token) {
   const key = "me_id_" + account;
   const hit = cacheGet(key);
@@ -2193,7 +2224,9 @@ async function saveSyncState(key, obj) {
 const syncStatusMem = {};
 
 // 自社かどうかの判定などを変えた時に上げる（上げると、最近のルームを1回だけ取り直す）
-const SYNC_VER = 3;   // 3：スタッフだけのルームを自動で社内ルーム扱いにした
+const SYNC_VER = 4;   // 3：スタッフだけのルームを自動で社内ルーム扱いにした / 4：スタッフからの依頼を別に記録
+
+const st0 = (state, rid) => state[rid] || {};
 
 async function syncAccount(acc, token, myIds, learn, opt = {}) {
   const ownerIds = await getOwnerIds();   // ラクロジスタッフ・松下のアカウント
@@ -2209,6 +2242,7 @@ async function syncAccount(acc, token, myIds, learn, opt = {}) {
   const need = [];
   const newState = {};
   const triageTargets = [];
+  const newStaffRooms = [];   // 新しくスタッフの依頼が届いたルーム（「後で対応」に入っていたら戻す）
 
   rooms.forEach(r => {
     const rid = String(r.room_id);
@@ -2217,6 +2251,7 @@ async function syncAccount(acc, token, myIds, learn, opt = {}) {
     const un = Number(r.unread_num || 0);
     newState[rid] = { u: lu, n: un, m: st.m || 0, v: st.v || 0 };
     if (st.tm) newState[rid].tm = st.tm;
+    if (st.sr) newState[rid].sr = st.sr;   // 仕分け済みの、いちばん新しいスタッフの依頼
     // 仕分けを入れる前から同期済みのルームも、1回だけ取り直して仕分ける（tm がまだないルーム）
     // 判定のしかたを変えた時（SYNC_VER を上げた時）も、1回だけ取り直す
     const stale = (lu > (st.m || 0) || !st.tm || st.v !== SYNC_VER) && (lu >= recent || un > 0);
@@ -2285,18 +2320,31 @@ async function syncAccount(acc, token, myIds, learn, opt = {}) {
       meta.lastMine = lastMineIdx === msgs.length - 1;
       meta.custTimes = msgs.slice(lastMineIdx + 1).map(m => m.send_time || 0).slice(0, 20);
     }
+    // 自社スタッフからの未対応の依頼（cw_rooms には時刻だけ、本文は本文用のコレクションへ）
+    const staff = findStaffRequests(msgs, { meId, myIds, ownerIds, botIds: envIds("BOT_ACCOUNT_IDS"), internal: isInternal(rid) });
+    const lastReq = staff.reqs[staff.reqs.length - 1];
+    if (meId) meta.staffReqTimes = staff.reqs.map(m => m.send_time || 0).slice(-20);
+    const prevSync = Number(st0(state, rid).m) || 0;
+    if (prevSync && lastReq && (lastReq.send_time || 0) > prevSync) newStaffRooms.push(rid);
     const msgDoc = {
       account: acc, roomId: rid, lastMsgId: meta.lastMsgId, msgUpdate: meta.msgUpdate,
       messages: slimMsgsForDoc(msgs)
     };
+    if (meId) msgDoc.staffReqs = slimMsgsForDoc(staff.reqs.slice(-5));
     // 仕分け：最後がお客様の発言で、まだ判定していないメッセージなら判定する
     const st = state[rid] || {};
-    if (msgs.length && !meta.lastMine) {
+    // 最後が自社でも、まだ仕分けていないスタッフの依頼（または依頼した本人の追記）があれば判定する
+    const lastBy = msgs.length ? String((msgs[msgs.length - 1].account || {}).account_id) : "";
+    const staffNew = !!lastReq && (String(st.sr || "") !== String(lastReq.message_id) || staff.reqs.some(m => String(m.account.account_id) === lastBy));
+    if (msgs.length && (!meta.lastMine || staffNew)) {
       if (String(st.tm || "") === meta.lastMsgId) {
         newState[rid].tm = st.tm;   // 判定済み（前回の結果がFirestoreに残っている）
       } else {
         const internal = isInternal(rid);
-        triageTargets.push({ rid, name: r.name || "", msgs, mineIds, meId, isMineMsg, meta, msgDoc, prevM: st.m || 0, internal });
+        triageTargets.push({
+          rid, name: r.name || "", msgs, mineIds, meId, meta, msgDoc, prevM: st.m || 0, internal,
+          isMineMsg: m => isMineMsg(m) && !staff.tail.has(String(m.message_id)), staffReqs: staff.reqs
+        });
       }
     } else {
       // 最後が自社の時は、前回の仕分けを残す（一部だけ返信して要対応に残したカードの分類が消えないように）
@@ -2311,7 +2359,7 @@ async function syncAccount(acc, token, myIds, learn, opt = {}) {
     writes.push(wPatch("cw_rooms", acc + "_" + rid, meta));
     writes.push(wPatch(msgCol, acc + "_" + rid, msgDoc));   // 上書きではなく追記（判定済みの用件メモを消さないため）
     newState[rid].m = r.last_update_time || 0;
-    newState[rid].v = SYNC_VER;
+    if (meId) newState[rid].v = SYNC_VER;   // 自分のIDが取れなかった時は、次の同期で取り直す
   });
 
   // 仕分け（AI）。失敗したルームは「未取得」に戻して、次の同期でもう一度判定する
@@ -2336,6 +2384,7 @@ async function syncAccount(acc, token, myIds, learn, opt = {}) {
         t.msgDoc.triageTpl = res.tpl;
         t.msgDoc.triageFor = t.meta.lastMsgId;
         newState[t.rid].tm = t.meta.lastMsgId;
+        if (t.staffReqs.length) newState[t.rid].sr = String(t.staffReqs[t.staffReqs.length - 1].message_id);
       } else {
         newState[t.rid].m = t.prevM;
       }
@@ -2357,6 +2406,14 @@ async function syncAccount(acc, token, myIds, learn, opt = {}) {
   if (writes.length || lastStatus.key !== statusKey || now - (lastStatus.at || 0) >= 600) {
     writes.push(wPatch("cw_sync_status", acc, { account: acc, lastRunAt: now, rooms: rooms.length, pending, lastError: "" }));
     syncStatusMem[acc] = { key: statusKey, at: now };
+  }
+  // 「後で対応」に入れたルームに、新しいスタッフの依頼が来たら要対応に戻す
+  if (newStaffRooms.length) {
+    try {
+      const later = await getLater(acc);
+      const back = newStaffRooms.filter(rid => later.indexOf(rid) !== -1);
+      if (back.length) await setLater(acc, back, false);
+    } catch (e) { console.error("「後で対応」から戻せませんでした: " + e.message); }
   }
   await commitWrites(writes);
   await saveSyncState(stateKey, newState);
@@ -3199,7 +3256,9 @@ async function suggestTemplates(blocks, tpls, used) {
 async function triageChunk(list, examples) {
   const fmt = t => new Date((t || 0) * 1000).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const blocks = list.map(t => {
-    const msgs = t.msgs.slice(-TRIAGE_MSGS);
+    // 直近の分＋それより前の、未対応のスタッフの依頼
+    const reqIds = new Set((t.staffReqs || []).map(m => String(m.message_id)));
+    const msgs = t.msgs.filter((m, i) => i >= t.msgs.length - TRIAGE_MSGS || reqIds.has(String(m.message_id)));
     const isMine = t.isMineMsg || (m => t.mineIds.indexOf(String(m.account && m.account.account_id)) !== -1);
     let lastMineIdx = -1;
     msgs.forEach((m, i) => { if (isMine(m)) lastMineIdx = i; });
@@ -3212,6 +3271,7 @@ async function triageChunk(list, examples) {
         if (t.meId && (body.indexOf("[To:" + t.meId + "]") !== -1 || body.indexOf("[rp aid=" + t.meId + " ") !== -1)) to = "（宛先：自社）";
         else if (/\[toall\]/i.test(body)) to = "（宛先：全員）";
         else if (/\[To:\d+\]|\[rp aid=\d+ /.test(body)) to = "（宛先：自社以外の人）";
+        if (reqIds.has(String(m.message_id))) to = "（自社スタッフからこちらへの連絡）";
       }
       const tag = mine ? "【自社】" : (i > lastMineIdx ? "【未返信】" : "");
       return "[" + fmt(m.send_time) + "] " + tag + ((m.account && m.account.name) || "") + to + "：" + stripTags(body).slice(0, TRIAGE_CHARS);
@@ -3250,6 +3310,8 @@ async function triageChunk(list, examples) {
     + "medicarry：Medicarry（株式会社Medi carry・link-shop様・medishopee）からの連絡、またはその件についての連絡（ルーム名や本文に Medi carry・メディキャリー・link-shop・medishopee が出てくるもの）。出荷・請求・トラブルなどの内容でも medicarry にする\n"
     + "other：上のどれにも当てはまらないもの（在庫・入荷状況の問い合わせ、相談など）\n"
     + "【社内ルーム】と書かれたルームは社内のスタッフどうしのルーム。社内の雑談・作業報告・連絡で自社（このアカウント）に何も求めていないものは none。自社あての依頼・質問は check か easy\n"
+    + "（自社スタッフからこちらへの連絡）と書かれた発言は、同じ会社のスタッフがこのアカウントに頼んでいるもの。お礼・了解・完了報告だけなら none。"
+    + "依頼・質問・確認のお願いが1つでもあれば、お客様とのやり取りに混ざっていても none にせず、point にはそのスタッフの依頼の内容を書く\n"
     + "ルームの中に「このルームで以前スタッフが直した仕分け」があれば、そのルームの傾向として強く参考にする\n"
     + "複数に当てはまるときは medicarry ＞ trouble ＞ shopee ＞ order ＞ bill ＞ ship ＞ system の順で優先する。\n"
     + "納品・入荷の連絡は短い文でも none にせず easy にする（受け取った旨を返すため）。"
@@ -3281,14 +3343,20 @@ async function triageChunk(list, examples) {
   try { data = JSON.parse(String(text).replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch (e) { throw new Error("仕分け結果を読み取れませんでした"); }
   const ids = new Set(list.map(t => t.rid));
   const nameOf = {};
-  list.forEach(t => { nameOf[t.rid] = t.name || ""; });
+  const staffAsk = {};
+  list.forEach(t => {
+    nameOf[t.rid] = t.name || "";
+    staffAsk[t.rid] = (t.staffReqs || []).some(m => looksLikeAsk(m.body));
+  });
   const res = {};
   (Array.isArray(data.rooms) ? data.rooms : []).forEach(x => {
     const id = String((x && x.id) || "").replace(/[^0-9]/g, "");
     let cat = String((x && x.cat) || "").trim();
     if (!ids.has(id) || TRIAGE_CATS.indexOf(cat) === -1) return;
     let sub = String((x && x.sub) || "").trim();
-    const conf = String((x && x.conf) || "").trim() === "low" ? "low" : "high";
+    let conf = String((x && x.conf) || "").trim() === "low" ? "low" : "high";
+    // スタッフの依頼・質問の言い回しがあるのに「返信不要」になった時は、見落とし防止のため要確認（依頼）に上げる
+    if (cat === "none" && staffAsk[id]) { cat = "check"; sub = "order"; conf = "low"; }
     // 自信のない「返信不要」は、見落とし防止のため要確認に上げる
     if (cat === "none" && conf === "low") { cat = "check"; sub = "other"; }
     if (cat !== "check") sub = "";

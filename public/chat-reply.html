@@ -109,9 +109,14 @@
         .tri-kakunin { background: #fce7f3; color: #be185d; border: 1px solid #f9a8d4; }
         .sub-chip { height: 36px; border-radius: 10px; font-size: 12px; font-weight: 700; background: #fffbeb; color: #92400e; padding: 0 10px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
         .sub-chip.on { background: #b45309; color: #fff; }
+        .tri-staff { background: #dc2626; color: #fff; }
+        .burst-card.staff-req { border: 2px solid #dc2626; }
+        .staff-chip { width: 100%; height: 44px; margin-bottom: 8px; border-radius: 12px; font-size: 14px; font-weight: 700; background: transparent; color: #dc2626; border: 2px solid #dc2626; }
+        .staff-chip.on { background: #dc2626; color: #fff; }
         .tri-wait { background: #f1f5f9; color: #64748b; font-weight: 600; }
         .tri-line { margin-top: 10px; display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; color: #334155; }
         .tri-line:empty { display: none; }
+        .staff-req .tri-line { flex-wrap: wrap; }
         .q-box { margin-top: 10px; border-radius: 12px; padding: 8px 12px; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
         .q-open { background: #f5f3ff; color: #5b21b6; }
         .q-answered { background: #ecfdf5; color: #065f46; border: 1px solid #6ee7b7; }
@@ -246,6 +251,7 @@
 
         /* 仕分けのタグ */
         .tri-line { color: #cbd5e1; }
+        .staff-chip:not(.on) { color: #fca5a5; }
         .tri-none { background: #0a3328; color: #6ee7b7; }
         .tri-easy { background: #1e1f4b; color: #a5b4fc; }
         .tri-check, .tri-bill { background: #33260c; color: #fcd34d; }
@@ -1162,7 +1168,9 @@
         window.toggleSelectAll = function(master) {
             document.querySelectorAll(`#${activeListId()} .room-checkbox`).forEach(cb => {
                 const card = cb.closest('.burst-card');
-                cb.checked = master.checked && !(card && card.style.display === 'none');   // 仕分けで隠れているカードは選ばない
+                // 仕分けで隠れているカードは選ばない。上に固定したスタッフの依頼も、うっかり一括処理しないように選ばない（スタッフの依頼だけを表示中は選ぶ）
+                const pinned = card && card.getAttribute('data-staff') === '1' && triageFilter !== 'staff';
+                cb.checked = master.checked && !pinned && !(card && card.style.display === 'none');
             });
             updateSelectionBar();
         };
@@ -1882,7 +1890,7 @@
             const triHtml = (tri ? `<div class="tri-line">${tri.html || ''}</div>` : '') + questionBoxHtml(rid);
             let lastMid = '';   // フリックで対応済みにした時に、既読にする位置として使う
             const wrap = (inner, extraCls, cardKey, renderKey) =>
-                `<div class="burst-card bg-white rounded-2xl shadow-sm p-4 ${extraCls || ''}" data-room-id="${rid}" data-room-name="${esc(roomName)}" data-card-key="${cardKey || ''}" data-render-key="${esc(renderKey || rid)}" data-tri="${tri ? esc(tri.cat || '') : ''}" data-sub="${tri ? esc(tri.sub || '') : ''}" data-last-mid="${lastMid}">${head}${triHtml}${inner}</div>`;
+                `<div class="burst-card bg-white rounded-2xl shadow-sm p-4 ${tri && tri.staff ? 'staff-req' : ''} ${extraCls || ''}" data-staff="${tri && tri.staff ? '1' : ''}" data-room-id="${rid}" data-room-name="${esc(roomName)}" data-card-key="${cardKey || ''}" data-render-key="${esc(renderKey || rid)}" data-tri="${tri ? esc(tri.cat || '') : ''}" data-sub="${tri ? esc(tri.sub || '') : ''}" data-last-mid="${lastMid}">${head}${triHtml}${inner}</div>`;
 
             if (!entry) return wrap('<div class="mt-3 text-sm text-slate-400">読込中…</div>', '', '', `${rid}:loading`);
             if (entry.error) return wrap(`<div class="mt-3 text-sm text-red-500">取得失敗：${esc(entry.error)}</div>`, '', '', `${rid}:error:${entry.error}`);
@@ -1891,7 +1899,8 @@
 
             // 未読の件数分（最大5件）を表示
             const n = Math.min(Math.max(Number(unreadNum) || 1, 1), msgs.length, MAX_SHOW);
-            const shown = msgs.slice(-n);
+            const staffIds = entry.staffIds || [];   // 未対応のスタッフの依頼は、件数に関係なく必ず出す
+            const shown = msgs.filter((m, i) => i >= msgs.length - n || staffIds.indexOf(String(m.message_id)) !== -1);
             const last = msgs[msgs.length - 1];
             lastMid = safeId(last.message_id);
             const lastIsMine = isMine(last, rid);
@@ -1912,7 +1921,10 @@
             const custShown = shown.filter(m => !isMine(m, rid));
             const perMsg = custShown.length >= 2;
             const unreplied = perMsg ? custShown.filter(m => !isReplied(safeId(m.message_id))).length : 0;
-            const notice = (lastIsMine && unreplied > 0)
+            const staffOpen = staffIds.length > 0;
+            const notice = (staffOpen && lastIsMine)
+                ? `<div class="mt-3 text-sm font-bold text-amber-800 bg-amber-50 rounded-xl px-3 py-2">👷 スタッフの依頼にまだ返事をしていません</div>`
+                : (lastIsMine && unreplied > 0)
                 ? `<div class="mt-3 text-sm font-bold text-amber-800 bg-amber-50 rounded-xl px-3 py-2">↩ 一部に返信済みです（未返信 ${unreplied} 件）</div>`
                 : lastIsMine ? `<div class="mt-3 text-sm font-bold text-emerald-700 bg-emerald-50 rounded-xl px-3 py-2">✅ 最後の発言は自社です（返信済みかもしれません）</div>` : '';
             const items = shown.map((m, i) => {
@@ -1943,14 +1955,14 @@
                 ${notice}
                 <div class="mt-3">${items}${more}</div>
                 <div class="flex gap-2 mt-3">
-                    <button onclick="toggleReply('${cardKey}', this)" class="btn ${(lastIsMine || perMsg) ? 'btn-sub' : 'btn-main'} flex-1">${perMsg ? '💬 まとめて返信' : '💬 返信'}</button>
+                    <button onclick="toggleReply('${cardKey}', this)" class="btn ${((lastIsMine && !staffOpen) || perMsg) ? 'btn-sub' : 'btn-main'} flex-1">${perMsg ? '💬 まとめて返信' : '💬 返信'}</button>
                     <button onclick="markDone('${rid}', '${safeId(last.message_id)}', this)" class="btn btn-sub flex-1">✓ 対応済み</button>
                     <button onclick="openMsgActions('${cardKey}')" class="btn btn-sub w-12 shrink-0 text-lg" aria-label="その他">⋯</button>
                 </div>
                 ${tri && tri.sub ? subActionsHtml(tri.sub, cardKey) : ''}
                 ${replyPanelHtml(cardKey, null, '📤 送信して完了')}`;
-            const renderKey = `${rid}:m:${safeId(last.message_id)}:${Number(unreadNum) || 0}:${tri ? tri.cat || '' : ''}:${tri ? tri.sub || '' : ''}:${roomQuestionsOf(rid).map(q => q.no + q.status).join(',')}`;   // 渡辺さんの回答が来たらカードを描き直す
-            return wrap(inner, (lastIsMine && unreplied === 0) ? 'opacity-75' : '', cardKey, renderKey);
+            const renderKey = `${rid}:m:${safeId(last.message_id)}:${Number(unreadNum) || 0}:${tri ? tri.cat || '' : ''}:${tri ? tri.sub || '' : ''}:${tri && tri.staff ? 's' : ''}${staffIds.join(',')}:${roomQuestionsOf(rid).map(q => q.no + q.status).join(',')}`;   // 渡辺さんの回答が来たらカードを描き直す
+            return wrap(inner, (lastIsMine && unreplied === 0 && !staffOpen) ? 'opacity-75' : '', cardKey, renderKey);
         }
 
         // 送信・既読のあと、カードを片付ける
@@ -3199,7 +3211,7 @@
                 const meta = roomsMeta[rid];
                 if (meta && String(meta.lastMsgId || '') !== String(d.lastMsgId || '')) return null;
                 if (!Array.isArray(d.messages)) return null;
-                return { messages: d.messages, point: String(d.triagePoint || ''), pointFor: String(d.triageFor || ''), tpl: Array.isArray(d.triageTpl) ? d.triageTpl : [] };
+                return { messages: d.messages, point: String(d.triagePoint || ''), pointFor: String(d.triageFor || ''), tpl: Array.isArray(d.triageTpl) ? d.triageTpl : [], staffReqs: Array.isArray(d.staffReqs) ? d.staffReqs : [] };
             } catch (e) {
                 return null;
             }
@@ -3217,6 +3229,24 @@
             if (!syncStatus || !syncStatus.lastRunAt) return;
             const pend = syncStatus.pending ? `・確認待ち${syncStatus.pending}` : '';
             el.textContent = `自動同期 ${hm(new Date(syncStatus.lastRunAt * 1000))}${pend}`;
+        }
+
+        // ===== 自社スタッフからの依頼（見逃し防止） =====
+        //   サーバーが cw_rooms の staffReqTimes に、まだ返事をしていないスタッフの依頼の時刻を入れる
+        //   → 対応済みにした後の依頼があれば、最後が自社の発言でも要対応に出し、いちばん上に固定する
+        function roomEff(rid) {
+            const d = roomsMeta[rid] || {}, h = handledMap[rid];
+            return h ? (h.reopen ? 0 : (Number(h.handledAt) || 0)) : ((d.unread || 0) > 0 ? 0 : (baselineAt || 0));
+        }
+        function staffReqTimes(rid) {
+            const t = (roomsMeta[rid] || {}).staffReqTimes;
+            if (isLine() || !Array.isArray(t)) return [];
+            const eff = roomEff(rid);
+            return t.filter(x => x > eff);
+        }
+        // 「スタッフからの依頼」として上に固定するか（お礼だけなど返信不要のもの・確認待ちのものは、いつもの場所に出す）
+        function isStaffReq(rid) {
+            return staffReqTimes(rid).length > 0 && !isKakunin(rid) && triageCatAi(rid) !== 'none';
         }
 
         // 要対応の判定（Firestoreの情報だけで判断）
@@ -3241,11 +3271,12 @@
                     if (reopen) out.push({ rid, d, reopen, eff, waitSince: lu });
                     return;
                 }
-                if (!reopen) {
+                const sr = staffReqTimes(rid);
+                if (!reopen && !(sr.length && d.lastMine)) {
                     if (d.lastMine) { if (autoList) autoList.push([rid, Math.max(d.lastMsgTime || 0, lu)]); return; }
                     if ((d.lastMsgTime || 0) <= eff) { if (autoList) autoList.push([rid, lu]); return; }
                 }
-                const ct = (d.custTimes || []).filter(t => t > eff);
+                const ct = (d.custTimes || []).concat(sr).filter(t => t > eff).sort((a, b) => a - b);
                 out.push({ rid, d, reopen, eff, waitSince: ct[0] || d.lastMsgTime || lu });
             });
             out.sort((a, b) => a.waitSince - b.waitSince);
@@ -3260,7 +3291,13 @@
             if (c && c.forMsgId === String(it.d.lastMsgId || '')) {
                 if (c.error) entry = { error: c.error };
                 else {
-                    entry = { messages: c.messages };
+                    // スタッフの依頼が直近のメッセージより前にある時も、依頼の本文を必ず出す
+                    const reqs = staffReqTimes(it.rid).length ? (c.staffReqs || []).filter(m => (m.send_time || 0) > it.eff) : [];
+                    const have = new Set(c.messages.map(m => String(m.message_id)));
+                    entry = {
+                        messages: reqs.filter(m => !have.has(String(m.message_id))).concat(c.messages),
+                        staffIds: reqs.map(m => String(m.message_id))
+                    };
                     count = it.reopen ? c.messages.length : Math.max(1, c.messages.filter(m => (m.send_time || 0) > it.eff).length);
                 }
             } else {
@@ -3272,7 +3309,7 @@
                 c.pointTried = true;
                 needBodies.add(it.rid);
             }
-            return burstCardHtml(it.rid, it.d.name || `ルームID: ${it.rid}`, badge, waitCls(it.waitSince), entry, count, { cat: cat, sub: triageSub(it.rid), html: triageLineHtml(it.rid) });
+            return burstCardHtml(it.rid, it.d.name || `ルームID: ${it.rid}`, badge, waitCls(it.waitSince), entry, count, { cat: cat, sub: triageSub(it.rid), html: triageLineHtml(it.rid), staff: isStaffReq(it.rid) });
         }
 
         // ===== 返信先の表示（どのメッセージへの返信かを、本文の上に小さく出す） =====
@@ -4400,11 +4437,15 @@
             return String(d.triageFor || '') === String(d.lastMsgId || '') ? d.triage : '';
         }
         function triageLineHtml(rid) {
+            const staffTag = isStaffReq(rid) ? '<span class="tri-tag tri-staff">👷 スタッフの依頼</span>' : '';
+            return staffTag + triageLineInner(rid, !!staffTag);
+        }
+        function triageLineInner(rid, staff) {
             const cat = triageCat(rid);
             if (!cat) {
                 // まだ仕分けが済んでいない時は「仕分け中」と出す（最後が自社の発言なら、仕分けはしないので何も出さない）
                 const d = roomsMeta[rid];
-                if (!d || d.lastMine) return '';
+                if (!d || (d.lastMine && !staff)) return '';
                 return `<span class="tri-tag tri-wait">⏳ 仕分け中</span><span class="min-w-0 text-xs text-slate-400">1〜2分で表示されます</span>`;
             }
             const c = msgCache[rid];
@@ -4429,6 +4470,9 @@
             });
             el.setAttribute('data-tri', triageCat(rid));
             el.setAttribute('data-sub', triageSub(rid));
+            const staff = isStaffReq(rid);
+            el.setAttribute('data-staff', staff ? '1' : '');
+            el.classList.toggle('staff-req', staff);
             updateTriageBar();
             // 仕分けが変わって隠れたカードは、選択を外す（一括送信で見えないルームに送らないように）
             const cb = el.querySelector('.room-checkbox');
@@ -4437,13 +4481,16 @@
         function updateTriageBar() {
             const bar = document.getElementById('triageBar');
             if (!bar) return;
-            const cards = Array.from(document.querySelectorAll('#burstModeContainer .burst-card'));
+            // スタッフの依頼は別枠で数える（ほかの分類の件数には入れない）
+            const allCards = Array.from(document.querySelectorAll('#burstModeContainer .burst-card'));
+            const cards = allCards.filter(c => c.getAttribute('data-staff') !== '1');
+            const staffN = allCards.length - cards.length;
             const n = { all: cards.length, check: 0, easy: 0, none: 0 };
             cards.forEach(c => { const t = c.getAttribute('data-tri'); if (n[t] !== undefined) n[t]++; });
-            if (!n.check && !n.easy && !n.none) { bar.innerHTML = ''; bar.style.display = 'none'; triageFilter = 'check'; applyTriageFilter(); return; }
+            if (!staffN && !n.check && !n.easy && !n.none) { bar.innerHTML = ''; bar.style.display = 'none'; triageFilter = 'check'; applyTriageFilter(); return; }
             bar.style.display = '';
             if (!triagePicked && n.check) triageFilter = 'check';   // 開いた時は、要確認から表示する
-            if (!n[triageFilter]) triageFilter = n.check ? 'check' : (n.easy ? 'easy' : 'none');
+            if (!(triageFilter === 'staff' ? staffN : n[triageFilter])) triageFilter = n.check ? 'check' : (n.easy ? 'easy' : 'none');
             // 要確認の中の種類ごとの件数
             const ns = {};
             cards.forEach(c => { if (c.getAttribute('data-tri') === 'check') { const s = c.getAttribute('data-sub') || 'other'; ns[s] = (ns[s] || 0) + 1; } });
@@ -4453,7 +4500,8 @@
             const subRow = (triageFilter === 'check' && n.check)
                 ? `<div class="flex flex-wrap gap-2 mt-2">${subChip('all', '要確認すべて', n.check)}${TRIAGE_SUB_ORDER.filter(s => ns[s]).map(s => subChip(s, `${TRIAGE_SUBS[s].icon} ${TRIAGE_SUBS[s].label}`, ns[s])).join('')}</div>`
                 : '';
-            bar.innerHTML = `
+            const staffRow = staffN ? `<button onclick="setTriageFilter('${triageFilter === 'staff' ? 'check' : 'staff'}')" class="staff-chip ${triageFilter === 'staff' ? 'on' : ''}">👷 スタッフからの依頼 ${staffN}件${triageFilter === 'staff' ? '（ほかも表示する）' : ''}</button>` : '';
+            bar.innerHTML = `${staffRow}
                 <div class="grid grid-cols-3 gap-2">
                     ${chip('check', '🔍 要確認')}${chip('easy', '💬 すぐ返せる')}${chip('none', '✓ 返信不要')}
                 </div>
@@ -4462,6 +4510,8 @@
         }
         function applyTriageFilter() {
             document.querySelectorAll('#burstModeContainer .burst-card').forEach(c => {
+                // スタッフの依頼は、どの分類を開いていても出す
+                if (c.getAttribute('data-staff') === '1') { c.style.display = ''; return; }
                 const okCat = triageFilter === 'all' || c.getAttribute('data-tri') === triageFilter;
                 const okSub = triageFilter !== 'check' || subFilter === 'all' || c.getAttribute('data-sub') === subFilter;
                 c.style.display = (okCat && okSub) ? '' : 'none';
@@ -4551,7 +4601,9 @@
             const auto = [];
             const sorted = computeTodoMeta(auto).filter(it => !isLater(it.rid) || roomOpenQuestions(it.rid).length);   // 「後で対応」に入れたルームは出さない（渡辺さんに質問中のルームは、確認待ちに出す）
             // 返信不要と判定されたものは下にまとめる（ほかは待たせている時間が長い順のまま）
-            const items = sorted.filter(it => triageCat(it.rid) !== 'none').concat(sorted.filter(it => triageCat(it.rid) === 'none'));
+            // 自社スタッフからの依頼は、いちばん上に固定する
+            const rank = it => isStaffReq(it.rid) ? 0 : (triageCat(it.rid) === 'none' ? 2 : 1);
+            const items = [0, 1, 2].flatMap(k => sorted.filter(it => rank(it) === k));
             autoHandleRooms(auto);
             setTodoStatus(items.length);
             setLastUpdatedFs();
@@ -4625,7 +4677,7 @@
                 const fromFs = await mapLimited(ids, 8, rid => getMsgsFromFs(rid));
                 const gasIds = [];
                 ids.forEach((rid, i) => {
-                    if (fromFs[i]) msgCache[rid] = { forMsgId: forIds[rid], messages: fromFs[i].messages.slice(-5), point: fromFs[i].point, pointFor: fromFs[i].pointFor, tpl: fromFs[i].tpl };
+                    if (fromFs[i]) msgCache[rid] = { forMsgId: forIds[rid], messages: fromFs[i].messages.slice(-5), point: fromFs[i].point, pointFor: fromFs[i].pointFor, tpl: fromFs[i].tpl, staffReqs: fromFs[i].staffReqs };
                     else gasIds.push(rid);
                 });
                 // ② 足りない分だけサーバーから
@@ -4662,8 +4714,12 @@
         }
 
         // Firestoreが変わった時（新着・他のスタッフの対応）
+        let laterStaffSig = '';
         function onRoomsMetaChanged() {
             if (!fsActive()) return;
+            // 「後で対応」のルームに新しいスタッフの依頼が来たら、サーバーが「後で」から外すので、一覧を読み直す
+            const sig = getLaterLocal().map(rid => { const t = staffReqTimes(rid); return t.length ? `${rid}:${t[t.length - 1]}` : ''; }).filter(Boolean).join(',');
+            if (sig !== laterStaffSig) { laterStaffSig = sig; if (sig) setTimeout(() => { laterCheckedAt = 0; refreshLaterList(); }, 3000); }
             if (currentMode === 'burst') {
                 const container = document.getElementById('burstModeContainer');
                 if (isUserBusy(container)) {
