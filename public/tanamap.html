@@ -178,6 +178,7 @@ button { cursor: pointer; }
 .level.is-dest { background: rgba(14,165,233,.16); }
 .level.is-dest .pick { visibility: hidden; }
 .move-pane.is-over { background: rgba(37,99,235,.3); box-shadow: inset 0 0 0 2px #38bdf8; }
+#rmRacks button[aria-pressed="true"] { background: #0369a1; border-color: #38bdf8; }
 .move-unset-btn { display: none; }
 @media (max-width: 760px) { .move-unset-btn { display: block; } }
 .move-lv { min-height: 40px; padding: 4px 6px; border: 1px solid #334155; border-radius: 8px; background: #0f172a; font-size: 13px; font-weight: 700; }
@@ -272,6 +273,18 @@ dialog::backdrop { background: rgba(2,6,23,.7); }
   <div class="mt-2 flex flex-wrap gap-2 text-sm"><button type="button" data-sort-by="name" class="h-8 px-3 rounded-lg border border-slate-600">商品名順にする</button><button type="button" data-sort-by="code" class="h-8 px-3 rounded-lg border border-slate-600">セラーごとにまとめる</button><button type="button" data-sort-by="reset" class="h-8 px-3 rounded-lg border border-slate-600">はじめの順に戻す</button></div>
   <div id="sortScroll" class="mt-3 max-h-[60vh] overflow-y-auto pr-1"><div id="sortRows"></div></div>
   <div class="mt-3 flex gap-2"><button type="button" id="sortCancel" class="ml-auto h-9 px-4 rounded-lg border border-slate-700 text-sm">やめる</button><button type="button" id="sortSave" class="h-9 px-4 rounded-lg bg-blue-600 text-white text-sm font-bold disabled:opacity-40"></button></div>
+</dialog>
+
+<dialog id="rmDialog" class="m-auto w-[min(620px,calc(100vw-24px))] max-h-[92vh] overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-4">
+  <h2 class="text-lg font-bold">棚ごと移動 <span id="rmTitle" class="text-amber-300"></span></h2>
+  <div id="rmMode" class="seg mt-3 grid grid-cols-2 rounded-lg border border-slate-700 overflow-hidden text-sm font-bold" role="group" aria-label="動かし方"><button type="button" data-v="move" class="min-h-10 px-2">丸ごと別の棚へ移す</button><button type="button" data-v="swap" class="min-h-10 px-2 border-l border-slate-700">2つの棚を入れ替える</button></div>
+  <label id="rmLabel" class="block mt-3 text-sm font-bold" for="rmSearch"></label>
+  <input id="rmSearch" type="search" autocomplete="off" placeholder="棚番・棚の名前で探す" class="mt-1 w-full h-9 px-3 rounded-lg bg-slate-950 border border-slate-700 text-sm placeholder:text-slate-400">
+  <div id="rmRacks" class="mt-2 max-h-[26vh] overflow-y-auto grid sm:grid-cols-2 gap-1.5 pr-1"></div>
+  <div id="rmPlan" class="mt-3 text-sm" aria-live="polite"></div>
+  <label id="rmNameRow" class="mt-3 flex items-center gap-2 text-sm"><input id="rmName" type="checkbox" class="w-5 h-5"><span id="rmNameText"></span></label>
+  <p class="mt-3 text-xs text-slate-400">画面の表示を絞っていても、在庫0の商品も含めて、棚の中の全商品が動きます。出荷作業中でないことを確認してください。</p>
+  <div class="mt-3 flex gap-2"><button type="button" id="rmCancel" class="ml-auto h-10 px-4 rounded-lg border border-slate-700 text-sm">やめる</button><button type="button" id="rmGo" class="min-h-10 px-4 rounded-lg bg-blue-600 text-white text-sm font-bold disabled:opacity-40"></button></div>
 </dialog>
 
 <dialog id="labelDialog" class="m-auto w-[min(760px,calc(100vw-24px))] max-h-[90vh] rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-4">
@@ -775,8 +788,9 @@ function rackHtml(rack, rows, ts) {
       <h3 class="font-bold text-amber-100 whitespace-nowrap"><button type="button" class="fold-btn" aria-expanded="${open}"><span class="fold-mark" aria-hidden="true">${open ? "▼" : "▶"}</span> ${esc(rack.key)}</button></h3>
       ${rackName(rack.key) ? `<span class="rack-name text-sm">${esc(rackName(rack.key))}</span>` : ""}
       <span class="ml-auto text-xs text-stone-300 bg-[#292018] border border-[#44342a] rounded-full px-2.5 py-0.5 tabular-nums whitespace-nowrap">${rack.count ? (rack.count - off) + "件" : "空き"}${off ? `・在庫0 ${off}件` : ""}${!open && rack.count && free ? `・空き${free}段` : ""}</span>
-      <span class="w-full flex justify-end gap-2"><button type="button" class="rack-edit text-xs text-stone-300 border border-stone-700 rounded-md px-2 py-0.5 whitespace-nowrap" data-edit-rack="${esc(rack.key)}" aria-label="棚 ${esc(rack.key)} の名前・段数を変える">名前・段数</button>
-      <button type="button" class="text-xs text-sky-100 border border-sky-700 rounded-md px-2 py-0.5 hover:bg-sky-900 whitespace-nowrap" data-dest="${esc(rack.key)}" aria-label="棚 ${esc(rack.key)} を移動先にする">移動先にする</button>
+      <span class="w-full flex flex-wrap justify-end gap-2"><button type="button" class="rack-edit text-xs text-stone-300 border border-stone-700 rounded-md px-2 py-0.5 whitespace-nowrap" data-edit-rack="${esc(rack.key)}" aria-label="棚 ${esc(rack.key)} の名前・段数を変える">名前・段数</button>
+      <button type="button" class="text-xs text-sky-100 border border-sky-700 rounded-md px-2 py-0.5 hover:bg-sky-900 whitespace-nowrap" data-dest="${esc(rack.key)}" aria-label="棚 ${esc(rack.key)} を移動先にする">移動先</button>
+      ${rack.count ? `<button type="button" class="text-xs text-stone-200 border border-stone-600 rounded-md px-2 py-0.5 hover:border-amber-500 whitespace-nowrap" data-rack-move="${esc(rack.key)}" aria-label="棚 ${esc(rack.key)} の商品を丸ごと動かす">棚ごと移動</button>` : ""}
       <button type="button" class="text-xs text-amber-100 border border-amber-700 rounded-md px-2 py-0.5 hover:bg-amber-900 whitespace-nowrap" data-zoom="${esc(rack.key)}" aria-label="棚 ${esc(rack.key)} を大きく見る">拡大</button></span>
     </div>${open ? rows.map(r => levelHtml(rack, r, ts)).join("") : ""}</article>`;
 }
@@ -803,7 +817,7 @@ function renderZoom(ts) {
   $("map").innerHTML = `<div class="zoom-bar"><button type="button" data-zoom-close>← 全部の棚へ戻る</button>
       <h2 class="mx-2 text-2xl font-extrabold text-amber-300">${esc(state.zoom)}${rackName(state.zoom) ? ` <span class="rack-name text-lg">${esc(rackName(state.zoom))}</span>` : ""}</h2>
       ${rack ? `<span class="text-sm text-slate-300 tabular-nums">${rack.count ? rack.count + "件" : "空き"}・${i + 1} / ${order.length}棚</span>` : ""}
-      <span class="ml-auto flex flex-wrap gap-2"><button type="button" data-hide-zero></button><button type="button" data-zoom-unset aria-pressed="${document.body.classList.contains("zoom-unset")}">${document.body.classList.contains("zoom-unset") ? "未設定の商品を隠す" : "未設定の商品を出す"}</button>${rack ? `<button type="button" data-dest="${esc(rack.key)}">この棚を移動先にする</button><button type="button" data-edit-rack="${esc(rack.key)}">名前・段数</button>` : ""}${nav(order[i - 1], "◀ 前の棚")}${nav(i < 0 ? "" : order[i + 1], "次の棚 ▶")}</span></div>
+      <span class="ml-auto flex flex-wrap gap-2"><button type="button" data-hide-zero></button><button type="button" data-zoom-unset aria-pressed="${document.body.classList.contains("zoom-unset")}">${document.body.classList.contains("zoom-unset") ? "未設定の商品を隠す" : "未設定の商品を出す"}</button>${rack ? `<button type="button" data-dest="${esc(rack.key)}">この棚を移動先にする</button>${rack.count ? `<button type="button" data-rack-move="${esc(rack.key)}">棚ごと移動</button>` : ""}<button type="button" data-edit-rack="${esc(rack.key)}">名前・段数</button>` : ""}${nav(order[i - 1], "◀ 前の棚")}${nav(i < 0 ? "" : order[i + 1], "次の棚 ▶")}</span></div>
     ${found ? `<p class="mb-4 rounded-lg border border-amber-700 bg-amber-950 px-4 py-3 text-amber-100">「${esc(state.query)}」はこの棚にはありません。${other.length ? "ある棚：" + other.slice(0, 8).map(k => `<button type="button" data-zoom="${esc(k)}" class="mx-1 underline font-bold">${esc(k)}</button>`).join("") + (other.length > 8 ? ` ほか${other.length - 8}棚` : "") : ""}</p>` : ""}
     ${rack ? rackHtml(rack, rack.rows, ts) : `<p class="mt-10 py-10 text-center text-slate-300">${state.loaded ? "この棚は見つかりませんでした。" : "商品マスタを読み込んでいます…"}</p>`}`;
   $("pane").scrollTop = top;
@@ -1183,6 +1197,8 @@ document.addEventListener("click", e => {
   if (jump) { jumpTo(jump.dataset.jump); return; }
   const sortBtn = t.closest("[data-sort-level]");
   if (sortBtn) { const l = sortBtn.closest(".level"); openSort(l.dataset.rack, l.dataset.level); return; }
+  const whole = t.closest("[data-rack-move]");
+  if (whole) { openRackMove(whole.dataset.rackMove); return; }
   const dest = t.closest("[data-dest]");
   if (dest) { setDest(dest.dataset.dest, dest.dataset.destLevel); return; }
   const edit = t.closest("[data-edit-rack]");
@@ -1236,6 +1252,112 @@ state.zoom = hashRack();
 function jumpTo(area) {
   [...document.querySelectorAll("[data-area]")].find(s => s.dataset.area === area)?.scrollIntoView({ block: "start", behavior: "smooth" });
 }
+
+/* ---------- 棚ごと移動・入れ替え ----------
+   実際の棚の単位で動かす。棚番の「棚」の部分だけを変え、ストア記号・段・並び順はそのまま使う。
+   移す先の段に商品があるときは、並び順の番号だけ、今ある商品の続きにする */
+let rm = null;
+const sepOf = key => { const c = codeOfShelf(key); return CONFIG.separateCodes.includes(c) ? c : ""; };
+const cardsIn = rack => rack.rows.flatMap(x => x.cards);
+function planRackMove(from, to, mode) {
+  const a = state.rackMap.get(from), b = state.rackMap.get(to);
+  if (!a || !b) return { error: "棚が見つかりませんでした。画面を開き直してください。" };
+  const all = [...cardsIn(a), ...(mode === "swap" ? cardsIn(b) : [])], cards = all.filter(movable), moving = new Set(cards.map(c => c.key));
+  if (all.some(c => state.saving.has(c.key))) return { error: "保存中の商品があります。少し待ってから、もう一度お試しください。" };
+  if (!cards.length) return { error: "動かせる商品がありません。" };
+  // 段の書き方（T01 と 1 など）は、移す先の棚に合わせる
+  const levelIn = (rack, level) => {
+    const n = levelNo(level);
+    if (n === null) return level;
+    const names = [...rack.levels.keys()].filter(Boolean), same = names.find(x => levelNo(x) === n);
+    return same || levelName(n, names.length ? names.some(x => /^T\d+$/.test(x)) : rack.hasFloor);
+  };
+  const last = new Map(), given = new Map(), pairs = [];
+  for (const c of cards) {
+    const src = c.place.rack === from ? a : b, dst = src === a ? b : a, level = levelIn(dst, c.place.level);
+    if (!given.has(c.shelf)) {
+      let pos = c.place.pos;
+      if (mode === "move" && posNo(c)) {
+        if (!last.has(level)) last.set(level, Math.max(0, ...(b.levels.get(level) || []).map(posNo)));
+        const n = last.get(level);
+        if (n) { pos = String(n + 1); last.set(level, n + 1); }
+      }
+      const code = sepOf(dst.key) ? "" : codeOfShelf(c.shelf), shelf = [(code ? code + "-" : "") + dst.key, level, pos].filter(Boolean).join("-");
+      const p = viewPlace(shelf);
+      if (!p || p.rack !== dst.key || p.level !== level || p.pos !== pos) return { error: `「${c.shelf}」は書き方がそろっていないため、この棚へは動かせません。先に「棚番の書き方チェック」で直してください。` };
+      given.set(c.shelf, shelf);
+    }
+    pairs.push([c, given.get(c.shelf)]);
+  }
+  // 同じ商品が両方の棚にあって、棚番も同じになるもの。入れ替えで2か所がそっくり交代するだけなら、変えなくてよい
+  const next = new Map(pairs.map(([c, t]) => [c.key, c.item + "|" + t]));
+  const list = pairs.filter(([c, t]) => !(c.src?.job === "teisha" && next.get(c.item + "|" + t) === c.key));
+  const made = new Set();
+  for (const [c, t] of list) {
+    const k = c.item + "|" + t, there = state.cards.has(k) && (!moving.has(k) || c.src?.job === "teisha");
+    if (there || made.has(k)) return { error: `「${c.name}」が両方の棚の同じ場所に入っているため、まとめて動かせません。先にこの商品だけを「移動モード」で動かしてください。` };
+    made.add(k);
+  }
+  if (!list.length) return { error: "入れ替えても、変わる棚番がありません。" };
+  const byShelf = new Map();
+  list.forEach(([c, t]) => { if (!byShelf.has(c.shelf)) byShelf.set(c.shelf, { from: c.shelf, to: t, items: [] }); byShelf.get(c.shelf).items.push([c.name, c.skus.join("、") || c.comps.map(x => x.setId).join("、")]); });
+  return { pairs: list, labels: [...byShelf.values()], stuck: all.length - cards.length };
+}
+// 棚の名前の動かし方：移す＝相手に名前がないときだけ付け替える／入れ替え＝名前も入れ替える
+function planRackNames(from, to, mode) {
+  const x = rackName(from), y = rackName(to);
+  if (mode === "swap" ? x === y : !x || y) return null;
+  return { next: { [rackNameKey(from)]: y, [rackNameKey(to)]: x }, back: { [rackNameKey(from)]: x, [rackNameKey(to)]: y } };
+}
+function openRackMove(key) {
+  if (!state.loaded) return;
+  if (state.group !== "real") { state.group = "real"; pref.set("group", "real"); toast("棚ごと移動は実際の棚の単位で行うため、「実際の棚ごと」の表示に切り替えました"); key = rackKeyOf(key); render(); }
+  if (!state.rackMap.has(key)) return;
+  $("tip").hidden = true;
+  rm = { from: key, to: "", mode: "move" };
+  $("rmSearch").value = ""; $("rmName").checked = true;
+  renderRackMove(); $("rmRacks").scrollTop = 0;
+  $("rmDialog").showModal();
+}
+function renderRackMove() {
+  const { from, to, mode } = rm, a = state.rackMap.get(from), title = k => esc(k) + (rackName(k) ? `（${esc(rackName(k))}）` : "");
+  $("rmTitle").innerHTML = title(from);
+  $("rmMode").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === mode));
+  $("rmLabel").textContent = mode === "swap" ? "入れ替える相手の棚" : "移す先の棚";
+  const ts = terms($("rmSearch").value), keys = rackOrder().filter(k => k !== from && sepOf(k) === sepOf(from) && hit(fold(k + " " + rackName(k)), ts));
+  $("rmRacks").innerHTML = keys.map(k => `<button type="button" data-rm-to="${esc(k)}" aria-pressed="${k === to}" class="flex items-center gap-2 min-h-10 px-3 py-1 rounded-lg border border-slate-700 bg-slate-950 text-left text-sm hover:border-sky-400"><b class="whitespace-nowrap">${esc(k)}</b><span class="rack-name text-xs">${esc(rackName(k))}</span><span class="ml-auto text-xs text-slate-300 whitespace-nowrap">${state.rackMap.get(k).count ? state.rackMap.get(k).count + "件" : "空き"}</span></button>`).join("") || '<p class="py-3 text-sm text-slate-400 sm:col-span-2">見つかりませんでした。新しい棚なら、先に「＋ 棚を追加」で登録してください。</p>';
+  const plan = to ? planRackMove(from, to, mode) : null, names = to ? planRackNames(from, to, mode) : null, b = state.rackMap.get(to);
+  $("rmPlan").innerHTML = !plan ? "" : plan.error ? `<p class="rounded-lg border border-red-700 bg-red-950 px-3 py-2 text-red-100">${esc(plan.error)}</p>` : `<div class="rounded-lg border border-sky-700 bg-sky-950 px-3 py-2">
+      <p class="font-bold">${title(from)}の${a.count}件 ${mode === "swap" ? "⇄" : "→"} ${title(to)}${mode === "swap" ? `の${b.count}件` : ""}</p>
+      ${mode === "move" && b.count ? `<p class="mt-1 text-sky-100">今ある${b.count}件はそのまま残し、同じ段では、その後ろに続けます。</p>` : ""}
+      <ul class="mt-1 text-xs text-slate-200">${plan.labels.slice(0, 4).map(x => `<li>${esc(x.from)} → <b class="text-amber-200">${esc(x.to)}</b></li>`).join("")}${plan.labels.length > 4 ? `<li>ほか${plan.labels.length - 4}つの棚番</li>` : ""}</ul>
+      <p class="mt-1 text-xs text-slate-300">貼り替えるラベル：${plan.labels.length}枚（保存したあとに印刷できます）</p>
+      ${plan.stuck ? `<p class="mt-1 text-xs text-amber-200">この画面で動かせない商品${plan.stuck}件は、今の棚に残ります。</p>` : ""}</div>`;
+  $("rmNameRow").hidden = !names || !!plan?.error;
+  $("rmNameText").textContent = mode === "swap" ? "棚の名前も入れ替える" : `棚の名前「${rackName(from)}」も一緒に移す`;
+  $("rmGo").disabled = !plan || !!plan.error;
+  $("rmGo").textContent = !to ? "棚を選んでください" : mode === "swap" ? `${from} と ${to} を入れ替える` : `${to} へ丸ごと移す`;
+}
+$("rmMode").onclick = e => { const b = e.target.closest("button"); if (b) { rm.mode = b.dataset.v; renderRackMove(); } };
+$("rmSearch").oninput = renderRackMove;
+$("rmRacks").onclick = e => { const b = e.target.closest("[data-rm-to]"); if (b) { const top = $("rmRacks").scrollTop; rm.to = b.dataset.rmTo; renderRackMove(); $("rmRacks").scrollTop = top; } };
+$("rmCancel").onclick = () => $("rmDialog").close();
+$("rmGo").onclick = async () => {
+  const { from, to, mode } = rm, plan = planRackMove(from, to, mode);
+  if (plan.error) { renderRackMove(); return; }
+  const names = $("rmName").checked ? planRackNames(from, to, mode) : null, a = state.rackMap.get(from), b = state.rackMap.get(to);
+  // 商品がなくなった棚が画面から消えないように、登録のない棚は空の棚として登録しておく
+  const keep = Object.fromEntries((mode === "swap" ? [a, b] : [a]).filter(x => !x.rawKey && !x.fromStore && !/^BF-/.test(x.key)).map(x => [x.key, { levels: Math.min(12, x.levelCount || x.rows.length) }]));
+  const changes = plan.pairs.flatMap(([c, t]) => changesFor(c, t));
+  $("rmDialog").close();
+  state.selected.clear();
+  const done = await commit(changes, plan.pairs.map(([c, t]) => c.item + "|" + normShelf(t)), mode === "swap" ? `「${from}」と「${to}」を入れ替えました` : `「${from}」の${plan.pairs.length}件を「${to}」へ移しました`, true);
+  if (!done) return;
+  lastLabels = plan.labels; lastLabels.changes = changes; openLabels();
+  if (!names && !Object.keys(keep).length) return;
+  try { await backend.saveRacks(keep, names ? names.next : {}); if (names) changes.names = names.back; }
+  catch (e) { toast("商品は動かしましたが、棚の名前や登録を保存できませんでした。" + errorText(e), { error: true }); }
+};
 
 /* ---------- 段の中の並べ替え ----------
    棚番の最後の数字を、左からの順番に合わせて付け直す。1つの棚番に複数の商品が入っていることが多いので、
@@ -1373,7 +1495,10 @@ $("sortSave").onclick = async () => {
   }
 };
 // 「元に戻す」を押したら、ラベルの一覧も取り消す
-function onUndone(changes) { if (state.lastMove === changes) { state.lastMove = null; renderMove(); } if (lastLabels.changes === changes) { lastLabels = []; $("labelAgain").hidden = true; if ($("labelDialog").open) $("labelDialog").close(); } }
+function onUndone(changes) {
+  // 棚ごと移動で名前も動かしていたら、名前も元に戻す
+  if (changes.names) backend.saveRacks({}, changes.names).catch(e => toast("棚の名前は元に戻せませんでした。" + errorText(e), { error: true }));
+  if (state.lastMove === changes) { state.lastMove = null; renderMove(); } if (lastLabels.changes === changes) { lastLabels = []; $("labelAgain").hidden = true; if ($("labelDialog").open) $("labelDialog").close(); } }
 function openLabels() {
   $("labelAgain").hidden = false;
   $("labelCount").textContent = `${lastLabels.length}枚`;
