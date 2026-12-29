@@ -72,15 +72,17 @@
         if (cDel >= 0 && clean(r[cDel]) && clean(r[cDel]) !== '0') { deleted.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '' }); return; }
         const texts = cTexts.map(i => clean(r[i])).filter(Boolean);
         // 品名欄は文字数制限で受注番号が切れるため、照合キーには使わない。
-        // 佐川の品名2には固定16桁数字、お客様管理番号にはRobot-inの識別子を入れる。
+        // 佐川の品名2は「No:受注番号」（まとまるくん・USくん・Robot-in）か固定16桁数字（以前の送り状）。お客様管理番号はRobot-inの識別子。
         const managementNo = cOrder >= 0 ? clean(r[cOrder]) : '';
         let fixedNo = '';
-        if (sagawa && cItem2 >= 0) {
+        const noOrder = sagawa && cItem2 >= 0 && global.ShipKeys && ShipKeys.sagawaItemOrderNo ? ShipKeys.sagawaItemOrderNo(r[cItem2]) : '';
+        if (noOrder) fixedNo = ShipKeys.sagawaManagementNo(noOrder);   // 照合用の16桁は受注番号から計算する
+        else if (sagawa && cItem2 >= 0) {
           const m = clean(r[cItem2]).match(/(?:^|[^0-9])([0-9]{16})(?:[^0-9]|$)/);
           if (m) fixedNo = m[1];
         }
         const itemOrderNo = sagawa && cItem3 >= 0 ? clean(r[cItem3]) : '';
-        const orderNo = itemOrderNo || managementNo;
+        const orderNo = noOrder || itemOrderNo || managementNo;
         out.push({ carrier: sagawa ? 'sagawa' : 'yamato', tracking:trk, date: cDate >= 0 ? issuedDate(r[cDate]) : '', name: cName >= 0 ? clean(r[cName]) : '',
           tel:cTel >= 0 ? clean(r[cTel]) : '', zip:cZip >= 0 ? clean(r[cZip]) : '',
           orderNo, managementNo, fixedNo, type: cType >= 0 ? clean(r[cType]) : '',
@@ -101,5 +103,5 @@
   async function readFile(file) {
     return issuedRowsFromCsv(issuedParseCsv(await issuedReadText(file)), file.name);
   }
-  global.IssuedCsv = { readText: issuedReadText, parse: issuedParseCsv, date: issuedDate, fromRows: issuedRowsFromCsv, readFile, isFrozenCool, VERSION: 2 };
+  global.IssuedCsv = { readText: issuedReadText, parse: issuedParseCsv, date: issuedDate, fromRows: issuedRowsFromCsv, readFile, isFrozenCool, VERSION: 3 };
 })(window);

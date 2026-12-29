@@ -3460,6 +3460,9 @@ function cutByWidth(str, max) { let w = 0, out = ''; for (const ch of String(str
 // 佐川e飛伝の品名1：半角・全角に関係なく、この文字数まで
 const SAGAWA_ITEM_MAX = 16;
 function cutByChars(str, max) { return Array.from(String(str || '')).slice(0, max).join('').trim(); }
+// 佐川の品名2：「No:受注番号」（半角32文字まで）。追跡番号の紐づけにも使うので、途中で切らない
+const SAGAWA_ORDER_WIDTH = 32;
+function sagawaOrderItem(orderNo) { return 'No:' + normText(orderNo).normalize('NFKC').replace(/^No[:：.]\s*/i, ''); }
 function normText(v) { return String(v === undefined || v === null ? '' : v).replace(/[\s\u3000]+/g, ' ').trim(); }
 
 // 住所などを、空白の区切りをなるべく保ちながら複数の欄に振り分ける
@@ -3740,14 +3743,14 @@ window.exportEhidenCsv = () => withActionLock('ehidenBtn', '佐川CSVを引き�
     for (let c = 0; c < newRow.length; c++) {
       if (String(newRow[c]).startsWith('+81')) newRow[c] = cleanPhone(newRow[c]);
     }
-    // J列（お客様管理番号）は変更せず、照合用の固定16桁数字だけ品名2へ入れる。
-    newRow[SG.ITEM2] = cutByChars(ShipKeys.sagawaManagementNo(oNum), SAGAWA_ITEM_MAX);
+    // J列（お客様管理番号）は変更せず、品名2へ「No:受注番号」を入れる。
+    newRow[SG.ITEM2] = sagawaOrderItem(orderLabel(oNum));
+    if (widthOf(newRow[SG.ITEM2]) > SAGAWA_ORDER_WIDTH) warnLines.push(`・${orderLabel(oNum)}：受注番号が長いため、品名2が半角${SAGAWA_ORDER_WIDTH}文字を超えています。e飛伝で切れていないか確認してください`);
     // 品名1：半角・全角に関係なく16文字まで（余分な空白はまとめ、最後の空白は削る）
     if (newRow[targetIdx]) {
       const item = normText(newRow[targetIdx]);
       newRow[targetIdx] = cutByChars(item, SAGAWA_ITEM_MAX);
     }
-    if (newRow[SG.ITEM2]) newRow[SG.ITEM2] = cutByChars(normText(newRow[SG.ITEM2]), SAGAWA_ITEM_MAX);
     // 住所1〜3（各全角16文字）：英語の住所なら、郵便番号から都道府県・市区町村を日本語に
     if (addrEdits.has(oNum)) {
       // 「送り状を確認する」で直した住所を3欄に入れる
@@ -5481,7 +5484,7 @@ window.importCwRequest = async function (i) {
     [row[SG.S_ADDR1], row[SG.S_ADDR2]] = sa.fields;
     row[SG.S_NAME1] = cutByWidth(shop, 32);
     row[SG.ITEM1] = cutByChars(label, SAGAWA_ITEM_MAX);
-    row[SG.ITEM2] = cutByChars(ShipKeys.sagawaManagementNo(orderNo), SAGAWA_ITEM_MAX);
+    row[SG.ITEM2] = sagawaOrderItem(orderNo);
     // 元着区分（1=元払い／2=着払い）。列の位置は読み込んだ佐川CSVの見出しから探す
     const hdr = sFile ? sFile.header : [];
     const payIdx = hdr.findIndex(h => String(h).includes('元着区分'));
@@ -5884,10 +5887,10 @@ async function rbMake(){
   const allNotPacked = new Set();
   const byOrder = new Map();
   // お客様管理番号のほか、品名・記事の欄ひとつずつも照合する
-  // 佐川は固定の16桁管理番号を受注番号から生成して紐づける
+  // 佐川は固定の16桁（発行済みCSVの「No:受注番号」から計算したもの・印字されたもの）で紐づける
   ships.forEach(x => {
     const ks = new Set();
-    // 佐川は品名2欄の固定16桁だけを照合キーに使う。受注番号・管理番号へフォールバックしない。
+    // 佐川は固定16桁（fixedNo）だけを照合キーに使う。受注番号・管理番号へフォールバックしない。
     if (x.carrier === 'sagawa') {
       const fixed = cleanOrderNoNormalized(x.fixedNo);
       if (/^\d{16}$/.test(fixed)) ks.add(fixed);

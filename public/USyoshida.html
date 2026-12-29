@@ -1893,7 +1893,7 @@ function yamatoRow(l, cfg){
   v['品名コード１'] = cutB(r0.asin, 30);
   v['品名１'] = cutB(l.item, 50);
   v['品名２'] = noTag(l.rows, 50).text;
-  v['記事'] = cutB(r0.orderId, 20);
+  v['記事'] = cutB(r0.orderId, 44);   // 受注番号。楽天（26文字ほど）も途中で切れない長さ
   v['営業所止置き'] = '0';
   v['発行枚数'] = '1';
   v['ご請求先顧客コード'] = cfg.yamatoBillCode;
@@ -1922,8 +1922,9 @@ function sagawaRow(l, cfg){
   v['ご依頼主住所２'] = cutB(toZen(cfg.senderAddr2), 32);
   v['ご依頼主名称１'] = cutB(toZen(shop), 32);
   v['品名１'] = cutB(toZen(l.item), 32);
-  v['品名２'] = ShipKeys.sagawaManagementNo(r0.orderId);
-  v['品名３'] = cutB(r0.orderId, 32);
+  // 品名2は「No:受注番号」（まとまるくんと同じ）。追跡番号の紐づけに使うので、途中で切らない
+  const oid = String(r0.orderId || '').normalize('NFKC').trim().replace(/^No[:：.]\s*/i, '');
+  v['品名２'] = oid ? 'No:' + oid : '';
   v['品名４'] = noTag(l.rows, 32).text;
   v['出荷個数'] = '1';
   v['配達日'] = compactDate(l.dd);
@@ -2786,10 +2787,10 @@ function normDate(s){
 
 // 発行済みCSVの1行 → { carrier, tracking, orderNo, nos, date }
 // ヤマト：見出しなし。AG列=記事（受注番号）、D列=伝票番号、E列=出荷予定日、AD列=品名2
-// 佐川：1行目は見出し。A列=お問い合せ送り状No.、C列=出荷日、AN列=品名2、AO列=品名3（注文番号）
+// 佐川：1行目は見出し。A列=お問い合せ送り状No.、C列=出荷日、AN列=品名2（No:受注番号。以前の送り状は16桁で、AO列=品名3が受注番号）
 // 発行済みCSVの1ファイル → 送り状の行
 // ヤマト：見出しなし。AG列=記事（受注番号）、B列=送り状種類、D列=伝票番号、E列=出荷予定日、P列=お届け先名、AA〜AF列=品名など、AD列=品名2
-// 佐川：1行目は見出し。A列=お問い合せ送り状No.、C列=出荷日、AN列=品名2、AO列=品名3（注文番号）
+// 佐川：1行目は見出し。A列=お問い合せ送り状No.、C列=出荷日、AN列=品名2（No:受注番号。以前の送り状は16桁で、AO列=品名3が受注番号）
 function issuedRows(kind, rows, fileName){
   const out = [], t = v => String(v == null ? '' : v).trim();
   rows = Array.isArray(rows) ? rows : [];
@@ -2861,8 +2862,10 @@ function issuedRows(kind, rows, fileName){
       if (cDel >= 0 && t(r[cDel]) && t(r[cDel]) !== '0') return;
       const texts = cTexts.map(i => t(r[i])).filter(Boolean);
       const managementNo = t(r[ciManagement]);
-      const orderNo = t(r[ciItem3]) || managementNo;
       const fixedFromColumn = t(r[ciItem2]);
+      // まとまるくんの送り状は品名2が「No:受注番号」。以前のUSくんの送り状は品名2が16桁・品名3が受注番号
+      const noOrder = ShipKeys.sagawaItemOrderNo ? ShipKeys.sagawaItemOrderNo(fixedFromColumn) : '';
+      const orderNo = noOrder || t(r[ciItem3]) || managementNo;
       const fixedNo = /^\d{16}$/.test(fixedFromColumn) ? fixedFromColumn : ShipKeys.sagawaManagementNo(orderNo);
       out.push({ carrier:'佐川急便', type:'', tracking:t(r[ciTracking]), orderNo, fixedNo, nos:ShipKeys.nosFromTexts(texts), date:normDate(r[ciDate]),
         name: cName >= 0 ? t(r[cName]) : '', tel:cTel >= 0 ? t(r[cTel]) : '', zip:cZip >= 0 ? t(r[cZip]) : '',
