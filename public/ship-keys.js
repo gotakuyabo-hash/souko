@@ -19,8 +19,8 @@
   const norm = s => String(s ?? '').normalize('NFKC').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s\u3000\uFEFF\-‐－−ー―]+/g, '').toUpperCase();
   const normName = s => String(s ?? '').normalize('NFKC').replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s\u3000\uFEFF]+/g, '').replace(/(様|殿|御中)$/u, '').toUpperCase();
 
-  // 佐川の品名2には、受注番号ごとに固定の16桁数字を使う。
-  // 同じ受注番号なら同じ数字になり、発行済みCSVから受注データへ追跡番号を紐づけられる。
+  // 佐川の照合用の固定16桁数字。同じ受注番号なら同じ数字になる。
+  // まとまるくん・USくんの送り状は品名2に「No:受注番号」を入れるので印字せず、発行済みCSVを読むときに計算する。以前の送り状は品名2に印字してある。
   function sagawaManagementNo(orderNo) {
     const s = orderKey(orderNo);
     if (!s) return '';
@@ -37,6 +37,12 @@
       Math.imul(h2 ^ s.length, 0x45d9f3b).toString(16).padStart(8, '0')).replace(/-/g, '0');
     const n = BigInt('0x' + hex) % 10000000000000000n;
     return n.toString().padStart(16, '0');
+  }
+
+  // 発行済みCSVの佐川の品名2が「No:受注番号」なら受注番号を返す（全角でもよい）。それ以外は空
+  function sagawaItemOrderNo(item2) {
+    const m = String(item2 ?? '').normalize('NFKC').trim().match(/^No:\s*(\S.*)$/i);
+    return m ? m[1].trim() : '';
   }
 
   function nosFromTexts(texts) {
@@ -120,6 +126,6 @@
     return hits;
   }
 
-  global.ShipKeys = { norm, normName, nosFromTexts, keys, segOrderNo, sagawaManagementNo, orderKey, orderMatch, cancelKey,
-    normalizeText, normalizeName, normalizePhone, normalizePostal, phoneMatch, resolveSagawaOrder, VERSION: 6 };
+  global.ShipKeys = { norm, normName, nosFromTexts, keys, segOrderNo, sagawaManagementNo, sagawaItemOrderNo, orderKey, orderMatch, cancelKey,
+    normalizeText, normalizeName, normalizePhone, normalizePostal, phoneMatch, resolveSagawaOrder, VERSION: 7 };
 })(window);

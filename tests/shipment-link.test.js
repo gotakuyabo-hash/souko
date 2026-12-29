@@ -77,6 +77,24 @@ test('Sagawa issued CSV falls back to management number when item 3 is blank', (
   assert.equal(result.rows[0].orderNo, '6b24b451b6a5cb90');
 });
 
+test('Sagawa issued CSV with "No:order" in item 2 links by the computed key', () => {
+  const context = vm.createContext({ window: {}, console });
+  ['ship-keys.js', 'issued-csv.js'].forEach(f => vm.runInContext('var ShipKeys = window.ShipKeys;' + fs.readFileSync(path.join(__dirname, '../public', f), 'utf8'), context));
+  const { ShipKeys, IssuedCsv } = context.window;
+  const head = ['お問い合わせ送り状No.', '出荷日', 'お客様管理番号', '品名２', '品名３'];
+  const read = (item2, item3) => IssuedCsv.fromRows([head, ['123456789012', '2026/12/29', 'ROBOT-ID', item2, item3]], 'sagawa.csv').rows[0];
+  ['#1163', '1234567890123456', '249-6619400-1539038', '429831-20261125-0149721997'].forEach(no => {
+    const r = read('No:' + no, '');
+    assert.equal(r.orderNo, no);
+    assert.equal(ShipKeys.resolveSagawaOrder([r], no).length, 1);
+  });
+  // 以前の送り状・USくんの送り状（品名2が16桁）もそのまま紐づく
+  const no = '429831-20261125-0149721997';
+  const old = read(ShipKeys.sagawaManagementNo(no), no);
+  assert.equal(old.orderNo, no);
+  assert.equal(ShipKeys.resolveSagawaOrder([old], no).length, 1);
+});
+
 test('restoring packed items fills every quantity back to complete', () => {
   const window = loadWindowScript('pack-qr.js');
   const items = [
