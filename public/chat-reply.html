@@ -86,6 +86,11 @@
         html.pc .room-row:hover, html.pc .sheet-row:hover { background: #f8fafc; }
         html.pc .tab-btn:hover { color: #6366f1; }
         /* 表示切替ボタンは、PC表示の時・マウスが使える端末・手動で切り替えた時に出す（スマホでは出さない） */
+        /* 要対応のカードを畳む（畳むと、ルーム名と仕分けの1行だけ残す。「後で」タブでは畳まない） */
+        .fold-btn { display: none; flex-shrink: 0; width: 40px; height: 40px; margin: -8px -8px -8px 0; border-radius: 10px; font-size: 14px; color: #94a3b8; cursor: pointer; align-items: center; justify-content: center; }
+        #burstModeContainer .fold-btn { display: flex; }
+        #burstModeContainer .burst-card.folded > :not(.card-head):not(.tri-line) { display: none; }
+        #foldAllBtn { flex-shrink: 0; height: 36px; padding: 0 12px; border-radius: 10px; font-size: 13px; font-weight: 700; background: #1e293b; color: #cbd5e1; cursor: pointer; white-space: nowrap; }
         /* 要対応の仕分け */
         .rp-box { margin-top: 6px; border-left: 3px solid #a5b4fc; background: #f8fafc; border-radius: 0 10px 10px 0; padding: 6px 10px; font-size: 12px; line-height: 1.5; color: #475569; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
         .num-chip { display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 10px; border-radius: 9999px; border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; font-size: 13px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; cursor: pointer; }
@@ -300,7 +305,8 @@
             <label class="flex items-center gap-2 text-sm font-bold text-slate-600 py-2 cursor-pointer shrink-0">
                 <input type="checkbox" id="selectAllCheckbox" onchange="toggleSelectAll(this)" class="w-5 h-5 accent-indigo-600"> すべて
             </label>
-            <span id="lastUpdated" class="text-xs text-slate-400 truncate"></span>
+            <span id="lastUpdated" class="text-xs text-slate-400 truncate flex-1 min-w-0 text-right"></span>
+            <button id="foldAllBtn" onclick="toggleFoldAll()" style="display:none;">▲ すべて畳む</button>
         </div>
 
         <div id="burstModeContainer" class="space-y-3"></div>
@@ -1164,6 +1170,7 @@
             const n = (currentMode !== 'burst' && currentMode !== 'later') ? 0 : document.querySelectorAll(`#${activeListId()} .room-checkbox:checked`).length;
             document.getElementById('selectedCount').textContent = n;
             document.getElementById('selectionBar').style.display = n > 0 ? 'block' : 'none';
+            updateFoldAllBtn();
         }
         window.toggleSelectAll = function(master) {
             document.querySelectorAll(`#${activeListId()} .room-checkbox`).forEach(cb => {
@@ -1236,6 +1243,7 @@
                     logAiDraft(m, data.ai_reply || "", target.prompt, m.context || m.body || "", 'reply');
                     const panel = document.getElementById(`reply_panel_${target.key}`);
                     if (panel && panel.style.display === 'none') panel.style.display = 'block';
+                    setFold(target.card, false);   // 作った下書きが見えるように、畳んでいたら広げる
                     created++;
                 } catch (e) {
                     failed++;
@@ -1872,25 +1880,84 @@
         }
 
         // ===== 未読・後でのカード =====
-        function cardHeadHtml(roomId, roomName, badge, badgeCls) {
+        function cardHeadHtml(roomId, roomName, badge, badgeCls, folded) {
             return `
-                <div class="flex items-center gap-2">
+                <div class="card-head flex items-center gap-2">
                     <label class="p-2 -m-2 shrink-0 cursor-pointer"><input type="checkbox" class="room-checkbox w-5 h-5 accent-indigo-600" data-room-id="${safeId(roomId)}"></label>
                     <h3 class="font-bold text-base truncate flex-1 min-w-0 ml-1" data-op-room="${safeId(roomId)}">${esc(roomName)}</h3>
                     <span class="shrink-0 text-xs font-bold px-2.5 py-1 rounded-full ${badgeCls}">${esc(badge)}</span>
+                    <button onclick="toggleFold(this)" class="fold-btn" aria-label="${folded ? '広げる' : '畳む'}" aria-expanded="${folded ? 'false' : 'true'}">${folded ? '▼' : '▲'}</button>
                 </div>`;
         }
+
+        // ===== 要対応のカードを畳む =====
+        //   はじめは全部広げた状態。畳んだカードは、この画面を開いている間だけ覚える（開き直すと広がる）
+        //   畳んだ後に新しいメッセージや渡辺さんの回答が来たカードは、見落とさないように自動で広げる
+        const foldedCards = new Map();   // アカウント_ルームID → 畳んだ時点の目印
+        function foldKey(rid) { return `${getAccount()}_${safeId(rid)}`; }
+        function foldSig(rid, lastMid) {
+            return `${lastMid}|${roomQuestionsOf(rid).filter(q => q.status === 'answered').map(q => q.no).join(',')}`;
+        }
+        function isFolded(rid, lastMid) {
+            const key = foldKey(rid);
+            if (!foldedCards.has(key)) return false;
+            if (!lastMid) return true;   // 本文の読込中は、そのまま
+            const sig = foldSig(rid, lastMid);
+            if (!foldedCards.get(key)) foldedCards.set(key, sig);   // 読込中に畳んだ時は、本文が届いた時点を目印にする
+            if (foldedCards.get(key) === sig) return true;
+            foldedCards.delete(key);
+            return false;
+        }
+        function setFold(card, on) {
+            const rid = card.getAttribute('data-room-id');
+            const lastMid = card.getAttribute('data-last-mid') || '';
+            if (on) foldedCards.set(foldKey(rid), lastMid ? foldSig(rid, lastMid) : '');
+            else foldedCards.delete(foldKey(rid));
+            card.classList.toggle('folded', on);
+            const b = card.querySelector('.fold-btn');
+            if (b) { b.textContent = on ? '▼' : '▲'; b.setAttribute('aria-label', on ? '広げる' : '畳む'); b.setAttribute('aria-expanded', on ? 'false' : 'true'); }
+        }
+        // 「すべて」の対象：いま表示しているカード（仕分けで隠れているものは除く）
+        function foldTargets() {
+            return Array.from(document.querySelectorAll('#burstModeContainer .burst-card')).filter(c => c.style.display !== 'none');
+        }
+        // 返信欄を開いているカードは、書きかけが隠れないように「すべて畳む」では畳まない
+        function hasOpenReply(card) {
+            return Array.from(card.querySelectorAll('[id^="reply_panel_"]')).some(p => p.style.display !== 'none');
+        }
+        function updateFoldAllBtn() {
+            const btn = document.getElementById('foldAllBtn');
+            const cards = currentMode === 'burst' ? foldTargets() : [];
+            btn.style.display = cards.length ? '' : 'none';
+            const canFold = cards.some(c => !c.classList.contains('folded') && !hasOpenReply(c));
+            btn.dataset.fold = canFold || !cards.some(c => c.classList.contains('folded')) ? '1' : '';
+            btn.textContent = btn.dataset.fold ? '▲ すべて畳む' : '▼ すべて広げる';
+        }
+        window.toggleFold = function(btn) {
+            const card = btn.closest('.burst-card');
+            setFold(card, !card.classList.contains('folded'));
+            updateFoldAllBtn();
+        };
+        window.toggleFoldAll = function() {
+            const cards = foldTargets();
+            updateFoldAllBtn();   // 返信欄を開いた後でも、いまの状態で判断する
+            const on = !!document.getElementById('foldAllBtn').dataset.fold;
+            cards.forEach(c => { if (!on || !hasOpenReply(c)) setFold(c, on); });
+            updateFoldAllBtn();
+        };
 
         // entry = { messages:[最大5件] } / { error } / null(読込中)
         // tri = 仕分け { cat: 'none'|'easy'|'check'|'', html: 表示する1行 }（要対応タブのFirestore同期モードだけ）
         function burstCardHtml(roomId, roomName, badge, badgeCls, entry, unreadNum, tri) {
             const rid = safeId(roomId);
             window.roomNameMap[rid] = roomName;
-            const head = cardHeadHtml(roomId, roomName, badge, badgeCls);
             const triHtml = (tri ? `<div class="tri-line">${tri.html || ''}</div>` : '') + questionBoxHtml(rid);
             let lastMid = '';   // フリックで対応済みにした時に、既読にする位置として使う
-            const wrap = (inner, extraCls, cardKey, renderKey) =>
-                `<div class="burst-card bg-white rounded-2xl shadow-sm p-4 ${tri && tri.staff ? 'staff-req' : ''} ${extraCls || ''}" data-staff="${tri && tri.staff ? '1' : ''}" data-room-id="${rid}" data-room-name="${esc(roomName)}" data-card-key="${cardKey || ''}" data-render-key="${esc(renderKey || rid)}" data-tri="${tri ? esc(tri.cat || '') : ''}" data-sub="${tri ? esc(tri.sub || '') : ''}" data-last-mid="${lastMid}">${head}${triHtml}${inner}</div>`;
+            const wrap = (inner, extraCls, cardKey, renderKey) => {
+                const folded = isFolded(rid, lastMid);
+                const head = cardHeadHtml(roomId, roomName, badge, badgeCls, folded);
+                return `<div class="burst-card ${folded ? 'folded' : ''} bg-white rounded-2xl shadow-sm p-4 ${tri && tri.staff ? 'staff-req' : ''} ${extraCls || ''}" data-staff="${tri && tri.staff ? '1' : ''}" data-room-id="${rid}" data-room-name="${esc(roomName)}" data-card-key="${cardKey || ''}" data-render-key="${esc(renderKey || rid)}" data-tri="${tri ? esc(tri.cat || '') : ''}" data-sub="${tri ? esc(tri.sub || '') : ''}" data-last-mid="${lastMid}">${head}${triHtml}${inner}</div>`;
+            };
 
             if (!entry) return wrap('<div class="mt-3 text-sm text-slate-400">読込中…</div>', '', '', `${rid}:loading`);
             if (entry.error) return wrap(`<div class="mt-3 text-sm text-red-500">取得失敗：${esc(entry.error)}</div>`, '', '', `${rid}:error:${entry.error}`);
@@ -4516,6 +4583,7 @@
                 const okSub = triageFilter !== 'check' || subFilter === 'all' || c.getAttribute('data-sub') === subFilter;
                 c.style.display = (okCat && okSub) ? '' : 'none';
             });
+            updateFoldAllBtn();
         }
         // ===== 仕分けを手で直す（直した結果は、次からAIのお手本になる） =====
         window.openTriageFix = function(rid) {
