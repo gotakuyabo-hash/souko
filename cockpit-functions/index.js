@@ -3875,6 +3875,8 @@ async function autoCheckChecklist(date, match, by) {
           const o = Object.assign({}, it);
           if ("value" in o) o.value = "";
           if ("checked" in o) o.checked = false;
+          // Amazonバッグの発注数は引き継がない（checklist.html の blankOut と同じ）
+          ["bagCases", "labelCases", "orderDetail", "orderDetails"].forEach(f => delete o[f]);
           return o;
         });
       });
