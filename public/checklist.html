@@ -332,6 +332,10 @@ a.linkbtn:has(.req-badge)::after{content:none}
 .modal-box{background:var(--surface);border-radius:14px;width:100%;max-width:360px;padding:20px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
 .modal-box.wide{max-width:640px;max-height:85vh;display:flex;flex-direction:column}
 .modal-title{font-size:17px;font-weight:800;margin:0 0 10px}
+.rh-row{display:flex;gap:8px;align-items:baseline;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+.rh-row b{flex:1;min-width:0;overflow-wrap:anywhere}
+.rh-sum{margin:14px 0 4px;font-weight:800}
+.rh-ng{color:var(--danger);font-weight:700}
 .modal-actions{display:flex;gap:8px;margin-top:16px}
 .modal-actions .btn{flex:1;min-height:46px}
 .teisha-picker-row{display:grid;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
@@ -696,6 +700,28 @@ a.linkbtn:has(.req-badge)::after{content:none}
     <div class="modal-actions">
       <button type="button" class="btn" id="teishaProductCancel">キャンセル</button>
       <button type="button" class="btn btn-primary" id="teishaProductOk">選択を確定</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="rhModal" hidden role="dialog" aria-modal="true" aria-labelledby="rhTitle">
+  <div class="modal-box wide">
+    <p class="modal-title" id="rhTitle">📋 受注反映履歴の確認</p>
+    <div class="jke-scroll">
+      <p class="small muted" id="rhAutoInfo" style="margin:0 0 8px"></p>
+      <button type="button" class="btn btn-block" id="rhNow">🔄 いま自動で確認</button>
+      <div id="rhResult" aria-live="polite"></div>
+      <details style="margin-top:14px"><summary class="small">自動で読めないとき：貼り付けて確認</summary>
+      <p class="small muted" style="margin:8px 0">Robot-inの「受注反映履歴」で今日の日付を検索し、画面をすべて選択してコピーし、下に貼り付けてください。複数ページあるときは続けて貼れます。</p>
+      <label class="lbl" for="rhLogi">ロジ</label>
+      <textarea id="rhLogi" class="text-in" rows="3" placeholder="ここに貼り付け"></textarea>
+      <label class="lbl" for="rhMedi" style="margin-top:8px">メディ</label>
+      <textarea id="rhMedi" class="text-in" rows="3" placeholder="ここに貼り付け"></textarea>
+      <button type="button" class="btn btn-primary btn-block" id="rhRun" style="margin-top:8px">貼り付けた履歴で確認する</button>
+      </details>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn" id="rhClose">閉じる</button>
     </div>
   </div>
 </div>
@@ -2521,9 +2547,12 @@ function clItemView(key, it, i) {
       quota);
   }
   if (it.type === 'checkbox') {
-    return h('label', { class: 'check' + (it.checked ? ' is-on' : '') },
+    const row = h('label', { class: 'check' + (it.checked ? ' is-on' : '') },
       h('input', { type: 'checkbox', checked: !!it.checked, onchange: e => { it.checked = e.target.checked; clTouched(); renderChecklist(); } }),
       h('span', { class: 'check-title' }, it.title || '（名前のないチェック）'));
+    if (!RH_TITLE.test(it.title)) return row;
+    return h('div', {}, row, h('div', { class: 'linkrow' }, h('p', { class: 'small muted', style: 'margin:0 0 6px', 'data-rh-auto': '' }, rhAutoText()),
+      h('button', { type: 'button', class: 'btn btn-sm', onclick: rhOpen }, '📋 結果を見る・確認する')));
   }
   if (it.type === 'bullet') return h('div', { class: 'bullet' }, h('span', { class: 'dot', 'aria-hidden': 'true' }, '・'), h('span', {}, it.title));
   if (it.type === 'link') {
@@ -2544,6 +2573,166 @@ function clItemView(key, it, i) {
   });
   return wrap;
 }
+
+/* ---------- 受注反映履歴の確認（Robot-in） ----------
+   今日梱包した注文のショップが、貼り付けた履歴に「成功」で出ているかをショップごとに見る。そろっていれば「受注反映履歴確認」にレ点を付ける
+   梱包した注文：packProgress/{日付} の done（梱包くん）と、USくんの orders の pack.at ／ ショップ名：まとまるくんが残した受注CSV（robotinOrders） */
+const RH_TITLE = /受注反映履歴/;
+const RH_COL = { SHOP: 3, ORDER: 5 };   // 受注CSVの列（shipping-format.js の COL と同じ）
+/* rh-pure-start（tests/checklist-robot-history.test.js から読む） */
+const rhNorm = v => String(v ?? '').normalize('NFKC').replace(/^No[:：.]?\s*/i, '').replace(/[\s\uFEFF\-_\u2010-\u2015\u2212\u30fc]/g, '').toUpperCase();
+// ShopeeのOrderID（例：261130MPCMG96F）。Robot-inを通らない
+const rhIsShopee = k => /^\d{6}(?=[0-9A-Z]*[A-Z])[0-9A-Z]{8}$/.test(k);
+// 貼り付けた履歴 → Map(受注番号 → {ok, status})。同じ注文が何度も出るときは、1回でも成功していれば成功
+function rhParse(text) {
+  const out = new Map();
+  for (const m of String(text || '').matchAll(/([#A-Za-z0-9][\w#\-]*)\s+(一部失敗|失敗|成功)(?=\s|$)/g)) {
+    const k = rhNorm(m[1]);
+    if (!/\d/.test(k)) continue;
+    if (!out.get(k)?.ok) out.set(k, { ok: m[2] === '成功', status: m[2] });
+  }
+  return out;
+}
+// robotinOrders の記録 → Map(受注番号 → ショップ名)。途中までしかないファイルは使わない
+function rhShopMap(docs) {
+  const files = new Map(), out = new Map();
+  docs.forEach(v => { const id = [v.date, v.name, v.savedAt].join('|'); if (!files.has(id)) files.set(id, []); files.get(id).push(v); });
+  files.forEach(list => {
+    if (list.length !== list[0].parts) return;
+    let rows; try { rows = JSON.parse(list.sort((a, b) => a.part - b.part).map(x => x.data).join('')).rows; } catch (_) { return; }
+    (rows || []).forEach(r => { const k = rhNorm(r[RH_COL.ORDER]), shop = String(r[RH_COL.SHOP] || '').trim(); if (k && shop && !out.has(k)) out.set(k, shop); });
+  });
+  return out;
+}
+// 梱包した注文 × ショップ × 履歴 → ショップごとの結果。pass＝レ点を付けてよい
+function rhJudge(packed, shops, hist) {
+  const by = new Map(), unknown = [];
+  let shopee = 0;
+  packed.forEach(k => {
+    const shop = shops.get(k), r = hist.get(k);
+    if (!shop) { if (r?.ok) return; if (!r && rhIsShopee(k)) shopee++; else unknown.push(k); return; }
+    if (!by.has(shop)) by.set(shop, { shop, packed: 0, ok: 0, ng: 0 });
+    const o = by.get(shop); o.packed++;
+    if (r) r.ok ? o.ok++ : o.ng++;
+  });
+  const rank = { missing: 0, failed: 1, ok: 2 };
+  const rows = [...by.values()].map(o => ({ ...o, state: o.ng ? 'failed' : o.ok ? 'ok' : 'missing' }))
+    .sort((a, b) => rank[a.state] - rank[b.state] || a.shop.localeCompare(b.shop, 'ja'));
+  return { rows, unknown, shopee, pass: rows.length > 0 && !unknown.length && rows.every(r => r.state === 'ok') };
+}
+/* rh-pure-end */
+let rhDate = '';
+function rhOpen() {
+  if (rhDate !== CL.date) { rhDate = CL.date; $('rhLogi').value = ''; $('rhMedi').value = ''; }
+  $('rhNow').hidden = rhDate !== todayJST();
+  rhShowAuto();
+  $('rhModal').hidden = false;
+}
+/* 自動の確認（functions の scheduledRobotHistory）の結果：settings/robot_history の1件だけ読む */
+const RH_AUTO = { data: null, unsub: null };
+const rhAutoOf = () => RH_AUTO.data?.date === CL.date ? RH_AUTO.data : null;
+function rhAutoText() {
+  if (!RH_AUTO.unsub) RH_AUTO.unsub = onSnapshot(doc(db, 'settings', 'robot_history'), snap => {
+    RH_AUTO.data = snap.exists() ? snap.data() : null;
+    document.querySelectorAll('[data-rh-auto]').forEach(el => { el.textContent = rhAutoText(); });
+    if (!$('rhModal').hidden) rhShowAuto();
+  }, e => console.warn('robot_history', e));
+  const d = rhAutoOf();
+  if (!d) return CL.date === todayJST() ? '🤖 17:10・17:25・17:50に自動で確認します' : '🤖 自動の確認の結果はありません';
+  const at = new Date(d.at).toLocaleTimeString('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit' });
+  if (d.error) return `🤖 ${at} ⚠️ 自動で確認できませんでした：${d.error}`;
+  const bad = d.rows.filter(r => r.state !== 'ok').map(r => r.shop);
+  return `🤖 ${at} ` + (d.pass ? '✅ 全ショップOK' : bad.length ? '⚠️ 要確認：' + bad.join('、') : `⚠️ ショップがわからない注文 ${d.unknownCount}件`);
+}
+function rhShowAuto() {
+  $('rhAutoInfo').textContent = rhAutoText();
+  const d = rhAutoOf();
+  if (d && d.rows.length) rhShow(d, d.ticked); else $('rhResult').replaceChildren();
+}
+$('rhNow').onclick = async () => {
+  const btn = $('rhNow');
+  btn.disabled = true; btn.textContent = '確認中…（1分ほどかかることがあります）';
+  try {
+    if (!await signedInUser()) { rhLogin('rhNow'); return; }
+    await httpsCallable(getFunctions(app, 'asia-northeast1'), 'checkRobotHistoryNow', { timeout: 300000 })();
+  } catch (e) { console.error('robotHistoryNow', e); toast('確認できませんでした：' + (e.message || e), 'error'); }
+  finally { btn.disabled = false; btn.textContent = '🔄 いま自動で確認'; }
+};
+$('rhClose').onclick = () => { $('rhModal').hidden = true; };
+async function rhLoadPacked(date) {
+  const set = new Set(), day = await getDoc(doc(db, 'packProgress', date));
+  Object.keys((day.exists() && day.data().done) || {}).forEach(k => set.add(rhNorm(k)));
+  // USくん（No.で梱包した注文）
+  const from = new Date(date + 'T00:00:00+09:00'), to = new Date(from.getTime() + 86400000);
+  const clients = await getDocs(collection(db, 'deliveryClients'));
+  for (const c of clients.docs) {
+    const qs = await getDocs(query(collection(db, 'deliveryClients', c.id, 'orders'), where('pack.at', '>=', from.toISOString()), where('pack.at', '<', to.toISOString())));
+    qs.forEach(d => { const v = d.data(), id = String(v.orderId || '').trim(); if (v.pack?.done && id && id !== '有在庫用') set.add(rhNorm(id)); });
+  }
+  set.delete('');
+  const cx = new Set([...(FROZEN.shipCancelKeys || [])].map(rhNorm));
+  return new Set([...set].filter(k => !cx.has(k)));
+}
+// 受注CSVは、まず直近4日分だけ読む。ショップがわからない注文が残ったときだけ、残っている14日分まで読む
+async function rhLoadShops(date, packed) {
+  const ago = n => fmtD(addDays(parseDate(date), -n)), col = collection(db, 'robotinOrders');
+  const near = await getDocs(query(col, where('date', '>=', ago(3)), where('date', '<=', date)));
+  const map = rhShopMap(near.docs.map(d => d.data()));
+  if ([...packed].some(k => !map.has(k) && !rhIsShopee(k))) {
+    const old = await getDocs(query(col, where('date', '>=', ago(14)), where('date', '<', ago(3))));
+    rhShopMap(old.docs.map(d => d.data())).forEach((v, k) => { if (!map.has(k)) map.set(k, v); });
+  }
+  return map;
+}
+async function rhTick(date) {
+  if (!CL.state || CL.date !== date) return false;
+  for (const k in CL.state.sections) {
+    const it = CL.state.sections[k].find(x => x.type === 'checkbox' && RH_TITLE.test(x.title));
+    if (it) { it.checked = true; CL.pendingRemote = null; renderChecklist(); await CL.saver.flush(); return CL.saver.savedJSON !== null; }
+  }
+  return false;
+}
+function rhShow(res, ticked) {
+  const LABEL = { ok: '✅ OK', missing: '⚠️ 通知漏れの疑い', failed: '⚠️ 失敗あり' };
+  const bad = res.rows.filter(r => r.state !== 'ok').length;
+  const sum = ticked ? '✅ 全ショップOK。レ点を付けました'
+    : res.pass ? '全ショップOKですが、レ点を保存できませんでした。手で付けてください'
+    : !res.rows.length && !res.unknown.length ? 'この日の梱包の記録がないため、判定できません'
+    : bad ? `⚠️ 確認が必要なショップが${bad}件あります` : '⚠️ ショップがわからない注文があります';
+  $('rhResult').replaceChildren(...[
+    h('p', { class: 'rh-sum' + (ticked ? '' : ' rh-ng') }, sum),
+    ...res.rows.map(r => h('div', { class: 'rh-row' }, h('b', {}, r.shop),
+      h('span', { class: 'muted small' }, `梱包${r.packed}・成功${r.ok}` + (r.ng ? `・失敗${r.ng}` : '')),
+      h('span', { class: r.state === 'ok' ? '' : 'rh-ng' }, LABEL[r.state]))),
+    res.unknown.length ? h('p', { class: 'small rh-ng' }, `ショップがわからず、履歴の成功にもない注文 ${res.unknownCount ?? res.unknown.length}件：` + res.unknown.slice(0, 20).join('、') + ((res.unknownCount ?? res.unknown.length) > 20 ? ' ほか' : '')) : null,
+    res.shopee ? h('p', { class: 'small muted' }, `Shopeeの注文 ${res.shopee}件は対象外にしました`) : null
+  ].filter(Boolean));
+  $('rhResult').scrollIntoView({ block: 'nearest' });
+}
+// ログインしたら、そのまま確認を続ける（貼り付けた内容は消えない）
+function rhLogin(next = 'rhRun') {
+  $('loginErr').textContent = ''; $('loginModal').hidden = false;
+  $('loginBtn').onclick = async () => {
+    try {
+      const r = await signInGoogle(); if (!r) return;
+      signedInPromise = Promise.resolve(r.user); $('loginModal').hidden = true; $(next).click();
+    } catch (e) { $('loginErr').textContent = `ログインできませんでした（${e.code || e.message}）`; }
+  };
+}
+$('rhRun').onclick = async () => {
+  const date = rhDate, hist = rhParse($('rhLogi').value + '\n' + $('rhMedi').value), btn = $('rhRun');
+  if (!hist.size) { toast('履歴から受注番号と結果を読み取れませんでした', 'error'); return; }
+  btn.disabled = true; btn.textContent = '確認中…';
+  try {
+    if (!await signedInUser()) { rhLogin(); return; }   // 受注CSVの記録（robotinOrders）はログインしていないと読めない
+    const packed = await rhLoadPacked(date);
+    const res = rhJudge(packed, await rhLoadShops(date, packed), hist);
+    rhShow(res, res.pass && await rhTick(date));
+  } catch (e) {
+    console.error('robotHistory', e);
+    $('rhResult').replaceChildren(h('p', { class: 'rh-sum rh-ng' }, '記録を読めませんでした：' + (e.code || e.message)));
+  } finally { btn.disabled = false; btn.textContent = '貼り付けた履歴で確認する'; }
+};
 
 function clItemEdit(key, it, i, n) {
   if (it.type === 'amazonBagOrder') {

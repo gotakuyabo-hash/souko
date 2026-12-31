@@ -49,6 +49,9 @@ const mercariUserSecret = defineSecret("MERCARI_USER");
 const yahooAppIdSecret = defineSecret("YAHOO_APPID");
 const teishaAllowedEmailsSecret = defineSecret("TEISHA_ALLOWED_EMAILS");
 
+// Robot-inのログイン情報（JSON）：[{"name":"ロジ","url":"https://ri○○.robot-in.com/paas/admin/","user":"…","pass":"…"}, …]
+const robotinAccountsSecret = defineSecret("ROBOTIN_ACCOUNTS");
+
 const SHUKKA_SECRETS = [
     shopeemateUserSecret,
     shopeematePassSecret,
@@ -2114,3 +2117,124 @@ exports.checkshipments = onCall(
     return { results };
   }
 );
+
+// ==============================
+// Robot-in の受注反映履歴の確認（通知漏れのショップがないか）
+//   17:10・17:25・17:50 に、ロジ・メディの履歴を読み、今日梱包した注文のショップがすべて「成功」で出ていれば
+//   チェックリスト（warehouse_reports/{日付}）の「受注反映履歴確認」にレ点を付ける。17:30の未完了通知（checkDailyIncompleteTasks）に間に合わせる
+//   結果は settings/robot_history に残し、チェックリストの画面に出す
+// ==============================
+const RH = require("./robot-history");
+const RH_DOC = "settings/robot_history";
+const RH_TITLE = /受注反映履歴/;
+
+async function rhLoadPacked(db, date) {
+    const set = new Set();
+    const day = await db.doc(`packProgress/${date}`).get();
+    Object.keys((day.exists && day.data().done) || {}).forEach((k) => set.add(RH.rhNorm(k)));
+    // USくん（No.で梱包した注文）
+    const from = new Date(date + "T00:00:00+09:00"), to = new Date(from.getTime() + 86400000);
+    for (const c of (await db.collection("deliveryClients").get()).docs) {
+        const qs = await c.ref.collection("orders").where("pack.at", ">=", from.toISOString()).where("pack.at", "<", to.toISOString()).get();
+        qs.forEach((d) => {
+            const v = d.data(), id = String(v.orderId || "").trim();
+            if (v.pack && v.pack.done && id && id !== "有在庫用") set.add(RH.rhNorm(id));
+        });
+    }
+    set.delete("");
+    const cx = await db.doc("settings/ship_cancels").get();
+    Object.keys((cx.exists && cx.data().keys) || {}).forEach((k) => set.delete(RH.rhNorm(k)));
+    return set;
+}
+
+// 受注CSVは直近4日分だけ読み、ショップがわからない注文が残ったときだけ14日分まで読む
+async function rhLoadShops(db, date, packed) {
+    const col = db.collection("robotinOrders"), near = shiftDateIso(date, -3);
+    const map = RH.rhShopMap((await col.where("date", ">=", near).where("date", "<=", date).get()).docs.map((d) => d.data()));
+    if ([...packed].some((k) => !map.has(k) && !RH.rhIsShopee(k))) {
+        const old = await col.where("date", ">=", shiftDateIso(date, -14)).where("date", "<", near).get();
+        RH.rhShopMap(old.docs.map((d) => d.data())).forEach((v, k) => { if (!map.has(k)) map.set(k, v); });
+    }
+    return map;
+}
+
+const rhFindItem = (sections) => {
+    for (const items of Object.values(sections || {})) {
+        const it = (Array.isArray(items) ? items : []).find((x) => x && x.type === "checkbox" && RH_TITLE.test(String(x.title || "")));
+        if (it) return it;
+    }
+    return null;
+};
+async function rhTick(db, date) {
+    const ref = db.collection("warehouse_reports").doc(date);
+    return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref), sections = snap.exists ? snap.data().sections : null, it = rhFindItem(sections);
+        if (!it) return false;
+        if (!it.checked) {
+            it.checked = true;
+            tx.set(ref, { sections, updatedAt: new Date().toISOString(), updatedBy: "server_robot_history" }, { merge: true });
+        }
+        return true;
+    });
+}
+
+async function executeRobotHistory(manual) {
+    const db = admin.firestore(), ref = db.doc(RH_DOC), date = recentDatesJst(1)[0];
+    const prevSnap = await ref.get(), prev = prevSnap.exists ? prevSnap.data() : {};
+    if (!manual) {
+        const rep = await db.collection("warehouse_reports").doc(date).get();
+        const it = rep.exists ? rhFindItem(rep.data().sections) : null;
+        if (it && it.checked) { logger.info("受注反映履歴：もうレ点が付いています"); return null; }
+        // ログインに失敗した日は、くり返して試さない（アカウントのロックを防ぐ）
+        if (prev.date === date && prev.authFailed) { logger.info("受注反映履歴：今日はログインに失敗しているため見送りました"); return null; }
+    }
+    // 手動でも、ログイン失敗のあと35分は試さない（Robot-inのロックは30分ほどで解ける）
+    if (manual && prev.authFailed && Date.now() - new Date(prev.at).getTime() < 35 * 60 * 1000) throw new HttpsError("resource-exhausted", "少し前にログインに失敗したため、35分ほど待ってから試してください");
+    const out = { date, at: new Date().toISOString(), rows: [], unknown: [], unknownCount: 0, shopee: 0, pass: false, ticked: false, error: "", authFailed: false };
+    try {
+        const packed = await rhLoadPacked(db, date);
+        if (!packed.size) {
+            out.error = "今日の梱包の記録がないため、判定していません";
+        } else {
+            const hist = new Map(), errors = [];
+            for (const acc of RH.parseAccounts(robotinAccountsSecret.value())) {
+                try { RH.rhMerge(hist, await RH.fetchHistory(acc, date)); }
+                catch (e) { errors.push(`${acc.name || "?"}：${e.message}`); if (e.auth) out.authFailed = true; }
+            }
+            const res = RH.rhJudge(packed, await rhLoadShops(db, date, packed), hist);
+            Object.assign(out, { rows: res.rows, unknown: res.unknown.slice(0, 20), unknownCount: res.unknown.length, shopee: res.shopee, error: errors.join(" ／ ") });
+            out.pass = res.pass && !errors.length;   // 片方のアカウントでも読めなかったときは、レ点を付けない
+            if (out.pass) out.ticked = await rhTick(db, date);
+        }
+    } catch (e) {
+        logger.error("受注反映履歴の確認でエラー", e);
+        out.error = String(e.message || e).slice(0, 200);
+    }
+    await ref.set(out);
+    logger.info(`受注反映履歴：ショップ${out.rows.length}・${out.pass ? "OK" : "要確認"}${out.error ? "・" + out.error : ""}`);
+    return out;
+}
+
+const RH_OPTIONS = { region: "asia-northeast1", timeoutSeconds: 300, memory: "256MiB", secrets: [robotinAccountsSecret] };
+
+exports.scheduledRobotHistory = onSchedule(
+    { ...RH_OPTIONS, schedule: "10,25,50 17 * * *", timeZone: "Asia/Tokyo" },
+    async () => { await executeRobotHistory(false); }
+);
+
+// チェックリストの「いま自動で確認」ボタン。ログインが必要。続けて押されても2分は動かさない
+exports.checkRobotHistoryNow = onCall(RH_OPTIONS, async (request) => {
+    const t = (request.auth && request.auth.token) || {}, email = String(t.email || "").toLowerCase();
+    const limited = SHOP_EDIT_ALLOWED_EMAILS.length || SHOP_EDIT_ALLOWED_DOMAINS.length;
+    const allowed = SHOP_EDIT_ALLOWED_EMAILS.map((x) => x.toLowerCase()).includes(email) || SHOP_EDIT_ALLOWED_DOMAINS.some((d) => email.endsWith("@" + d.toLowerCase()));
+    if (!email || t.email_verified === false) throw new HttpsError("unauthenticated", "ログインしてください");
+    if (limited && !allowed) throw new HttpsError("permission-denied", "このアカウントでは使えません");
+    const db = admin.firestore(), lock = db.doc("settings/robot_history_lock");
+    await db.runTransaction(async (tx) => {
+        const s = await tx.get(lock);
+        if (s.exists && Date.now() - (s.data().at || 0) < 2 * 60 * 1000) throw new HttpsError("resource-exhausted", "続けては実行できません。2分ほど待ってください");
+        tx.set(lock, { at: Date.now() });
+    });
+    await executeRobotHistory(true);   // 結果は settings/robot_history から画面に出る
+    return { ok: true };
+});
