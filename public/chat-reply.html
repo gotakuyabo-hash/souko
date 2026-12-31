@@ -50,9 +50,6 @@
         .room-row:active { background: #f8fafc; }
         .pt-cats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 112px; overflow-y: auto; }
         .pt-cats:empty { display: none; }
-        .pt-sug { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-        .pt-sug:empty { display: none; }
-        .pt-sug button { min-height: 40px; padding: 6px 12px; border-radius: 9999px; font-size: 13px; font-weight: 700; background: #eef2ff; color: #4338ca; cursor: pointer; text-align: left; }
         .pt-cat { height: 34px; padding: 0 12px; border-radius: 9999px; font-size: 13px; font-weight: 700; background: #f1f5f9; color: #475569; cursor: pointer; }
         .pt-cat.on { background: #4f46e5; color: #fff; }
         .pt-head { padding: 10px 20px 6px; font-size: 12px; font-weight: 700; color: #64748b; background: #f8fafc; }
@@ -249,7 +246,7 @@
         .btn-ai { background: linear-gradient(90deg, #6d28d9, #4338ca); }
         .btn-main, .pt-cat.on, .tri-chip.on { background: #4f46e5; color: #fff; }
         html.pc .btn:hover { filter: brightness(1.15); }
-        .pt-sug button, .num-chip { background: #1e1f4b; color: #c7d2fe; border-color: #3730a3; }
+        .num-chip { background: #1e1f4b; color: #c7d2fe; border-color: #3730a3; }
         .sub-chip { background: #33260c; color: #fcd34d; }
         .sub-chip.on { background: #b45309; color: #fff; }
         .replied-tag { background: #0a3328; color: #6ee7b7; }
@@ -467,7 +464,7 @@
             <div id="ptNote" class="px-5 pt-3 text-xs text-slate-500" style="display:none"></div>
             <div id="promptTemplateList"></div>
             <div class="p-5 space-y-3">
-                <button type="button" onclick="addStarterTemplates(this)" class="btn btn-sub w-full">📦 おすすめ定型文をまとめて登録</button>
+                <button type="button" onclick="removeStarterTemplates(this)" class="btn btn-sub text-red-600 w-full">🗑 自動で入った定型文をまとめて削除</button>
                 <button type="button" onclick="closeAllModals()" class="btn btn-sub w-full">閉じる</button>
             </div>
         </div>
@@ -1490,7 +1487,6 @@
                         <input type="text" id="custom_prompt_${key}" placeholder="伝えたいこと 例：承知、本日発送" class="inp flex-1 min-w-0 bg-slate-50">
                         <button onclick="generateAiReplyForMessage('${key}', this)" class="btn btn-ai shrink-0">✨ 返信文を作成</button>
                     </div>
-                    <div class="pt-sug" data-sug="${esc(key)}">${ptSuggestHtml(key)}</div>
                     <div class="flex gap-2">${promptTemplateControlHtml(key)}</div>
                     <button onclick="openRoomNote('${key}')" class="text-xs font-bold text-indigo-600 py-1 cursor-pointer">📋 このルームの状況の整理（AIに渡す）</button>
                     <textarea id="reply_text_${key}" rows="6" placeholder="返信文" class="inp"></textarea>
@@ -3278,7 +3274,7 @@
                 const meta = roomsMeta[rid];
                 if (meta && String(meta.lastMsgId || '') !== String(d.lastMsgId || '')) return null;
                 if (!Array.isArray(d.messages)) return null;
-                return { messages: d.messages, point: String(d.triagePoint || ''), pointFor: String(d.triageFor || ''), tpl: Array.isArray(d.triageTpl) ? d.triageTpl : [], staffReqs: Array.isArray(d.staffReqs) ? d.staffReqs : [] };
+                return { messages: d.messages, point: String(d.triagePoint || ''), pointFor: String(d.triageFor || ''), staffReqs: Array.isArray(d.staffReqs) ? d.staffReqs : [] };
             } catch (e) {
                 return null;
             }
@@ -4531,10 +4527,6 @@
             if (!el) return;
             const line = el.querySelector('.tri-line');
             if (line) line.innerHTML = triageLineHtml(rid);
-            el.querySelectorAll('[data-sug]').forEach(x => {
-                const html = ptSuggestHtml(x.getAttribute('data-sug'));
-                if (x.dataset.html !== html) { x.innerHTML = html; x.dataset.html = html; }
-            });
             el.setAttribute('data-tri', triageCat(rid));
             el.setAttribute('data-sub', triageSub(rid));
             const staff = isStaffReq(rid);
@@ -4745,7 +4737,7 @@
                 const fromFs = await mapLimited(ids, 8, rid => getMsgsFromFs(rid));
                 const gasIds = [];
                 ids.forEach((rid, i) => {
-                    if (fromFs[i]) msgCache[rid] = { forMsgId: forIds[rid], messages: fromFs[i].messages.slice(-5), point: fromFs[i].point, pointFor: fromFs[i].pointFor, tpl: fromFs[i].tpl, staffReqs: fromFs[i].staffReqs };
+                    if (fromFs[i]) msgCache[rid] = { forMsgId: forIds[rid], messages: fromFs[i].messages.slice(-5), point: fromFs[i].point, pointFor: fromFs[i].pointFor, staffReqs: fromFs[i].staffReqs };
                     else gasIds.push(rid);
                 });
                 // ② 足りない分だけサーバーから
@@ -5369,30 +5361,6 @@
             return `<button type="button" onclick="openPromptTemplates('${esc(key)}')" class="btn btn-sub w-full">📝 定型文を選ぶ</button>`;
         }
 
-        // このチャットに合いそうな定型文（サーバーの仕分けの時にAIが選んだもの。要対応カードの返信欄に出す。ルーム画面では最新のメッセージだけ）
-        function ptSuggestHtml(key) {
-            const st = window.messageStore[key] || {};
-            const c = msgCache[st.roomId], d = roomsMeta[st.roomId];
-            if (!c || !d || d.lastMine || !Array.isArray(c.tpl) || !c.tpl.length || !st.replyTo) return '';
-            const last = String(d.lastMsgId || '');
-            if (!last || c.pointFor !== last || String(d.triageFor || '') !== last || (!st.inCard && String(st.replyTo.mid) !== safeId(last))) return '';
-            return '<span class="text-xs font-bold text-slate-500">💡 おすすめ</span>' + c.tpl.slice(0, 3).map(t =>
-                `<button type="button" onclick="applySuggestedTemplate('${esc(key)}', '${esc(String(t.id).replace(/[^a-zA-Z0-9_-]/g, ''))}', this)">${esc(t.name)}</button>`).join('');
-        }
-        window.applySuggestedTemplate = async function(key, id, btn) {
-            ptKey = key;
-            // 手元にない時・10分以上前に読んだ時は、最新の内容を読み直す
-            if (!(ptItems || []).some(t => t.id === id) || Date.now() - ptLoadedAt > 600 * 1000) {
-                btn.disabled = true;
-                try { ptSet((await callApi("get_prompt_templates", {}, { timeoutMs: 30000 })).items); }
-                catch (e) { showToast('定型文を読み込めませんでした: ' + e.message); return; }
-                finally { btn.disabled = false; }
-                if (!ptItems.some(t => t.id === id)) { showToast('この定型文は削除されています'); return; }
-                ptKey = key;
-            }
-            applyPromptTemplate(id);
-        };
-
         window.openPromptTemplates = function(key) {
             ptKey = key;
             document.getElementById('ptSearch').value = '';
@@ -5514,26 +5482,34 @@
             if (!ptEdit.name.trim() || !ptEdit.text.trim()) { alert('名前と内容を入力してください'); return; }
             await ptSend(btn, "save_prompt_template", { item: ptEdit }, '定型文を保存しました');
         };
-        // おすすめ定型文（prompt-templates-starter.json）をまとめて共有に入れる。同じ名前があるものは入れない（直した内容を残すため）
-        window.addStarterTemplates = async function(btn) {
+        // 自動で入った定型文（prompt-templates-starter.json と、最初から入っていた「書き方」の4つ）をまとめて消す
+        //   名前と内容が最初のままのものだけが対象。スタッフが登録・編集したものと、PT_KEEP_NAMES は残す
+        const PT_KEEP_NAMES = ["再連携のお願い", "AppListの画面を見せてもらう", "PII設定をオフ", "退会"];
+        window.removeStarterTemplates = async function(btn) {
             const label = btn.textContent;
             btn.disabled = true;
             btn.textContent = '確認中…';
+            let done = 0;
             try {
                 const res = await fetch('prompt-templates-starter.json', { cache: 'no-cache' });
-                if (!res.ok) throw new Error('おすすめ定型文を読み込めませんでした（' + res.status + '）');
-                const starter = await res.json();
+                if (!res.ok) throw new Error('自動で入った定型文の一覧を読み込めませんでした（' + res.status + '）');
+                const textOf = new Map((await res.json()).map(t => [t.name.trim(), t.text.trim()]));
                 ptSet((await callApi("get_prompt_templates", {}, { timeoutMs: 30000 })).items);
-                const names = new Set(ptItems.map(t => ptNorm(t.name).trim()));
-                const items = starter.filter(t => !names.has(ptNorm(t.name).trim()));
-                if (!items.length) { showToast('おすすめ定型文は、すべて登録済みです'); return; }
-                if (!confirm(`おすすめ定型文 ${items.length} 件を登録しますか？\n全員の画面で使えるようになります。\n（同じ名前の定型文は、そのまま残します）`)) return;
-                btn.textContent = '登録中…';
-                const d = await callApi("import_prompt_templates", { items }, { timeoutMs: 30000 });
-                ptSet(d.items);
-                showToast(`定型文 ${d.added} 件を登録しました`);
+                const targets = ptItems.filter(t => PT_KEEP_NAMES.indexOf(t.name) === -1
+                    && (textOf.get(t.name) === t.text || (t.cat === '書き方' && PT_DEFAULT_TEXTS.indexOf(t.text) !== -1)));
+                if (!targets.length) { showToast('消す対象の定型文はありません'); return; }
+                if (!confirm(`次の ${targets.length} 件を削除しますか？\n全員の画面から消えます。元に戻せません。\n\n${targets.map(t => t.name).join('、')}\n\n（スタッフが登録・編集したものは残します）`)) return;
+                let items = ptItems;
+                for (const t of targets) {
+                    btn.textContent = `削除中… ${done + 1}/${targets.length}`;
+                    items = (await callApi("delete_prompt_template", { id: t.id }, { timeoutMs: 30000 })).items;
+                    done++;
+                }
+                ptSet(items);
+                showToast(`定型文 ${done} 件を削除しました`);
             } catch (e) {
-                alert('登録できませんでした: ' + e.message);
+                ptLoadedAt = 0;   // 途中で止まった時は、次に開いた時に読み直す
+                alert((done ? `${done} 件まで削除しました。残りはもう一度押すと続きから削除できます。\n` : '削除できませんでした: ') + e.message);
             } finally {
                 btn.disabled = false;
                 btn.textContent = label;
