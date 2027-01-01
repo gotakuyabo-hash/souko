@@ -1262,7 +1262,8 @@ async function roomFacts(account, roomId) {
 }
 
 // 返信案・新規発信の文章を作成
-async function generateAiReply(params) {
+//   opt.auto：仕分けの時に自動で作る下書き（以前の渡辺さんの回答は混ぜず、作らない条件を足す。やり直しはしない）
+async function generateAiReply(params, opt = {}) {
   const contextText = params.context || "";
   const customPrompt = String(params.custom_prompt || "").trim();
   if (!customPrompt) throw new Error("伝えたいことを一言入れてください");
@@ -1277,7 +1278,7 @@ async function generateAiReply(params) {
   const rules = block(commonRule + "\n" + String(internal ? internalRule : externalRule).trim());
   const [noteData, facts] = await Promise.all([
     params.room_id ? getRoomNote(params.room_id) : Promise.resolve({ summary: "" }),
-    params.mode === "compose" ? Promise.resolve(null) : roomFacts(params.account, params.room_id)
+    params.mode === "compose" || opt.auto ? Promise.resolve(null) : roomFacts(params.account, params.room_id)
   ]);
   const note = noteData.summary || "";
   const isLine = String(params.account || "") === LINE_ACC;
@@ -1316,7 +1317,8 @@ async function generateAiReply(params) {
     + noteBlock
     + answerBlock
     + "金額・日付・Order ID・個数・追跡番号などは、会話・指示・上の資料に書かれているものだけを使い、推測で書かないでください。わからないことは「確認致します」「ご教示頂けますでしょうか」とします。\n"
-    + "出力には前置きや解説を含めず、そのまま送信できる本文のみを出してください。記号（*や#）は使わないでください。";
+    + "出力には前置きや解説を含めず、そのまま送信できる本文のみを出してください。記号（*や#）は使わないでください。"
+    + (opt.auto ? AUTO_DRAFT_RULE : "");
 
   let prompt;
   if (params.mode === "compose") {
@@ -1333,7 +1335,7 @@ async function generateAiReply(params) {
     prompt += "【指示（返信で伝える内容）】\n" + customPrompt + "\n\n" + aiBaseNote(internal);
     prompt += "【これまでのメッセージ】\n" + contextText;
   }
-  return { ai_reply: await callAI(prompt, { system }) };
+  return { ai_reply: await callAI(prompt, opt.auto ? { system, tries: 1, timeoutMs: 25000 } : { system }) };
 }
 
 // ==============================
@@ -2326,7 +2328,7 @@ async function syncAccount(acc, token, myIds, learn, opt = {}) {
     triageTargets.sort((a, b) => (b.meta.lastMsgTime || 0) - (a.meta.lastMsgTime || 0));
     triageTargets.slice(TRIAGE_MAX_PER_SYNC).forEach(t => { newState[t.rid].m = t.prevM; });
     const now_ = triageTargets.slice(0, TRIAGE_MAX_PER_SYNC);
-    const results = await triageRooms(now_);
+    const results = await triageRooms(now_, acc);
     now_.forEach(t => {
       const res = results[t.rid];
       if (res) {
@@ -2338,6 +2340,7 @@ async function syncAccount(acc, token, myIds, learn, opt = {}) {
         t.meta.triageFixed = false;
         t.meta.triageFor = t.meta.lastMsgId;
         t.msgDoc.triagePoint = res.point;
+        t.msgDoc.autoDraft = res.draft || "";
         t.msgDoc.triageFor = t.meta.lastMsgId;
         newState[t.rid].tm = t.meta.lastMsgId;
         if (t.staffReqs.length) newState[t.rid].sr = String(t.staffReqs[t.staffReqs.length - 1].message_id);
@@ -3060,7 +3063,54 @@ async function loadWhoExamples(roomIds) {
   return res;
 }
 
-async function triageRooms(targets) {
+// ===== 自動下書き =====
+//   「すぐ返せる」と「要確認・依頼」に仕分けた連絡に、「承知致しました」の返信文を作っておく（送信はしない）
+//   1つのメッセージにつき1回だけ作る。質問・苦情・約束できない依頼など「承知致しました」では返せないものは作らない
+//   止めたい時は AUTO_DRAFT を false にする
+const AUTO_DRAFT = true;
+const AUTO_DRAFT_MSGS = 10;
+const AUTO_DRAFT_SKIP = "作成しない";
+const AUTO_DRAFT_PROMPT = "連絡・依頼の内容を受けて、「承知致しました」と伝える";
+const AUTO_DRAFT_RULE = "\n\n【自動下書きのルール（ほかのルールより優先）】\n"
+  + "これは担当者が見る前に自動で作る下書きです。【自社】の最後の発言より後に届いた【未返信】の連絡すべてに、「承知致しました」だけで過不足なく返せる時だけ、1〜3文の短い返信文を書いてください。\n"
+  + "次のどれか1つでも当てはまる時は、返信文を書かず「" + AUTO_DRAFT_SKIP + "」とだけ出力してください。\n"
+  + "・質問・問い合わせが含まれていて、答えが必要（在庫・追跡番号・料金・可否・方法など。「可能でしょうか」「できますか」も含む）\n"
+  + "・苦情・破損・誤出荷・紛失・返金・補償・値引き・請求の話が含まれる\n"
+  + "・注文のキャンセル、届け先・商品・数量の変更（すでに出荷済みかもしれないため）\n"
+  + "・「本日中」「至急」「○日までに」など、期限を約束することになる\n"
+  + "・いつもと違う特別な対応や、社内での判断が必要\n"
+  + "・何を頼まれているのかはっきりしない。迷った時も「" + AUTO_DRAFT_SKIP + "」とする\n"
+  + "返信文では、対応日や作業の完了など、まだ決まっていないこと・していないことを書かないでください。";
+function wantsAutoDraft(t, r) {
+  if (!AUTO_DRAFT || !r || !(r.cat === "easy" || (r.cat === "check" && r.sub === "order"))) return false;
+  if ((t.staffReqs || []).length) return false;   // お客様とスタッフの話が混ざるルームは、返す相手を間違えないように作らない
+  const last = t.msgs[t.msgs.length - 1];
+  return !!last && !t.isMineMsg(last);
+}
+// AIの返事が「作成しない」なら空にする
+function cleanAutoDraft(text) {
+  const s = String(text || "").trim();
+  return !s || s.indexOf(AUTO_DRAFT_SKIP) !== -1 ? "" : s.slice(0, 2000);
+}
+async function makeAutoDraft(account, t) {
+  const msgs = t.msgs.slice(-AUTO_DRAFT_MSGS);
+  let lastMineIdx = -1;
+  msgs.forEach((m, i) => { if (t.isMineMsg(m)) lastMineIdx = i; });
+  const context = msgs.map((m, i) => (t.isMineMsg(m) ? "【自社】" : i > lastMineIdx ? "【未返信】" : "")
+    + ((m.account && m.account.name) || "") + "：" + stripTags(m.body).slice(0, 1500)).join("\n\n");
+  const out = await generateAiReply({ account, room_id: t.rid, context, custom_prompt: AUTO_DRAFT_PROMPT }, { auto: true });
+  return cleanAutoDraft(out.ai_reply);
+}
+async function addAutoDrafts(account, targets, results) {
+  await Promise.all(targets.map(async t => {
+    const r = results[t.rid];
+    if (!wantsAutoDraft(t, r)) return;
+    try { r.draft = await makeAutoDraft(account, t); }
+    catch (e) { console.error("自動下書きを作れませんでした（仕分けはそのまま使います）: " + e.message); }
+  }));
+}
+
+async function triageRooms(targets, account) {
   const out = {};
   const examples = await loadTriageExamples(targets.map(t => String(t.rid)));
   examples.who = await loadWhoExamples(targets.map(t => String(t.rid)));
@@ -3077,6 +3127,7 @@ async function triageRooms(targets) {
       console.error("仕分けに失敗（次の同期でやり直します）: " + e.message);
     }
   }));
+  await addAutoDrafts(account, targets, out);
   return out;
 }
 
@@ -3535,7 +3586,7 @@ async function syncLine() {
       targets.push({ rid, name: meta.name || "", msgs, mineIds: [LINE_SELF_ID], meId: "", isMineMsg, internal: false, forId: String(meta.lastMsgId || "") });
     }
     if (targets.length) {
-      const results = await triageRooms(targets);
+      const results = await triageRooms(targets, LINE_ACC);
       await Promise.all(targets.map(async t => {
         const r = results[t.rid];
         if (!r) return;   // 失敗したものは次の同期でもう一度
@@ -3548,7 +3599,7 @@ async function syncLine() {
           const upd = { triage: r.cat, triageSub: r.sub, triageConf: r.conf, triageFixed: false, triageFor: t.forId };
           if (same) upd.needTriage = false;
           tx.set(roomRef, upd, { merge: true });
-          tx.set(msgRef, { triagePoint: r.point, triageFor: t.forId }, { merge: true });
+          tx.set(msgRef, { triagePoint: r.point, autoDraft: r.draft || "", triageFor: t.forId }, { merge: true });
         });
       }));
     }

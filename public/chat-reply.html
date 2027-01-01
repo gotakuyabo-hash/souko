@@ -120,6 +120,8 @@
         .tri-line:empty { display: none; }
         .staff-req .tri-line { flex-wrap: wrap; }
         .q-box { margin-top: 10px; border-radius: 12px; padding: 8px 12px; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .auto-slot:empty { display: none; }
+        .auto-draft { background: #1e1f4b; color: #e0e7ff; border: 1px solid #4338ca; }
         .q-open { background: #f5f3ff; color: #5b21b6; }
         .q-answered { background: #ecfdf5; color: #065f46; border: 1px solid #6ee7b7; }
         .bg-slate-800 { background-color: #1e293b; } .border-amber-200 { border-color: #fde68a; } .bg-black { background-color: #000; }   /* 事前書き出しのTailwindに入っていなかったので追加 */
@@ -1948,6 +1950,7 @@
             const rid = safeId(roomId);
             window.roomNameMap[rid] = roomName;
             const triHtml = (tri ? `<div class="tri-line">${tri.html || ''}</div>` : '') + questionBoxHtml(rid);
+            const autoHtml = tri ? `<div class="auto-slot">${autoDraftHtml(rid)}</div>` : '';
             let lastMid = '';   // フリックで対応済みにした時に、既読にする位置として使う
             const wrap = (inner, extraCls, cardKey, renderKey) => {
                 const folded = isFolded(rid, lastMid);
@@ -2017,6 +2020,7 @@
             const inner = `
                 ${notice}
                 <div class="mt-3">${items}${more}</div>
+                ${autoHtml}
                 <div class="flex gap-2 mt-3">
                     <button onclick="toggleReply('${cardKey}', this)" class="btn ${((lastIsMine && !staffOpen) || perMsg) ? 'btn-sub' : 'btn-main'} flex-1">${perMsg ? '💬 まとめて返信' : '💬 返信'}</button>
                     <button onclick="markDone('${rid}', '${safeId(last.message_id)}', this)" class="btn btn-sub flex-1">✓ 対応済み</button>
@@ -3274,7 +3278,7 @@
                 const meta = roomsMeta[rid];
                 if (meta && String(meta.lastMsgId || '') !== String(d.lastMsgId || '')) return null;
                 if (!Array.isArray(d.messages)) return null;
-                return { messages: d.messages, point: String(d.triagePoint || ''), pointFor: String(d.triageFor || ''), staffReqs: Array.isArray(d.staffReqs) ? d.staffReqs : [] };
+                return { messages: d.messages, point: String(d.triagePoint || ''), pointFor: String(d.triageFor || ''), draft: String(d.autoDraft || ''), staffReqs: Array.isArray(d.staffReqs) ? d.staffReqs : [] };
             } catch (e) {
                 return null;
             }
@@ -4441,6 +4445,7 @@
             const lastAt = Number((roomsMeta[safeId(rid)] || {}).lastMsgTime || 0) * 1000;
             return Object.entries(loadDrafts()).some(([id, dr]) =>
                 String(id).startsWith(prefix) && dr && now - (dr.at || 0) <= DRAFT_KEEP_MS && (dr.at || 0) >= lastAt
+                && !(dr.aiDraft && dr.aiDraft.auto)   // 自動下書きの「到着しましたら確認致します」などは、確認待ちにしない
                 && KAKUNIN_RE.test(String(dr.text || '')));
         }
         // 「確認待ち」に入れるルームか（渡辺さんに質問中、または下書きに「確認致します」がある）
@@ -4521,12 +4526,51 @@
             // タグを押すと仕分けを直せる
             return `<button onclick="openTriageFix('${safeId(rid)}')" class="flex items-center gap-1 shrink-0 cursor-pointer flex-wrap" aria-label="仕分けを直す"><span class="tri-tag tri-${cat}">${TRIAGE_LABELS[cat]}</span>${subTag}${fixed}</button>${point ? `<span class="min-w-0">${esc(point)}</span>` : ''}`;
         }
+        // ===== 自動下書き（サーバーが仕分けの時に作った「承知致しました」の返信文） =====
+        //   「すぐ返せる」と「要確認・依頼」だけ。返信欄には入れず、カードに目印つきで見せる
+        //   （読まないまま「下書きを一括送信」で送られないように）。書きかけの返信がある時は出さない
+        function autoDraftOf(rid) {
+            const d = roomsMeta[rid], c = msgCache[rid];
+            if (!d || !c || !c.draft || d.lastMine || isStaffReq(rid) || roomHasDraft(rid)) return '';
+            const last = String(d.lastMsgId || '');
+            if (String(c.pointFor || '') !== last || String(c.forMsgId || '') !== last) return '';   // 新しいメッセージが来たら、前の下書きは使わない
+            const cat = triageCat(rid);
+            return cat === 'easy' || (cat === 'check' && triageSub(rid) === 'order') ? c.draft : '';
+        }
+        function autoDraftHtml(rid) {
+            const text = autoDraftOf(rid);
+            if (!text) return '';
+            return `<div class="q-box auto-draft"><b>🤖 自動下書き</b>\n${esc(text)}<div class="flex gap-2 mt-2"><button type="button" onclick="useAutoDraft('${safeId(rid)}', this, true)" class="btn btn-s btn-ok flex-1">📤 このまま送信</button><button type="button" onclick="useAutoDraft('${safeId(rid)}', this, false)" class="btn btn-s btn-sub flex-1">✏️ 直して使う</button></div></div>`;
+        }
+        // 自動下書きを返信欄に入れる（send：そのまま送信の確認まで進む）
+        window.useAutoDraft = function(rid, btn, send) {
+            const text = autoDraftOf(rid);
+            const card = btn.closest('.burst-card');
+            const key = card ? card.getAttribute('data-card-key') : '';
+            const panel = key ? document.getElementById(`reply_panel_${key}`) : null;
+            const textarea = key ? document.getElementById(`reply_text_${key}`) : null;
+            if (!text || !panel || !textarea) { showToast('内容が変わりました。🔄で更新してください'); return; }
+            if (textarea.value.trim() && !confirm('書きかけの返信文を、自動下書きで置き換えますか？')) return;
+            const m = window.messageStore[key] || {};
+            textarea.value = text;
+            logAiDraft(m, text, '（自動下書き）', m.context || m.body || '', 'reply');
+            m.aiDraft.auto = true;
+            if (panel.style.display === 'none') {
+                const tBtn = card.querySelector(`[onclick^="toggleReply('${key}'"]`);
+                if (tBtn) toggleReply(key, tBtn); else panel.style.display = 'block';
+            }
+            saveVisibleDrafts();
+            updateTriageLine(rid);
+            if (send) sendReplyForMessage(key, panel.querySelector('[onclick^="sendReplyForMessage("]'));
+        };
         // 書きかけの返信を消さないように、仕分けの1行だけ差し替える
         function updateTriageLine(rid) {
             const el = document.querySelector(`#burstModeContainer .burst-card[data-room-id="${safeId(rid)}"]`);
             if (!el) return;
             const line = el.querySelector('.tri-line');
             if (line) line.innerHTML = triageLineHtml(rid);
+            const slot = el.querySelector('.auto-slot');
+            if (slot) { const h = autoDraftHtml(rid); if (slot.dataset.h !== h) { slot.innerHTML = h; slot.dataset.h = h; } }
             el.setAttribute('data-tri', triageCat(rid));
             el.setAttribute('data-sub', triageSub(rid));
             const staff = isStaffReq(rid);
@@ -4737,7 +4781,7 @@
                 const fromFs = await mapLimited(ids, 8, rid => getMsgsFromFs(rid));
                 const gasIds = [];
                 ids.forEach((rid, i) => {
-                    if (fromFs[i]) msgCache[rid] = { forMsgId: forIds[rid], messages: fromFs[i].messages.slice(-5), point: fromFs[i].point, pointFor: fromFs[i].pointFor, staffReqs: fromFs[i].staffReqs };
+                    if (fromFs[i]) msgCache[rid] = { forMsgId: forIds[rid], messages: fromFs[i].messages.slice(-5), point: fromFs[i].point, pointFor: fromFs[i].pointFor, draft: fromFs[i].draft, staffReqs: fromFs[i].staffReqs };
                     else gasIds.push(rid);
                 });
                 // ② 足りない分だけサーバーから
